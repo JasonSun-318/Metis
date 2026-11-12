@@ -700,6 +700,7 @@ textarea { resize: none; }
 }
 .session-action-menu-error { margin: 3px 8px 4px; color: var(--delete-menu-ink); font-size: var(--font-size-2xs); line-height: 1.35; }
 .workspace-body { display: flex; min-width: 0; min-height: 0; flex: 1; }
+.app-bootstrap-loading { display: flex; min-height: 240px; flex: 1; align-items: center; justify-content: center; gap: var(--space-8); color: var(--text-14); font-size: var(--font-size-xs); }
 .conversation-column { --app-bg: var(--conversation-bg); display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; background: var(--app-bg); }
 
 .new-task-home { --app-bg: var(--conversation-bg); --home-bg: var(--app-bg); --home-panel: var(--panel); --home-hover: var(--panel-hover); --home-border: var(--border); position: relative; display: flex; min-height: 0; flex: 1; overflow: hidden; background: var(--home-bg); padding: 0; font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; }

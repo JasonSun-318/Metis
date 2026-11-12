@@ -337,6 +337,33 @@ describe("production runtime streaming", () => {
 			if (!("result" in updatedQueueResponse) || !("queuedTurn" in updatedQueueResponse.result)) {
 				throw new Error("Expected updated queued turn result");
 			}
+			const replacedAttachmentsResponse = await connection.handle({
+				jsonrpc: "2.0",
+				id: "update-queued-attachments",
+				method: "turn/queue/update",
+				params: {
+					sessionId: SESSION_REQUEST,
+					requestId: "00000000-0000-4000-8000-000000000125",
+					queueItemId: queuedTurn.queueItemId,
+					expectedRevision: updatedQueueResponse.result.queuedTurn.revision,
+					text: "inspect the replacement attachment",
+					attachments: [{ path: attachmentSource, name: "replacement.pdf" }],
+					retainedAttachmentIndexes: [],
+				},
+			});
+			expect(replacedAttachmentsResponse).toMatchObject({
+				result: {
+					queuedTurn: {
+						text: "inspect the replacement attachment",
+						attachments: [{ name: "replacement.pdf", byteLength: 8 }],
+					},
+				},
+			});
+			expect(JSON.stringify(replacedAttachmentsResponse)).not.toContain(attachmentSource);
+			expect(JSON.stringify(replacedAttachmentsResponse)).not.toContain(join(agentDir, "attachments"));
+			if (!("result" in replacedAttachmentsResponse) || !("queuedTurn" in replacedAttachmentsResponse.result)) {
+				throw new Error("Expected attachment update result");
+			}
 			expect(
 				await connection.handle({
 					jsonrpc: "2.0",
@@ -360,7 +387,7 @@ describe("production runtime streaming", () => {
 						sessionId: SESSION_REQUEST,
 						requestId: "00000000-0000-4000-8000-000000000124",
 						queueItemId: queuedTurn.queueItemId,
-						expectedRevision: updatedQueueResponse.result.queuedTurn.revision,
+						expectedRevision: replacedAttachmentsResponse.result.queuedTurn.revision,
 						delivery: "start",
 					},
 				}),
@@ -374,7 +401,7 @@ describe("production runtime streaming", () => {
 						sessionId: SESSION_REQUEST,
 						requestId: "00000000-0000-4000-8000-000000000122",
 						queueItemId: queuedTurn.queueItemId,
-						expectedRevision: updatedQueueResponse.result.queuedTurn.revision,
+						expectedRevision: replacedAttachmentsResponse.result.queuedTurn.revision,
 					},
 				}),
 			).toMatchObject({ result: { queueItemId: queuedTurn.queueItemId, deleted: true } });

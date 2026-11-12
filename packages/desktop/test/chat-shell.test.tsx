@@ -4480,7 +4480,7 @@ describe("Chat desktop shell", () => {
 		await act(async () => root.unmount());
 	});
 
-	it("recalls a queued message into the composer for editing", async () => {
+	it("recalls a queued message with its attachments and updates it in place", async () => {
 		(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 		localStorage.setItem("metis.activeSessionId.chat", "chat-existing");
 		const { api, emitEvent } = createHarness();
@@ -4531,7 +4531,7 @@ describe("Chat desktop shell", () => {
 										revision: "revision-1",
 										state: "queued",
 										text: "Check the failing test next",
-										attachments: [],
+										attachments: [{ name: "report.pdf", byteLength: 12 }],
 									},
 								],
 							},
@@ -4544,15 +4544,24 @@ describe("Chat desktop shell", () => {
 
 		await act(async () => button(container, "Edit queued message").click());
 		await flush();
-		expect(api.deleteQueuedTurn).toHaveBeenCalledWith(
+		expect(api.deleteQueuedTurn).not.toHaveBeenCalled();
+		expect(composerText(textarea)).toBe("Check the failing test next");
+		expect(container.querySelector(".composer-file-card strong")?.textContent).toBe("report.pdf");
+		expect(document.activeElement).toBe(textarea);
+
+		await act(async () => changeTextarea(textarea, "Check the failing test and attachment next"));
+		await act(async () => button(container, "Queue message").click());
+		await flush();
+		expect(api.updateQueuedTurn).toHaveBeenCalledWith(
 			expect.objectContaining({
 				queueItemId: "queue-1",
 				expectedRevision: "revision-1",
+				text: "Check the failing test and attachment next",
+				retainedAttachmentIndexes: [0],
 			}),
 		);
-		expect(composerText(textarea)).toBe("Check the failing test next");
-		expect(document.activeElement).toBe(textarea);
-		expect(api.updateQueuedTurn).not.toHaveBeenCalled();
+		expect(vi.mocked(api.updateQueuedTurn).mock.calls[0]?.[0]).not.toHaveProperty("attachments");
+		expect(api.queueTurn).toHaveBeenCalledTimes(1);
 		expect(api.sendQueuedTurn).not.toHaveBeenCalled();
 		await act(async () => root.unmount());
 	});
@@ -5334,7 +5343,7 @@ describe("Chat desktop shell", () => {
 		await act(async () => root.unmount());
 	});
 
-	it("does not expose a draft composer while the remembered session is bootstrapping", async () => {
+	it("shows delayed loading feedback without exposing a draft composer during bootstrap", async () => {
 		(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 		localStorage.setItem("metis.activeSessionId.chat", "chat-existing");
 		const { api } = createHarness();
@@ -5353,8 +5362,12 @@ describe("Chat desktop shell", () => {
 
 		expect(container.querySelector(".new-task-home")).toBeNull();
 		expect(container.querySelector("#composer-input")).toBeNull();
+		expect(container.querySelector(".app-bootstrap-loading")).toBeNull();
+		await act(async () => new Promise((resolve) => setTimeout(resolve, 160)));
+		expect(container.querySelector(".app-bootstrap-loading")?.textContent).toContain("Starting Metis…");
 
 		await act(async () => resolveOpen(snapshot(session("chat-existing", "/work/chat-project", "Chat project task"))));
+		expect(container.querySelector(".app-bootstrap-loading")).toBeNull();
 		expect(container.querySelector('[data-active-session-id="chat-existing"]')).not.toBeNull();
 		expect(container.querySelector("#composer-input")).not.toBeNull();
 		await act(async () => root.unmount());

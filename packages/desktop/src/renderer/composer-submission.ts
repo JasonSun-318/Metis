@@ -4,6 +4,7 @@ export interface ConversationSubmission {
 	readonly fileSelections?: ClientParams<"turn/start">["fileSelections"];
 	readonly conversationQuotes?: ClientParams<"turn/start">["conversationQuotes"];
 	readonly attachments: readonly { readonly path: string; readonly name: string }[];
+	readonly queuedTurnAttachmentIndexes?: readonly number[];
 	readonly skill?: { readonly name: string };
 }
 
@@ -26,6 +27,7 @@ export function composerRequestKey(input: ConversationSubmission): string {
 	return JSON.stringify({
 		text: input.text,
 		attachments: input.attachments.map(({ path, name }) => ({ path, name })),
+		queuedTurnAttachmentIndexes: input.queuedTurnAttachmentIndexes ?? [],
 		skill: input.skill?.name ?? null,
 		...(input.fileSelections?.length ? { fileSelections: input.fileSelections } : {}),
 		...(input.conversationQuotes?.length ? { conversationQuotes: input.conversationQuotes } : {}),

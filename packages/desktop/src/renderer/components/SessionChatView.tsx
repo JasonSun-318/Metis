@@ -13,7 +13,7 @@ import type {
 import { memo, type RefObject, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { DesktopAttachmentSelection, MetisDesktopApi } from "../../shared/desktop-api.ts";
-import type { ConversationSubmission } from "../composer-submission.ts";
+import { type ConversationSubmission, composerPayload } from "../composer-submission.ts";
 import { contextUsagePercent } from "../context-usage.ts";
 import { GOAL_SLASH_USAGE, type GoalSlashCommand } from "../goal-slash.ts";
 import { useConversationPlanFlow } from "../hooks/use-conversation-plan-flow.ts";
@@ -134,6 +134,7 @@ export const SessionChatView = memo(function SessionChatView({
 	const [skills, setSkills] = useState<readonly SkillSummaryView[]>([]);
 	const [mcpServers, setMcpServers] = useState<readonly McpServerSummaryView[]>([]);
 	const [prefillRequest, setPrefillRequest] = useState<ComposerPrefillRequest>();
+	const [editingQueuedTurn, setEditingQueuedTurn] = useState<QueuedTurnView>();
 	const imageGenerationActions = useMemo<ImageGenerationActions>(
 		() => ({
 			api,
@@ -261,25 +262,62 @@ export const SessionChatView = memo(function SessionChatView({
 					queueItemId: turn.queueItemId,
 					expectedRevision: turn.revision,
 				});
+				if (editingQueuedTurn?.queueItemId === turn.queueItemId) setEditingQueuedTurn(undefined);
 			} catch (cause) {
 				const error = queuedTurnActionError(cause);
 				onError(error);
 				throw error;
 			}
 		},
-		[api, interactionPending, onClearError, onError, session, sessionId],
+		[api, editingQueuedTurn?.queueItemId, interactionPending, onClearError, onError, session, sessionId],
 	);
 
 	const editQueuedTurn = useCallback(
 		async (turn: QueuedTurnView) => {
 			if (interactionPending) return;
-			await deleteQueuedTurn(turn);
-			setPrefillRequest((current) => ({ id: (current?.id ?? 0) + 1, text: turn.text }));
-			if (turn.attachments.length > 0) {
-				onNotice("The message was returned to the composer. Add its attachments again before sending.");
+			onClearError();
+			setEditingQueuedTurn(turn);
+			setPrefillRequest((current) => ({
+				id: (current?.id ?? 0) + 1,
+				text: turn.text,
+				attachments: turn.attachments.map((attachment, queuedTurnIndex) => ({
+					name: attachment.name,
+					queuedTurnIndex,
+				})),
+			}));
+		},
+		[interactionPending, onClearError],
+	);
+
+	const submitComposer = useCallback(
+		async (input: ConversationSubmission) => {
+			if (!editingQueuedTurn) {
+				await submit(input);
+				return;
+			}
+			if (!session || interactionPending) return;
+			onClearError();
+			try {
+				const payload = composerPayload(input);
+				await api.updateQueuedTurn({
+					sessionId,
+					requestId: crypto.randomUUID(),
+					queueItemId: editingQueuedTurn.queueItemId,
+					expectedRevision: editingQueuedTurn.revision,
+					text: payload.text,
+					...(payload.attachments ? { attachments: payload.attachments } : {}),
+					retainedAttachmentIndexes: [
+						...(input.queuedTurnAttachmentIndexes ?? editingQueuedTurn.attachments.map((_, index) => index)),
+					],
+				});
+				setEditingQueuedTurn(undefined);
+			} catch (cause) {
+				const error = queuedTurnActionError(cause);
+				onError(error);
+				throw error;
 			}
 		},
-		[deleteQueuedTurn, interactionPending, onNotice],
+		[api, editingQueuedTurn, interactionPending, onClearError, onError, session, sessionId, submit],
 	);
 
 	const sendQueuedTurn = useCallback(
@@ -820,7 +858,7 @@ export const SessionChatView = memo(function SessionChatView({
 						onPickFiles={onPickFiles}
 						onResolveDroppedFiles={onResolveDroppedFiles}
 						onSlashCommand={handleSlashCommand}
-						onSubmit={submit}
+						onSubmit={submitComposer}
 						permissionControl={permissionControl}
 						placeholder={t(
 							compactingStartedAt !== null

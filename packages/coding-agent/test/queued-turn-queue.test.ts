@@ -96,8 +96,17 @@ describe("QueuedTurnQueue", () => {
 			text: "",
 		});
 		expect(attachmentOnly.input.text).toContain("design.png");
+		const replacement = { name: "replacement.pdf", path: "/private/replacement.pdf", size: 24 };
+		const replaced = queue.update({
+			queueItemId: attachmentOnly.queueItemId,
+			expectedRevision: attachmentOnly.revision,
+			text: "review the replacement",
+			attachments: [replacement],
+		});
+		expect(replaced.input.text).toContain("replacement.pdf");
+		expect(replaced.input.text).not.toContain("design.png");
 
-		queue.delete({ queueItemId: attachmentOnly.queueItemId, expectedRevision: attachmentOnly.revision });
+		queue.delete({ queueItemId: replaced.queueItemId, expectedRevision: replaced.revision });
 		expect(queue.list()).toEqual([]);
 	});
 

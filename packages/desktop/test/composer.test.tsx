@@ -404,6 +404,48 @@ describe("Composer slash commands", () => {
 		await act(async () => root.unmount());
 	});
 
+	it("restores queued attachments without treating their indexes as file paths", async () => {
+		const { container, root, form, onSubmit } = await mountComposer({
+			prefillRequest: {
+				id: 1,
+				text: "Review the queued files",
+				attachments: [
+					{ name: "first.pdf", queuedTurnIndex: 0 },
+					{ name: "second.pdf", queuedTurnIndex: 1 },
+				],
+			},
+		});
+		expect(container.querySelector(".composer-file-card strong")?.textContent).toBe("first.pdf");
+		await act(async () =>
+			container.querySelector<HTMLButtonElement>('[aria-label="Remove file first.pdf"]')!.click(),
+		);
+		await act(async () =>
+			root.render(
+				<Composer
+					disabled={false}
+					onInterrupt={async () => undefined}
+					onSubmit={onSubmit}
+					prefillRequest={{
+						id: 2,
+						text: "Review the next queued file",
+						attachments: [{ name: "next.pdf", queuedTurnIndex: 0 }],
+					}}
+					running={false}
+				/>,
+			),
+		);
+		expect(container.querySelectorAll(".composer-file-card")).toHaveLength(1);
+		expect(container.querySelector(".composer-file-card strong")?.textContent).toBe("next.pdf");
+		await act(async () => form.requestSubmit());
+		expect(onSubmit).toHaveBeenCalledWith(
+			expect.objectContaining({
+				attachments: [],
+				queuedTurnAttachmentIndexes: [0],
+			}),
+		);
+		await act(async () => root.unmount());
+	});
+
 	it("shows image thumbnails and typed file cards above the input", async () => {
 		const container = document.createElement("div");
 		document.body.append(container);

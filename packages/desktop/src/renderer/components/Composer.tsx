@@ -267,13 +267,19 @@ export interface ComposerSubmission {
 	readonly conversationQuotes?: ClientParams<"turn/start">["conversationQuotes"];
 	readonly text: string;
 	readonly attachments: readonly DesktopAttachmentSelection[];
+	readonly queuedTurnAttachmentIndexes?: readonly number[];
 	readonly skill?: SkillSummaryView;
 	readonly skills?: readonly SkillSummaryView[];
+}
+
+interface ComposerAttachment extends DesktopAttachmentSelection {
+	readonly queuedTurnIndex?: number;
 }
 
 export interface ComposerPrefillRequest {
 	readonly id: number;
 	readonly text: string;
+	readonly attachments?: readonly { readonly name: string; readonly queuedTurnIndex: number }[];
 }
 
 interface ComposerProps {
@@ -368,16 +374,16 @@ export function Composer({
 	const fileSelections = useFileSelections();
 	const conversationQuotes = useConversationQuotes();
 	const [hasInput, setHasInput] = useState(false);
-	const [attachments, setAttachments] = useState<readonly DesktopAttachmentSelection[]>([]);
+	const [attachments, setAttachments] = useState<readonly ComposerAttachment[]>([]);
 	const [attachmentOverflow, setAttachmentOverflow] = useState(false);
 	const [submitting, setSubmitting] = useState(false);
 	const [slashQuery, setSlashQuery] = useState<string>();
 	const [dismissedSlashText, setDismissedSlashText] = useState<string>();
 	const editorRef = useRef<HTMLDivElement>(null);
-	const attachmentsRef = useRef<readonly DesktopAttachmentSelection[]>([]);
+	const attachmentsRef = useRef<readonly ComposerAttachment[]>([]);
 	const selectionOffset = useRef(0);
 
-	const mergeAttachments = useCallback((incoming: readonly DesktopAttachmentSelection[]) => {
+	const mergeAttachments = useCallback((incoming: readonly ComposerAttachment[]) => {
 		if (incoming.length === 0) return;
 		const current = attachmentsRef.current;
 		const byPath = new Map(current.map((attachment) => [attachment.path, attachment]));
@@ -406,14 +412,17 @@ export function Composer({
 	const syncEditorState = useCallback(() => {
 		const el = editorRef.current;
 		if (!el) {
-			setHasInput(attachments.length > 0);
+			setHasInput(attachmentsRef.current.length > 0);
 			setSlashQuery(undefined);
 			return;
 		}
 
 		const parsed = parseComposerContent(el);
 		const inputExists =
-			parsed.cleanText.length > 0 || attachments.length > 0 || parsed.tokenSkills.length > 0 || parsed.hasGoalToken;
+			parsed.cleanText.length > 0 ||
+			attachmentsRef.current.length > 0 ||
+			parsed.tokenSkills.length > 0 ||
+			parsed.hasGoalToken;
 		setHasInput(inputExists);
 
 		if (!inputExists && (el.innerHTML === "<br>" || el.innerHTML === "<br/>" || el.innerHTML === "<div><br></div>")) {
@@ -430,7 +439,7 @@ export function Composer({
 		} else {
 			setSlashQuery(undefined);
 		}
-	}, [attachments.length, dismissedSlashText]);
+	}, [dismissedSlashText]);
 
 	const consumedPrefillId = useRef<number | null>(null);
 	const untouchedPrefillText = useRef<string | null>(null);
@@ -447,19 +456,20 @@ export function Composer({
 		)
 			return;
 		const text = prefillRequest.text.trim();
-		if (!text) return;
 		const parsed = parseComposerContent(editor);
 		const replaceTemplate =
 			!parsed.hasGoalToken &&
 			untouchedPrefillText.current !== null &&
 			parsed.cleanText === untouchedPrefillText.current;
-		if (replaceTemplate) {
-			const skillTokens = Array.from(editor.querySelectorAll(".composer-skill-token"));
-			editor.replaceChildren(...skillTokens, document.createTextNode(text));
-		} else {
-			editor.append(document.createTextNode(`${parsed.cleanText ? "\n\n" : ""}${text}`));
+		if (text) {
+			if (replaceTemplate) {
+				const skillTokens = Array.from(editor.querySelectorAll(".composer-skill-token"));
+				editor.replaceChildren(...skillTokens, document.createTextNode(text));
+			} else {
+				editor.append(document.createTextNode(`${parsed.cleanText ? "\n\n" : ""}${text}`));
+			}
 		}
-		untouchedPrefillText.current = !parsed.cleanText || replaceTemplate ? text : null;
+		untouchedPrefillText.current = text && (!parsed.cleanText || replaceTemplate) ? text : null;
 		consumedPrefillId.current = prefillRequest.id;
 		if (canFocusComposer(editor)) {
 			editor.focus({ preventScroll: true });
@@ -471,8 +481,23 @@ export function Composer({
 			selection?.addRange(range);
 		}
 		setDismissedSlashText(undefined);
+		if (prefillRequest.attachments) {
+			const localAttachments = attachmentsRef.current.filter(
+				(attachment) => attachment.queuedTurnIndex === undefined,
+			);
+			attachmentsRef.current = localAttachments;
+			setAttachments(localAttachments);
+			setAttachmentOverflow(false);
+			mergeAttachments(
+				prefillRequest.attachments.map((attachment) => ({
+					path: `queued-turn:${attachment.queuedTurnIndex}`,
+					name: attachment.name,
+					queuedTurnIndex: attachment.queuedTurnIndex,
+				})),
+			);
+		}
 		syncEditorState();
-	}, [prefillRequest, inputBlocked, disabled, submitting, syncEditorState]);
+	}, [prefillRequest, inputBlocked, disabled, submitting, mergeAttachments, syncEditorState]);
 
 	const processFiles = useCallback(
 		async (files: readonly File[]) => {
@@ -692,7 +717,10 @@ export function Composer({
 
 			await onSubmit({
 				text: prompt,
-				attachments,
+				attachments: attachments.filter((attachment) => attachment.queuedTurnIndex === undefined),
+				queuedTurnAttachmentIndexes: attachments.flatMap((attachment) =>
+					attachment.queuedTurnIndex === undefined ? [] : [attachment.queuedTurnIndex],
+				),
 				...(selected.length ? { fileSelections: selected.map((item) => item.input) } : {}),
 				...(quotes.length ? { conversationQuotes: quotes.map((item) => item.input) } : {}),
 				...(matchedSkills.length > 0 ? { skill: matchedSkills[0], skills: matchedSkills } : {}),

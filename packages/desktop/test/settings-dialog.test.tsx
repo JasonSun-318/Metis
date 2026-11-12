@@ -331,6 +331,17 @@ describe("SettingsDialog", () => {
 		);
 		await flush();
 		expect(api.getProfile).toHaveBeenCalledTimes(1);
+		const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
+		const lastControl = [
+			...dialog.querySelectorAll<HTMLElement>(
+				'button, input, select, textarea, a[href], summary, [tabindex], [contenteditable="true"]',
+			),
+		].at(-1)!;
+		lastControl.focus();
+		const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+		act(() => document.dispatchEvent(tab));
+		expect(tab.defaultPrevented).toBe(true);
+		expect(document.activeElement).toBe(button(container, "Back to app"));
 		expect(api.getUsage).not.toHaveBeenCalled();
 		expect(api.getMemorySettings).not.toHaveBeenCalled();
 		expect(listBrowserProfiles).not.toHaveBeenCalled();

@@ -2357,6 +2357,36 @@ describe("exact limits", () => {
 		).toThrow(ProtocolValidationError);
 	});
 
+	it("updates queued attachments through indexes and newly selected files", () => {
+		const request = makeClientRequest("turn/queue/update", {
+			sessionId: SESSION_ID,
+			requestId: "22222222-2222-4222-8222-222222222222",
+			queueItemId: "queue-1",
+			expectedRevision: "revision-1",
+			text: "Summarize the replacement",
+			attachments: [{ path: "/tmp/replacement.pdf", name: "replacement.pdf" }],
+			retainedAttachmentIndexes: [0, 2],
+		});
+		expect(validateClientRequest(request).params).toMatchObject({
+			attachments: [{ path: "/tmp/replacement.pdf", name: "replacement.pdf" }],
+			retainedAttachmentIndexes: [0, 2],
+		});
+		for (const retainedAttachmentIndexes of [[16], [0, 0]]) {
+			expect(() =>
+				validateClientRequest(
+					makeClientRequest("turn/queue/update", {
+						sessionId: SESSION_ID,
+						requestId: "22222222-2222-4222-8222-222222222222",
+						queueItemId: "queue-1",
+						expectedRevision: "revision-1",
+						text: "Summarize the replacement",
+						retainedAttachmentIndexes,
+					}),
+				),
+			).toThrow(ProtocolValidationError);
+		}
+	});
+
 	it("bounds choices, history pages, and event batches", () => {
 		const choices = Array.from({ length: MAX_INTERACTION_CHOICES }, (_, index) => ({
 			id: `choice-${index}`,

@@ -2403,17 +2403,39 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 	}
 
 	async updateQueuedTurn(input: ClientParams<"turn/queue/update">): Promise<ClientResult<"turn/queue/update">> {
+		const current = this.runtime.queuedTurns.find((turn) => turn.queueItemId === input.queueItemId);
+		const existing = current ? splitSessionAttachmentPrompt(current.input.text).attachments : [];
+		const retainedIndexes = input.retainedAttachmentIndexes ?? existing.map((_, index) => index);
+		if (retainedIndexes.some((index) => index >= existing.length)) {
+			throw new AppServerError("INVALID_PARAMS", { sessionId: input.sessionId, requestId: input.requestId });
+		}
+		const retained = retainedIndexes.map((index) => existing[index]!);
+		const createdAttachments: string[] = [];
 		try {
-			return {
-				queuedTurn: queuedTurnView(
-					this.runtime.updateQueuedTurn({
-						queueItemId: input.queueItemId,
-						expectedRevision: input.expectedRevision,
-						text: input.text,
-					}),
-				),
-			};
+			const added = input.attachments?.length
+				? importSessionAttachments({
+						agentDir: this.agentDir,
+						sessionId: this.sessionId,
+						cwd: this.runtime.cwd,
+						attachments: input.attachments,
+						key: input.requestId,
+						onFileCreated: (path) => createdAttachments.push(path),
+					})
+				: [];
+			const queuedTurn = this.runtime.updateQueuedTurn({
+				queueItemId: input.queueItemId,
+				expectedRevision: input.expectedRevision,
+				text: input.text,
+				attachments: [...retained, ...added],
+			});
+			const retainedPaths = new Set(retained.map((attachment) => attachment.path));
+			for (const attachment of existing) {
+				if (!retainedPaths.has(attachment.path))
+					removeSessionAttachment(this.agentDir, this.sessionId, attachment.path);
+			}
+			return { queuedTurn: queuedTurnView(queuedTurn) };
 		} catch (error) {
+			for (const path of createdAttachments) removeSessionAttachment(this.agentDir, this.sessionId, path);
 			throwQueuedTurnError(error, input);
 		}
 	}

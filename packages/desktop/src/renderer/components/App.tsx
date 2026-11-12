@@ -38,6 +38,7 @@ import type { WorkMode } from "../work-mode.ts";
 import { CodeProjectSetup } from "./CodeProjectSetup.tsx";
 import type { ComposerSubmission } from "./Composer.tsx";
 import { ConversationScopeProvider, type PermissionRuleReference } from "./ConversationScope.tsx";
+import { DelayedPlaceholder } from "./DelayedPlaceholder.tsx";
 import { HomeProjectPicker } from "./HomeProjectPicker.tsx";
 import { InteractionHost } from "./InteractionHost.tsx";
 import { ModelSelector } from "./ModelSelector.tsx";
@@ -2000,7 +2001,14 @@ export function App({ api, store }: AppProps) {
 								/>
 							)}
 						</div>
-						{!bootstrapped ? null : destination === "skills" ? (
+						{!bootstrapped ? (
+							<DelayedPlaceholder>
+								<output className="app-bootstrap-loading">
+									<span aria-hidden="true" className="turn-runtime-spinner" />
+									{t(message)}
+								</output>
+							</DelayedPlaceholder>
+						) : destination === "skills" ? (
 							<PluginsPanel
 								api={api}
 								initialSection={pluginSection}
@@ -2075,7 +2083,7 @@ export function App({ api, store }: AppProps) {
 							/>
 						) : null}
 						<div className="sr-only" aria-live="polite">
-							{t(message)}
+							{bootstrapped ? t(message) : ""}
 						</div>
 					</main>
 					<InteractionHost

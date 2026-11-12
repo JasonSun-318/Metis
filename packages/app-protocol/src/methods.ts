@@ -1040,6 +1040,10 @@ const QueueItemMutationFields = {
 export const TurnQueueUpdateParamsSchema = StrictObject({
 	...QueueItemMutationFields,
 	text: PromptTextSchema,
+	attachments: Type.Optional(Type.Array(FileAttachmentInputSchema, { maxItems: 16 })),
+	retainedAttachmentIndexes: Type.Optional(
+		Type.Array(Type.Integer({ minimum: 0, maximum: 15 }), { maxItems: 16, uniqueItems: true }),
+	),
 });
 export const TurnQueueDeleteParamsSchema = StrictObject(QueueItemMutationFields);
 export const TurnQueueSendParamsSchema = StrictObject({

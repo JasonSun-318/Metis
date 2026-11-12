@@ -23,6 +23,7 @@ import {
 } from "./runtime-recovery.ts";
 import { materializeRuntimeRecovery, type RecoverablePromptDraft } from "./runtime-recovery-materializer.ts";
 import type { CreateAgentSessionResult } from "./sdk.ts";
+import type { SessionAttachment } from "./session-attachments.ts";
 import { assertSessionCwdExists } from "./session-cwd.ts";
 import { createSessionId } from "./session-id.ts";
 import { SessionManager } from "./session-manager.ts";
@@ -405,7 +406,12 @@ export class AgentSessionRuntime {
 		return queuedTurn;
 	}
 
-	updateQueuedTurn(input: { queueItemId: string; expectedRevision: string; text: string }): QueuedTurnDraft {
+	updateQueuedTurn(input: {
+		queueItemId: string;
+		expectedRevision: string;
+		text: string;
+		attachments?: readonly SessionAttachment[];
+	}): QueuedTurnDraft {
 		this.assertPubliclyAccessible();
 		const queuedTurn = this.queuedTurnQueue.update(input);
 		this.emitQueuedTurns();

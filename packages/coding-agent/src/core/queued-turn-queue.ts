@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { type DurablePromptInput, identifyRuntimeRequest, RequestIdReusedError } from "./runtime-recovery.ts";
-import { formatSessionAttachments, splitSessionAttachmentPrompt } from "./session-attachments.ts";
+import {
+	formatSessionAttachments,
+	type SessionAttachment,
+	splitSessionAttachmentPrompt,
+} from "./session-attachments.ts";
 import { formatSessionConversationQuotes } from "./session-conversation-quotes.ts";
 import { formatSessionFileSelections } from "./session-file-selections.ts";
 import type { SessionManager } from "./session-manager.ts";
@@ -120,10 +124,17 @@ export class QueuedTurnQueue {
 		return this.requireVisible(identity.queueItemId);
 	}
 
-	update(input: { queueItemId: string; expectedRevision: string; text: string }): QueuedTurnDraft {
+	update(input: {
+		queueItemId: string;
+		expectedRevision: string;
+		text: string;
+		attachments?: readonly SessionAttachment[];
+	}): QueuedTurnDraft {
 		const current = this.requireRevision(input.queueItemId, input.expectedRevision);
 		if (current.state === "sending") throw new QueuedTurnConflictError(input.queueItemId);
-		const { attachments, fileSelections, conversationQuotes } = splitSessionAttachmentPrompt(current.input.text);
+		const currentContent = splitSessionAttachmentPrompt(current.input.text);
+		const attachments = input.attachments ?? currentContent.attachments;
+		const { fileSelections, conversationQuotes } = currentContent;
 		if (!input.text.trim() && attachments.length === 0) throw new TypeError("Queued turn text must not be empty");
 		const nextInput = {
 			...current.input,
