@@ -27,6 +27,7 @@ import { createSessionId } from "../session-id.ts";
 import { type FileEntry, SessionManager } from "../session-manager.ts";
 import { captureAgentRoleSnapshot, loadAgentTypeDefinitions, resolveAgentRoleSnapshot } from "./agent-type-registry.ts";
 import { readAgentConversation } from "./conversation-history.ts";
+import { isTerminalTaskStatus, pendingMailboxIds, SubagentMailbox } from "./mailbox.ts";
 import { decideAgentDelivery, validateAgentSubmission } from "./message-admission.ts";
 import { effectiveAgentToolNames, MAX_AGENT_DEPTH, resolveAgentProfile } from "./profiles.ts";
 import {
@@ -53,8 +54,6 @@ import {
 	type AgentDeleteQueuedMessageInput,
 	AgentError,
 	type AgentForkTurns,
-	type AgentMailboxEvent,
-	type AgentMailboxTerminalEvent,
 	type AgentManagerEvent,
 	type AgentMessageActor,
 	type AgentMessageReceipt,
@@ -73,7 +72,6 @@ import {
 	type InterruptAgentResult,
 	MAX_AGENT_INPUT_UTF8_BYTES,
 	MAX_AGENT_MAILBOX_DELIVERY_EVENTS,
-	MAX_AGENT_MAILBOX_PENDING_EVENTS,
 	MAX_AGENT_QUEUED_TASKS,
 	MAX_AGENT_TASKS,
 	type WaitAgentsInput,
@@ -252,10 +250,6 @@ function isInside(root: string, target: string): boolean {
 	return path === "" || (!path.startsWith(`..${sep}`) && path !== ".." && !isAbsolute(path));
 }
 
-function isTerminalTaskStatus(status: AgentTaskSummary["status"]): boolean {
-	return status === "done" || status === "failed" || status === "stopped";
-}
-
 function presetForSettings(settings: PermissionSettings): PermissionPreset {
 	for (const preset of ["ask", "auto", "full"] as const) {
 		const candidate = settingsForPreset(preset);
@@ -267,28 +261,6 @@ function presetForSettings(settings: PermissionSettings): PermissionPreset {
 
 function samePermissionSettings(left: PermissionSettings, right: PermissionSettings): boolean {
 	return left.sandboxPolicy === right.sandboxPolicy && left.approvalPolicy === right.approvalPolicy;
-}
-
-/** The first durable input owns the task, even after human steering. Older journals have no input provenance. */
-function reportsToParent(record: AgentDiskRecord, taskId: string): boolean {
-	return record.inputs.find((input) => input.taskId === taskId)?.origin.kind !== "user";
-}
-
-function terminalMailboxEvent(record: AgentDiskRecord, task: AgentTaskSummary): AgentMailboxTerminalEvent {
-	return {
-		eventId: `agent:${record.agentId}:${task.taskId}:terminal`,
-		taskId: task.taskId,
-		agentId: record.agentId,
-		parentSessionId: record.config.parentSessionId,
-		name: record.name,
-		type: "terminal",
-		instructionRevision: task.instructionRevision ?? 0,
-		consumedInstructionRevision: task.consumedInstructionRevision ?? 0,
-		status: task.status as "done" | "failed" | "stopped",
-		...(task.finalMessage ? { finalMessage: utf8Prefix(task.finalMessage, 4 * 1024) } : {}),
-		...(task.error ? { error: utf8Prefix(task.error, 4 * 1024) } : {}),
-		completedAt: task.updatedAt,
-	};
 }
 
 function taskText(journal: readonly FileEntry[], taskId: string): string {
@@ -323,8 +295,7 @@ export class SubagentManager implements SubagentManagerApi {
 	private readonly activeTasks = new Map<string, Set<string>>();
 	private readonly mailboxContinuations = new Set<string>();
 	private readonly attemptedMailboxBatches = new Map<string, Set<string>>();
-	private readonly mailboxRetries = new Map<string, { event: AgentMailboxEvent; wake: boolean }>();
-	private mailboxRetryTimer?: ReturnType<typeof setTimeout>;
+	private readonly mailbox: SubagentMailbox;
 	private readonly childPermissionCeilings = new Map<string, PermissionSettings>();
 	private readonly rootSessionId: string;
 	private unloaded = false;
@@ -340,6 +311,26 @@ export class SubagentManager implements SubagentManagerApi {
 		this.onPermissionRequest = options.onPermissionRequest;
 		this.now = options.now ?? Date.now;
 		this.createId = options.createId ?? createSessionId;
+		this.mailbox = new SubagentMailbox({
+			rootSessionId: this.rootSessionId,
+			store: this.store,
+			getSession: (sessionId) => this.actors.get(sessionId)?.session,
+			readJournal: (agentId, record) => this.journal(agentId, record),
+			withWriter: (agentId, action) => this.withWriter(agentId, action),
+			onEvent: (event) => this.emitEvent(event),
+			onAccepted: (event, wake) => {
+				const parentId = event.parentSessionId;
+				this.notifyMailboxWaiters(parentId);
+				if (wake && parentId !== this.rootSessionId) {
+					this.mailboxContinuations.add(parentId);
+					void this.serialize(parentId, async () => {
+						this.scheduleNext(parentId);
+					}).catch((error) => {
+						this.emitEvent({ type: "notification_failed", event, error: String(error) });
+					});
+				}
+			},
+		});
 		const records = this.store.listTree().agents;
 		for (const record of records) {
 			for (const task of record.tasks) this.trackTask(record.agentId, task.taskId, task.status);
@@ -376,7 +367,7 @@ export class SubagentManager implements SubagentManagerApi {
 		) {
 			this.narrowDescendantsTo(sessionId, session.sessionManager.getPermissionPreset());
 		}
-		this.recoverMailboxEvents(session);
+		this.mailbox.recoverMailboxEvents(session);
 		return () => {
 			const current = this.actors.get(sessionId);
 			if (current === attached) {
@@ -698,7 +689,7 @@ export class SubagentManager implements SubagentManagerApi {
 					this.resumeForAdmittedInput(record, actor, submission.requestId);
 					this.scheduleNext(submission.agentId, this.store.reload(record));
 				}
-				this.publishIntervention(record, previous);
+				this.mailbox.publishIntervention(record, previous);
 				return this.messageReceipt(previous);
 			}
 			const targetControl = record.runControl;
@@ -796,7 +787,7 @@ export class SubagentManager implements SubagentManagerApi {
 						},
 						record,
 					);
-					this.publishIntervention(
+					this.mailbox.publishIntervention(
 						record,
 						this.inputsForRecord(record).find((entry) => entry.messageId === payload.messageId)!,
 					);
@@ -805,7 +796,7 @@ export class SubagentManager implements SubagentManagerApi {
 			}
 			this.resumeForAdmittedInput(record, actor, submission.requestId);
 			const accepted = this.inputsForRecord(record).find((entry) => entry.messageId === payload.messageId)!;
-			this.publishIntervention(record, accepted);
+			this.mailbox.publishIntervention(record, accepted);
 			const updated = this.store.reload(record);
 			if (delivery !== "steer") this.scheduleNext(submission.agentId, updated);
 			this.emitUpdate(this.buildSummary(updated));
@@ -846,7 +837,7 @@ export class SubagentManager implements SubagentManagerApi {
 					record,
 				);
 			}
-			this.publishIntervention(
+			this.mailbox.publishIntervention(
 				record,
 				this.inputsForRecord(record).find((entry) => entry.messageId === current.messageId)!,
 			);
@@ -907,7 +898,7 @@ export class SubagentManager implements SubagentManagerApi {
 					this.suppressedTasks.delete(current.taskId);
 					this.appendControl(input.agentId, payload, record);
 					if (cancelled) this.scheduleNext(input.agentId, this.store.reload(record));
-					this.publishIntervention(
+					this.mailbox.publishIntervention(
 						record,
 						this.inputsForRecord(record).find((entry) => entry.messageId === current.messageId)!,
 					);
@@ -930,7 +921,7 @@ export class SubagentManager implements SubagentManagerApi {
 				) {
 					throw new Error("Guided message receipt was not retained");
 				}
-				this.publishIntervention(record, delivered);
+				this.mailbox.publishIntervention(record, delivered);
 				this.emitUpdate(this.buildSummary(this.store.reload(record)));
 				return this.messageReceipt(delivered);
 			}
@@ -945,7 +936,7 @@ export class SubagentManager implements SubagentManagerApi {
 				);
 			}
 			this.scheduleNext(input.agentId, this.store.reload(record));
-			this.publishIntervention(
+			this.mailbox.publishIntervention(
 				record,
 				this.inputsForRecord(record).find((entry) => entry.messageId === current.messageId)!,
 			);
@@ -1041,7 +1032,8 @@ export class SubagentManager implements SubagentManagerApi {
 						this.scheduleNext(input.agentId);
 					}
 				}
-				if (input.agentId !== this.rootSessionId) this.publishControl(this.store.load(input.agentId), previous);
+				if (input.agentId !== this.rootSessionId)
+					this.mailbox.publishControl(this.store.load(input.agentId), previous);
 				return {
 					agentId: input.agentId,
 					state: previous.state,
@@ -1071,7 +1063,7 @@ export class SubagentManager implements SubagentManagerApi {
 				this.scheduleNext(input.agentId);
 			}
 			if (input.agentId !== this.rootSessionId)
-				this.publishControl(this.store.load(input.agentId), this.runControl(input.agentId)!);
+				this.mailbox.publishControl(this.store.load(input.agentId), this.runControl(input.agentId)!);
 			return { agentId: input.agentId, state, scope: input.scope, requestId: input.requestId };
 		});
 	}
@@ -1141,7 +1133,7 @@ export class SubagentManager implements SubagentManagerApi {
 			this.approvalRequests.size === 0 &&
 			this.tails.size === 0 &&
 			this.mailboxContinuations.size === 0 &&
-			this.mailboxRetries.size === 0 &&
+			!this.mailbox.hasPendingRetries() &&
 			this.suppressedTasks.size === 0 &&
 			this.attemptedMailboxBatches.size === 0
 		);
@@ -1284,9 +1276,7 @@ export class SubagentManager implements SubagentManagerApi {
 					this.activeTasks.delete(deletedId);
 					this.mailboxContinuations.delete(deletedId);
 					this.attemptedMailboxBatches.delete(deletedId);
-					for (const [id, retry] of this.mailboxRetries)
-						if (retry.event.agentId === deletedId || retry.event.parentSessionId === deletedId)
-							this.mailboxRetries.delete(id);
+					this.mailbox.forgetAgent(deletedId);
 				}
 				if (result.deletedAgentIds.length > 0) {
 					this.emitEvent({ type: "deleted", agentId, deletedAgentIds: result.deletedAgentIds });
@@ -1407,8 +1397,7 @@ export class SubagentManager implements SubagentManagerApi {
 	async unload(reason: "parent_unloaded"): Promise<void> {
 		if (this.unloaded) return;
 		this.unloaded = true;
-		if (this.mailboxRetryTimer) clearTimeout(this.mailboxRetryTimer);
-		this.mailboxRetries.clear();
+		this.mailbox.dispose();
 		this.mailboxContinuations.clear();
 		this.attemptedMailboxBatches.clear();
 		for (const waiter of [...this.waiters]) {
@@ -1476,7 +1465,7 @@ export class SubagentManager implements SubagentManagerApi {
 	private scheduleMailboxContinuation(agentId: string): "queued" | "running" | undefined {
 		const record = this.store.load(agentId);
 		if (record.archived) return undefined;
-		const events = this.pendingMailboxIds(this.journal(agentId)).slice(0, MAX_AGENT_MAILBOX_DELIVERY_EVENTS);
+		const events = pendingMailboxIds(this.journal(agentId)).slice(0, MAX_AGENT_MAILBOX_DELIVERY_EVENTS);
 		if (events.length === 0) {
 			this.mailboxContinuations.delete(agentId);
 			this.attemptedMailboxBatches.delete(agentId);
@@ -2020,7 +2009,7 @@ export class SubagentManager implements SubagentManagerApi {
 	private recoverInterruptedWork(records: readonly AgentDiskRecord[]): void {
 		for (const record of records) {
 			const recoveredGuidance = this.recoverPendingGuidance(record);
-			for (const input of this.store.reload(record).inputs) this.publishIntervention(record, input, false);
+			for (const input of this.store.reload(record).inputs) this.mailbox.publishIntervention(record, input, false);
 			if (record.tasks.some((task) => task.status === "queued" || task.status === "running")) {
 				if (record.runControl?.state !== "user_paused")
 					this.appendControl(
@@ -2281,50 +2270,9 @@ export class SubagentManager implements SubagentManagerApi {
 	private publishTerminal(record: AgentDiskRecord, task: AgentTaskSummary): AgentSummary {
 		const summary = this.emitUpdate(this.buildSummary(record));
 		if (!isTerminalTaskStatus(task.status) || this.unloaded) return summary;
-		if (reportsToParent(record, task.taskId)) this.publishMailbox(terminalMailboxEvent(record, task));
+		this.mailbox.publishTerminal(record, task);
 		resolveWaiters(this.waiters, record.agentId);
 		return summary;
-	}
-
-	private pendingMailboxIds(journal: readonly FileEntry[]): string[] {
-		const pending = new Set<string>();
-		const started = new Set<string>();
-		for (const entry of journal) {
-			if (entry.type === "agent_mailbox_event") {
-				pending.add(entry.event.eventId);
-				continue;
-			}
-			if (entry.type !== "agent_mailbox_delivery") continue;
-			const key = `${entry.deliveryId}\n${JSON.stringify(entry.eventIds)}`;
-			if (entry.state === "started") started.add(key);
-			else if (started.has(key)) for (const eventId of entry.eventIds) pending.delete(eventId);
-		}
-		return [...pending];
-	}
-
-	private recoverMailboxEvents(session: AgentSession): void {
-		const parentId = session.sessionManager.getSessionId();
-		for (const record of this.store.listTree().agents) {
-			if (record.config.parentSessionId === parentId)
-				for (const task of record.tasks) {
-					if (!isTerminalTaskStatus(task.status) || !reportsToParent(record, task.taskId)) continue;
-					const event = terminalMailboxEvent(record, task);
-					if (!session.hasAgentMailboxEvent(event.eventId)) this.publishMailbox(event, false);
-				}
-			if (record.config.parentSessionId === parentId || parentId === this.rootSessionId) {
-				for (const input of record.inputs)
-					if (!session.hasAgentMailboxEvent(`agent:${record.agentId}:${input.messageId}:intervention:${parentId}`))
-						this.publishIntervention(record, input, false, parentId);
-				for (const entry of this.journal(record.agentId, record))
-					if (
-						entry.type === "agent_run_control" &&
-						entry.agentId === record.agentId &&
-						entry.origin.kind === "user" &&
-						!session.hasAgentMailboxEvent(`agent:${record.agentId}:${entry.requestId}:control:${parentId}`)
-					)
-						this.publishControl(record, entry, false, parentId);
-			}
-		}
 	}
 
 	private assertMessageActor(actor: AgentMessageActor, agentId: string): AgentDiskRecord {
@@ -2441,118 +2389,6 @@ export class SubagentManager implements SubagentManagerApi {
 		const { id: _id, parentId: _parentId, timestamp: _timestamp, ...payload } = input;
 		this.appendControl(agentId, { ...payload, state: "delivered" });
 		this.emitUpdate(this.buildSummary(this.store.load(agentId)));
-	}
-
-	private publishIntervention(
-		record: AgentDiskRecord,
-		input: AgentInputEntry,
-		wake = true,
-		onlyParent?: string,
-	): void {
-		if (input.origin.kind !== "user" || !reportsToParent(this.store.reload(record), input.taskId)) return;
-		for (const parentSessionId of new Set([record.config.parentSessionId, this.rootSessionId])) {
-			if (onlyParent && parentSessionId !== onlyParent) continue;
-			this.publishMailbox(
-				{
-					type: "intervention",
-					eventId: `agent:${record.agentId}:${input.messageId}:intervention:${parentSessionId}`,
-					taskId: input.taskId,
-					agentId: record.agentId,
-					parentSessionId,
-					name: record.name,
-					completedAt: input.timestamp,
-					messageId: input.messageId,
-					instructionRevision: input.instructionRevision,
-					delivery: input.delivery,
-					state: input.state,
-					text: utf8Prefix(input.input.text || "Image input", 4096),
-					...(input.input.images?.length ? { imageCount: input.input.images.length } : {}),
-				},
-				wake,
-			);
-		}
-	}
-
-	private publishControl(
-		record: AgentDiskRecord,
-		input: AgentRunControlEntry,
-		wake = true,
-		onlyParent?: string,
-	): void {
-		for (const parentSessionId of new Set([record.config.parentSessionId, this.rootSessionId])) {
-			if (onlyParent && parentSessionId !== onlyParent) continue;
-			this.publishMailbox(
-				{
-					type: "run_control",
-					eventId: `agent:${record.agentId}:${input.requestId}:control:${parentSessionId}`,
-					taskId: record.tasks.at(-1)?.taskId ?? record.agentId,
-					agentId: record.agentId,
-					parentSessionId,
-					name: record.name,
-					completedAt: input.timestamp,
-					action: input.action,
-					state: input.state,
-					scope: input.scope,
-				},
-				wake,
-			);
-		}
-	}
-
-	private publishMailbox(event: AgentMailboxEvent, wake = true): void {
-		if (this.unloaded) return;
-		const parentId = event.parentSessionId;
-		try {
-			const parent = this.actors.get(parentId)?.session;
-			let accepted = parent?.enqueueAgentMailboxEvent(event) ?? false;
-			if (!parent)
-				this.withWriter(parentId, (manager) => {
-					const journal = manager.getJournalMetadata();
-					if (
-						journal.some((entry) => entry.type === "agent_mailbox_event" && entry.event.eventId === event.eventId)
-					)
-						return;
-					if (this.pendingMailboxIds(journal).length >= MAX_AGENT_MAILBOX_PENDING_EVENTS)
-						throw new Error("Agent mailbox is full");
-					manager.appendAgentControl({ type: "agent_mailbox_event", event });
-					accepted = true;
-				});
-			this.mailboxRetries.delete(event.eventId);
-			if (accepted) {
-				this.emitEvent({ type: "notification_ready", event, wake });
-				this.notifyMailboxWaiters(parentId);
-				if (wake && parentId !== this.rootSessionId) {
-					this.mailboxContinuations.add(parentId);
-					void this.serialize(parentId, async () => {
-						this.scheduleNext(parentId);
-					}).catch((error) => {
-						this.emitEvent({ type: "notification_failed", event, error: String(error) });
-					});
-				}
-			}
-		} catch (error) {
-			const firstFailure = !this.mailboxRetries.has(event.eventId);
-			this.mailboxRetries.set(event.eventId, {
-				event,
-				wake: wake || this.mailboxRetries.get(event.eventId)?.wake === true,
-			});
-			this.scheduleMailboxRetry();
-			if (firstFailure)
-				this.emitEvent({
-					type: "notification_failed",
-					event,
-					error: error instanceof Error ? error.message : String(error),
-				});
-		}
-	}
-
-	private scheduleMailboxRetry(): void {
-		if (this.unloaded || this.mailboxRetryTimer || this.mailboxRetries.size === 0) return;
-		this.mailboxRetryTimer = setTimeout(() => {
-			this.mailboxRetryTimer = undefined;
-			for (const { event, wake } of [...this.mailboxRetries.values()]) this.publishMailbox(event, wake);
-		}, 1000);
-		this.mailboxRetryTimer.unref?.();
 	}
 
 	private serialize<T>(agentId: string, operation: () => Promise<T>): Promise<T> {
