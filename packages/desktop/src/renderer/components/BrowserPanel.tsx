@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
 	DesktopBrowserBounds,
@@ -9,11 +9,10 @@ import type {
 	DesktopBrowserState,
 	DesktopDeliveredHtmlTarget,
 	DesktopDownloadControlType,
-	DesktopDownloadItem,
-	DesktopHistoryEntry,
 	MetisDesktopApi,
 } from "../../shared/desktop-api.ts";
 import { browserProfileLabel } from "../browser-display.ts";
+import { useBrowserActivity } from "../hooks/use-browser-activity.ts";
 import {
 	ArrowClockwise,
 	ArrowCounterClockwise,
@@ -23,11 +22,9 @@ import {
 	ArrowSquareOut,
 	ArrowUp,
 	Camera,
-	ClockCounterClockwise,
 	Code,
 	DotsThreeVertical,
 	DownloadSimple,
-	Folder,
 	Globe,
 	MagnifyingGlass,
 	Minus,
@@ -39,10 +36,10 @@ import {
 } from "../icons.tsx";
 import { useModalPresence } from "../modal-presence.ts";
 import { iconSize } from "../ui/icon-size.ts";
-import { BrowserDownloadActions } from "./BrowserDownloadActions.tsx";
+import { BrowserDownloadsMenu } from "./BrowserDownloadsMenu.tsx";
+import { BrowserHistoryMenu } from "./BrowserHistoryMenu.tsx";
 import { BrowserImportDialog } from "./BrowserImportDialog.tsx";
 import { BrowserStartPage } from "./BrowserStartPage.tsx";
-import { browserDownloadPresentation } from "./browser-download-presentation.ts";
 import { MenuSelect } from "./MenuSelect.tsx";
 
 type BrowserProfileChoice = Pick<DesktopBrowserProfile, "profileId" | "name"> & {
@@ -67,53 +64,6 @@ interface BrowserPanelProps {
 	/** A React menu covers the native page; retain its last frame underneath. */
 	readonly covered?: boolean;
 	readonly startPageTools?: ReactNode;
-}
-
-function formatHistoryTime(visitedAt: number): string {
-	return new Date(visitedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
-function BrowserDownloadRow({
-	download,
-	onAction,
-}: {
-	readonly download: DesktopDownloadItem;
-	readonly onAction: (type: DesktopDownloadControlType, downloadId: string) => void;
-}) {
-	const { t } = useTranslation();
-	const { actions, percent, showProgress, showProgressPercent, size, stateLabel } = browserDownloadPresentation(
-		download,
-		t,
-	);
-	return (
-		<div className="browser-download-row" data-download-state={download.state}>
-			<div className="browser-download-main">
-				<div className="browser-download-info">
-					<span className="browser-download-name" title={download.filename}>
-						{download.filename}
-					</span>
-					<span className="browser-download-meta">
-						{size} · {stateLabel}
-						{showProgressPercent ? ` · ${percent}%` : ""}
-					</span>
-				</div>
-				<BrowserDownloadActions
-					actions={actions}
-					className="browser-download-actions"
-					downloadId={download.downloadId}
-					iconSize={iconSize.sm}
-					menuItem
-					onAction={onAction}
-					revealIcon={Folder}
-				/>
-			</div>
-			{showProgress && (
-				<div aria-hidden="true" className="browser-download-progress">
-					<i style={{ width: `${percent ?? 0}%` }} />
-				</div>
-			)}
-		</div>
-	);
 }
 
 const emptyState = (browserId: string, profileId: string): DesktopBrowserState => ({
@@ -217,12 +167,22 @@ export function BrowserPanel({
 	const [importOpen, setImportOpen] = useState(false);
 	const [clearBusy, setClearBusy] = useState(false);
 	const [notice, setNotice] = useState<string | null>(null);
-	const [downloads, setDownloads] = useState<readonly DesktopDownloadItem[]>([]);
+	const {
+		downloads,
+		downloadsStatus,
+		downloadsRef,
+		history,
+		historyStatus,
+		historyRef,
+		retryDownloadsRead,
+		retryHistoryRead,
+		receiveDownloads,
+		receiveHistory,
+		startActivityReads,
+		invalidateActivityReads,
+	} = useBrowserActivity(api, profile);
 	const [downloadsOpen, setDownloadsOpen] = useState(false);
-	const [downloadsStatus, setDownloadsStatus] = useState<"loading" | "ready" | "error">("loading");
-	const [history, setHistory] = useState<readonly DesktopHistoryEntry[]>([]);
 	const [historyOpen, setHistoryOpen] = useState(false);
-	const [historyStatus, setHistoryStatus] = useState<"loading" | "ready" | "error">("loading");
 	const [takeoverBusy, setTakeoverBusy] = useState(false);
 	const [handoffBusy, setHandoffBusy] = useState(false);
 	const takeoverBusyRef = useRef(false);
@@ -234,8 +194,6 @@ export function BrowserPanel({
 	const addressInputRef = useRef<HTMLInputElement>(null);
 	const focusAddressOnMount = useRef(visible && controlState === "idle");
 	const moreRef = useRef<HTMLDivElement>(null);
-	const downloadsRef = useRef<HTMLDivElement>(null);
-	const historyRef = useRef<HTMLDivElement>(null);
 	const presentationRef = useRef("");
 	const boundsRef = useRef<DesktopBrowserBounds | null>(null);
 	const presentRef = useRef<(() => void) | null>(null);
@@ -251,14 +209,6 @@ export function BrowserPanel({
 	const moreOpenRef = useRef(moreOpen);
 	const previewRequestRef = useRef(0);
 	const zoomBusyRef = useRef(false);
-	const downloadsRequestRef = useRef(0);
-	const historyRequestRef = useRef(0);
-	const downloadsEventVersionRef = useRef(0);
-	const historyEventVersionRef = useRef(0);
-	const downloadsRetryBusyRef = useRef(false);
-	const historyRetryBusyRef = useRef(false);
-	const profileIdRef = useRef(profile.profileId);
-	const previousProfileIdRef = useRef(profile.profileId);
 	onErrorRef.current = onError;
 	onStateRef.current = onState;
 	translateRef.current = t;
@@ -266,7 +216,6 @@ export function BrowserPanel({
 	coveredRef.current = covered;
 	pageUrlRef.current = state.url;
 	moreOpenRef.current = moreOpen;
-	profileIdRef.current = profile.profileId;
 	useEffect(() => {
 		if (focusAddressOnMount.current) addressInputRef.current?.focus();
 	}, []);
@@ -509,63 +458,6 @@ export function BrowserPanel({
 		);
 	}
 
-	const beginDownloadsRead = useCallback(() => {
-		const request = ++downloadsRequestRef.current;
-		const eventVersion = downloadsEventVersionRef.current;
-		setDownloadsStatus("loading");
-		void api.listBrowserDownloads().then(
-			(listed) => {
-				if (request !== downloadsRequestRef.current) return;
-				downloadsRetryBusyRef.current = false;
-				if (eventVersion === downloadsEventVersionRef.current) setDownloads(listed);
-				setDownloadsStatus("ready");
-			},
-			() => {
-				if (request !== downloadsRequestRef.current) return;
-				downloadsRetryBusyRef.current = false;
-				setDownloadsStatus("error");
-			},
-		);
-	}, [api]);
-
-	const beginHistoryRead = useCallback(
-		(profileId: string) => {
-			const request = ++historyRequestRef.current;
-			const eventVersion = historyEventVersionRef.current;
-			setHistoryStatus("loading");
-			void api.listBrowserHistory({ profileId }).then(
-				(listed) => {
-					if (request !== historyRequestRef.current || profileIdRef.current !== profileId) return;
-					historyRetryBusyRef.current = false;
-					if (eventVersion === historyEventVersionRef.current) setHistory(listed);
-					setHistoryStatus("ready");
-				},
-				() => {
-					if (request !== historyRequestRef.current || profileIdRef.current !== profileId) return;
-					historyRetryBusyRef.current = false;
-					setHistoryStatus("error");
-				},
-			);
-		},
-		[api],
-	);
-
-	function retryDownloadsRead() {
-		if (downloadsRetryBusyRef.current) return;
-		downloadsRetryBusyRef.current = true;
-		const trigger = downloadsRef.current?.firstElementChild;
-		if (trigger instanceof HTMLButtonElement) trigger.focus();
-		beginDownloadsRead();
-	}
-
-	function retryHistoryRead() {
-		if (historyRetryBusyRef.current) return;
-		historyRetryBusyRef.current = true;
-		const trigger = historyRef.current?.firstElementChild;
-		if (trigger instanceof HTMLButtonElement) trigger.focus();
-		beginHistoryRead(profileIdRef.current);
-	}
-
 	useEffect(() => {
 		let active = true;
 		const removeBrowserListener = api.subscribeBrowser((event) => {
@@ -582,16 +474,11 @@ export function BrowserPanel({
 				return;
 			}
 			if (event.type === "downloads") {
-				downloadsEventVersionRef.current += 1;
-				setDownloads(event.downloads);
-				setDownloadsStatus("ready");
+				receiveDownloads(event.downloads);
 				return;
 			}
 			if (event.type === "history") {
-				if (event.profileId !== profileIdRef.current) return;
-				historyEventVersionRef.current += 1;
-				setHistory(event.entries);
-				setHistoryStatus("ready");
+				receiveHistory(event.profileId, event.entries);
 				return;
 			}
 			if (event.type === "command") {
@@ -605,14 +492,7 @@ export function BrowserPanel({
 			if (!addressEditedRef.current) setAddress(event.state.url);
 			onStateRef.current(event.state);
 		});
-		if (previousProfileIdRef.current !== profile.profileId) {
-			previousProfileIdRef.current = profile.profileId;
-			setHistory([]);
-		}
-		downloadsRetryBusyRef.current = false;
-		historyRetryBusyRef.current = false;
-		beginDownloadsRead();
-		beginHistoryRead(profile.profileId);
+		startActivityReads(profile.profileId);
 		const target = deliveredHtml && {
 			source: deliveredHtml.source,
 			sessionId: deliveredHtml.sessionId,
@@ -639,12 +519,21 @@ export function BrowserPanel({
 		);
 		return () => {
 			active = false;
-			downloadsRequestRef.current += 1;
-			historyRequestRef.current += 1;
+			invalidateActivityReads();
 			previewRequestRef.current += 1;
 			removeBrowserListener();
 		};
-	}, [api, sessionId, browserId, profile.profileId, deliveredHtml, beginDownloadsRead, beginHistoryRead]);
+	}, [
+		api,
+		sessionId,
+		browserId,
+		profile.profileId,
+		deliveredHtml,
+		startActivityReads,
+		invalidateActivityReads,
+		receiveDownloads,
+		receiveHistory,
+	]);
 
 	useEffect(() => setZoomDraft(String(state.zoomPercent)), [state.zoomPercent]);
 
@@ -685,7 +574,7 @@ export function BrowserPanel({
 			document.removeEventListener("pointerdown", close);
 			document.removeEventListener("keydown", handleEscape);
 		};
-	}, [moreOpen, downloadsOpen, historyOpen]);
+	}, [moreOpen, downloadsOpen, historyOpen, downloadsRef, historyRef]);
 
 	useEffect(() => {
 		if (!visible || covered || clearConfirmOpen || importOpen) return;
@@ -987,106 +876,27 @@ export function BrowserPanel({
 						)}
 					</div>
 				</form>
-				<div className="browser-history" ref={historyRef}>
-					<button
-						aria-busy={previewBusy}
-						aria-expanded={historyOpen}
-						aria-label={t("History")}
-						className="browser-toolbar-button"
-						disabled={previewBusy}
-						onClick={toggleHistory}
-						type="button"
-					>
-						<ClockCounterClockwise aria-hidden="true" size={iconSize.md} />
-					</button>
-					{historyOpen && (
-						<div aria-label={t("History")} className="browser-downloads-menu" role="menu">
-							<div className="browser-downloads-header">
-								<span>{t("History")}</span>
-								<button
-									className="browser-history-clear"
-									disabled={history.length === 0}
-									onClick={clearBrowserHistoryEntries}
-									role="menuitem"
-									type="button"
-								>
-									{t("Clear history")}
-								</button>
-							</div>
-							{historyStatus === "loading" && history.length === 0 && (
-								<p className="browser-downloads-empty">{t("Loading browsing history…")}</p>
-							)}
-							{historyStatus === "error" && (
-								<div className="browser-downloads-error" role="alert">
-									<span>{t("History could not be loaded")}</span>
-									<button className="browser-history-clear" onClick={retryHistoryRead} type="button">
-										{t("Retry")}
-									</button>
-								</div>
-							)}
-							{history.length === 0
-								? historyStatus === "ready" && <p className="browser-downloads-empty">{t("No history yet")}</p>
-								: history.map((entry) => (
-										<button
-											className="browser-history-row"
-											key={entry.entryId}
-											onClick={() => openHistoryEntry(entry.url)}
-											role="menuitem"
-											title={entry.url}
-											type="button"
-										>
-											<span className="browser-download-name">{entry.title}</span>
-											<span className="browser-download-meta">
-												{formatHistoryTime(entry.visitedAt)} · {entry.url}
-											</span>
-										</button>
-									))}
-						</div>
-					)}
-				</div>
-				<div className="browser-downloads" ref={downloadsRef}>
-					<button
-						aria-busy={previewBusy}
-						aria-expanded={downloadsOpen}
-						aria-label={t("Downloads")}
-						className="browser-toolbar-button browser-downloads-button"
-						disabled={previewBusy}
-						onClick={toggleDownloads}
-						type="button"
-					>
-						<DownloadSimple aria-hidden="true" size={iconSize.md} />
-						{downloads.some((download) => download.state === "progressing" || download.state === "paused") && (
-							<span aria-hidden="true" className="browser-download-badge" />
-						)}
-					</button>
-					{downloadsOpen && (
-						<div aria-label={t("Downloads")} className="browser-downloads-menu" role="menu">
-							<div className="browser-downloads-header">{t("Downloads")}</div>
-							{downloadsStatus === "loading" && downloads.length === 0 && (
-								<p className="browser-downloads-empty">{t("Loading downloads…")}</p>
-							)}
-							{downloadsStatus === "error" && (
-								<div className="browser-downloads-error" role="alert">
-									<span>{t("Downloads could not be loaded")}</span>
-									<button className="browser-history-clear" onClick={retryDownloadsRead} type="button">
-										{t("Retry")}
-									</button>
-								</div>
-							)}
-							{downloads.length === 0
-								? downloadsStatus === "ready" && (
-										<p className="browser-downloads-empty">{t("No downloads yet")}</p>
-									)
-								: downloads.map((download) => (
-										<BrowserDownloadRow
-											download={download}
-											key={download.downloadId}
-											onAction={runDownloadAction}
-										/>
-									))}
-						</div>
-					)}
-				</div>
+				<BrowserHistoryMenu
+					history={history}
+					historyStatus={historyStatus}
+					historyRef={historyRef}
+					historyOpen={historyOpen}
+					previewBusy={previewBusy}
+					toggleHistory={toggleHistory}
+					retryHistoryRead={retryHistoryRead}
+					clearBrowserHistoryEntries={clearBrowserHistoryEntries}
+					openHistoryEntry={openHistoryEntry}
+				/>
+				<BrowserDownloadsMenu
+					downloads={downloads}
+					downloadsStatus={downloadsStatus}
+					downloadsRef={downloadsRef}
+					downloadsOpen={downloadsOpen}
+					previewBusy={previewBusy}
+					toggleDownloads={toggleDownloads}
+					retryDownloadsRead={retryDownloadsRead}
+					runDownloadAction={runDownloadAction}
+				/>
 				<div className="browser-more" ref={moreRef}>
 					<button
 						aria-busy={previewBusy}
