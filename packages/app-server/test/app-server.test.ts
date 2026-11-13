@@ -13,6 +13,7 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
@@ -38,6 +39,11 @@ import {
 	SettingsManager,
 } from "@metis/coding-agent/host";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("node:fs/promises", async (importOriginal) => ({
+	...(await importOriginal<typeof import("node:fs/promises")>()),
+}));
+
 import { AppServer } from "../src/app-server.ts";
 import {
 	type DurableSessionMutation,
@@ -2192,23 +2198,28 @@ describe("AppServer", () => {
 		for (let index = 0; index < 64; index += 1) {
 			writeSession(sessionsRoot, `catalog-session-${index}`, projectDir);
 		}
-		type ScanOne = (path: string, archived: boolean) => Promise<unknown>;
-		const catalog = server.catalog as unknown as { scanOne: ScanOne };
-		const original = catalog.scanOne.bind(server.catalog);
+		const originalOpen = fsPromises.open;
 		let active = 0;
 		let maximum = 0;
-		catalog.scanOne = async (path, archived) => {
+		vi.spyOn(fsPromises, "open").mockImplementation(async (...args) => {
+			const handle = await originalOpen(...args);
 			active += 1;
 			maximum = Math.max(maximum, active);
+			const close = handle.close.bind(handle);
+			vi.spyOn(handle, "close").mockImplementation(async () => {
+				try {
+					return await close();
+				} finally {
+					active -= 1;
+				}
+			});
 			await new Promise((resolvePromise) => setImmediate(resolvePromise));
-			try {
-				return await original(path, archived);
-			} finally {
-				active -= 1;
-			}
-		};
+			return handle;
+		});
 
 		await server.catalog.refresh();
+		expect(active).toBe(0);
+		expect(maximum).toBeGreaterThan(1);
 		expect(maximum).toBeLessThanOrEqual(32);
 	});
 
@@ -2242,15 +2253,13 @@ describe("AppServer", () => {
 		);
 		expect(server.catalog.list({ includeArchived: true, limit: 200 }).sessions).toHaveLength(200);
 
-		type ScanOne = (path: string, archived: boolean) => Promise<unknown>;
-		const catalog = server.catalog as unknown as { scanOne: ScanOne };
-		const original = catalog.scanOne.bind(server.catalog);
-		const scannedPaths: string[] = [];
-		catalog.scanOne = async (path, archived) => {
-			scannedPaths.push(path);
-			return original(path, archived);
-		};
 		writeProjectSession(agentDir, sessionsRoot, "created-after-startup", projectDir);
+		const originalOpen = fsPromises.open;
+		const scannedPaths: string[] = [];
+		vi.spyOn(fsPromises, "open").mockImplementation(async (...args) => {
+			scannedPaths.push(String(args[0]));
+			return originalOpen(...args);
+		});
 		await server.catalog.refreshProjectStorage(projectDir);
 		expect(server.catalog.projectSnapshot(projectDir).refs).toHaveLength(207);
 		const projectStorageKey = basename(getDefaultSessionDir(projectDir, agentDir));
