@@ -1,30 +1,15 @@
-import type {
-	MemoryChangelogEntryView,
-	MemoryNoteSummaryView,
-	MemoryNoteTypeView,
-	MemorySettingsView,
-	ModelSettingsView,
-} from "@metis/app-protocol";
-import { PatchDiff, type WorkerInitializationRenderOptions, WorkerPoolContextProvider } from "@pierre/diffs/react";
+import type { MemoryChangelogEntryView, MemorySettingsView, ModelSettingsView } from "@metis/app-protocol";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MetisDesktopApi } from "../../shared/desktop-api.ts";
-import {
-	ArrowCounterClockwise,
-	CaretRight,
-	Database,
-	FilePlus,
-	FolderOpen,
-	Info,
-	MagnifyingGlass,
-	Moon,
-	Trash,
-	XCircle,
-} from "../icons.tsx";
+import { useMemoryNotes } from "../hooks/use-memory-notes.ts";
+import { ArrowCounterClockwise, CaretRight, Database, FolderOpen, Info, Moon, XCircle } from "../icons.tsx";
 import { cachedSettingsView, rememberSettingsView, useDelayedLoading } from "../settings-async.ts";
 import { iconSize } from "../ui/icon-size.ts";
 import { MemoryDialog } from "./MemoryDialog.tsx";
 import { MemoryDreamSettings } from "./MemoryDreamSettings.tsx";
+import { MemoryHistoryDialog } from "./MemoryHistoryDialog.tsx";
+import { MemoryNotesDialogs } from "./MemoryNotesDialogs.tsx";
 import { MemorySessionSettings } from "./MemorySessionSettings.tsx";
 import { type DreamSettingsDraft, parseDreamDraft, toDreamDraft } from "./memory-dream-settings.ts";
 import { FloatingSystemNotice } from "./SystemNotice.tsx";
@@ -39,121 +24,10 @@ function memorySettingsCacheKey(sessionId: string | undefined): string {
 }
 
 const HISTORY_LIMIT = 20;
-const NOTES_LIMIT = 100;
-/** Ops that leave an undoable snapshot in the vault changelog. */
-const UNDOABLE_OPS = new Set(["create", "append", "replace", "str_replace", "rename", "delete"]);
-const NOTE_TYPES: readonly MemoryNoteTypeView[] = ["user", "feedback", "project", "reference", "decision"];
-const SLUG_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
-
-const DIFF_OPTIONS: NonNullable<React.ComponentProps<typeof PatchDiff>["options"]> = {
-	diffStyle: "unified",
-	disableFileHeader: true,
-	hunkSeparators: "line-info-basic",
-	lineDiffType: "word-alt",
-	overflow: "scroll",
-};
-
-const DIFF_WORKER_POOL = {
-	poolSize: 2,
-	totalASTLRUCacheSize: 24,
-	workerFactory: () => new Worker(new URL("../workers/diff-worker.ts", import.meta.url), { type: "module" }),
-};
-
-const DIFF_HIGHLIGHTER: Record<"dark" | "light", WorkerInitializationRenderOptions> = {
-	dark: { theme: "pierre-dark", lineDiffType: "word-alt", langs: ["markdown"] },
-	light: { theme: "pierre-light", lineDiffType: "word-alt", langs: ["markdown"] },
-};
-
-interface NoteDraft {
-	readonly scope: "global" | "project";
-	/** Persisted slug; null while the note is unsaved/new. */
-	readonly originalSlug: string | null;
-	slug: string;
-	name: string;
-	description: string;
-	type: MemoryNoteTypeView;
-	body: string;
-}
-
-function draftFrom(
-	scope: "global" | "project",
-	note: {
-		readonly slug: string;
-		readonly name: string;
-		readonly description: string;
-		readonly type: MemoryNoteTypeView;
-		readonly body: string;
-	},
-): NoteDraft {
-	return {
-		scope,
-		originalSlug: note.slug,
-		slug: note.slug,
-		name: note.name,
-		description: note.description,
-		type: note.type,
-		body: note.body,
-	};
-}
-
-function draftDirty(draft: NoteDraft | null, saved: NoteDraft | null): boolean {
-	if (!draft) return false;
-	if (!saved) return true;
-	return (
-		draft.slug !== saved.slug ||
-		draft.name !== saved.name ||
-		draft.description !== saved.description ||
-		draft.type !== saved.type ||
-		draft.body !== saved.body
-	);
-}
-
-function changeTarget(entry: MemoryChangelogEntryView): string {
-	return "slug" in entry.target ? entry.target.slug : `_${entry.target.block}`;
-}
-
-const NOTE_TYPE_LABELS: Record<MemoryNoteTypeView, string> = {
-	user: "About you",
-	feedback: "Preferences",
-	project: "Project context",
-	reference: "Reference",
-	decision: "Decision",
-};
-
-function changeSummary(entry: MemoryChangelogEntryView, translate: (key: string) => string): string {
-	const operations: Record<MemoryChangelogEntryView["op"], string> = {
-		create: "Memory created",
-		append: "Memory updated",
-		replace: "Memory updated",
-		str_replace: "Memory updated",
-		rename: "Memory renamed",
-		delete: "Memory deleted",
-		migrate: "Memory imported",
-		undo: "Memory restored",
-	};
-	const actors: Record<MemoryChangelogEntryView["actor"]["kind"], string> = {
-		user: "You",
-		agent: "Metis",
-		dream: "Consolidation",
-		migrate: "Import",
-	};
-	return `${translate(operations[entry.op])} · ${translate(entry.scope === "global" ? "Global" : "Project")} · ${translate(actors[entry.actor.kind])}`;
-}
-
-function changeTimestamp(entry: MemoryChangelogEntryView): string {
-	const parsed = Date.parse(entry.ts);
-	return Number.isNaN(parsed) ? entry.ts : new Date(parsed).toLocaleString();
-}
-
 function dreamTimestamp(at: string): string {
 	const parsed = Date.parse(at);
 	return Number.isNaN(parsed) ? at : new Date(parsed).toLocaleString();
 }
-
-type DiffState =
-	| { readonly kind: "loading" }
-	| { readonly kind: "error" }
-	| { readonly kind: "loaded"; readonly patch?: string };
 
 export function MemorySettingsPanel({
 	api,
@@ -193,19 +67,9 @@ export function MemorySettingsPanel({
 		cachedSettings ? [...cachedSettings.history] : null,
 	);
 	const [busy, setBusy] = useState(false);
-	const [undoBusy, setUndoBusy] = useState<string | null>(null);
 	const [dreamBusy, setDreamBusy] = useState<"run" | "undo" | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
-	const [notesScope, setNotesScope] = useState<"global" | "project">("global");
-	const [notesQuery, setNotesQuery] = useState("");
-	const [notes, setNotes] = useState<MemoryNoteSummaryView[] | null>(null);
-	const [notesError, setNotesError] = useState<string | null>(null);
-	const [draft, setDraft] = useState<NoteDraft | null>(null);
-	const [savedDraft, setSavedDraft] = useState<NoteDraft | null>(null);
-	const [noteBusy, setNoteBusy] = useState<"load" | "save" | "delete" | null>(null);
-	const [expandedChange, setExpandedChange] = useState<string | null>(null);
-	const [diffs, setDiffs] = useState<Record<string, DiffState>>({});
 	const [dreamDraft, setDreamDraft] = useState<DreamSettingsDraft | null>(
 		cachedSettings ? toDreamDraft(cachedSettings.view.dream) : null,
 	);
@@ -216,6 +80,11 @@ export function MemorySettingsPanel({
 	const [modelChoicesError, setModelChoicesError] = useState(false);
 	const [failedRunId, setFailedRunId] = useState<string | null>(null);
 	const [loadRequest, setLoadRequest] = useState(0);
+
+	const reloadHistory = async () => {
+		const recent = await api.listMemoryHistory({ limit: HISTORY_LIMIT });
+		setHistory([...recent.entries]);
+	};
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies(loadRequest): Retry explicitly reloads memory settings.
 	useEffect(() => {
@@ -267,32 +136,15 @@ export function MemorySettingsPanel({
 		};
 	}, [api, serverReady]);
 
-	useEffect(() => {
-		if (!serverReady) return;
-		let current = true;
-		const query = notesQuery.trim();
-		void api
-			.listMemoryNotes({
-				...(sessionId === undefined ? {} : { sessionId }),
-				scope: notesScope,
-				...(query === "" ? {} : { query }),
-				limit: NOTES_LIMIT,
-			})
-			.then(
-				(result) => {
-					if (current) {
-						setNotes([...result.notes]);
-						setNotesError(null);
-					}
-				},
-				(cause) => {
-					if (current) setNotesError(cause instanceof Error ? cause.message : t("Couldn’t load memory notes."));
-				},
-			);
-		return () => {
-			current = false;
-		};
-	}, [api, serverReady, sessionId, notesScope, notesQuery, t]);
+	const notesModel = useMemoryNotes({
+		api,
+		serverReady,
+		sessionId,
+		onError: setError,
+		onNotice: setNotice,
+		reloadHistory,
+	});
+	const { noteDirty, reloadNotes } = notesModel;
 
 	useEffect(() => {
 		if (notice === null) return;
@@ -316,28 +168,11 @@ export function MemorySettingsPanel({
 			(settings.enabled !== savedSettings.enabled || settings.activeContext !== savedSettings.activeContext)) ||
 			dreamDraftDirty,
 	);
-	const noteDirty = draftDirty(draft, savedDraft);
 	const dirty = settingsDirty || noteDirty;
 	useEffect(() => {
 		onDirtyChange?.(dirty);
 	}, [dirty, onDirtyChange]);
 	useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
-
-	const reloadHistory = async () => {
-		const recent = await api.listMemoryHistory({ limit: HISTORY_LIMIT });
-		setHistory([...recent.entries]);
-	};
-
-	const reloadNotes = async () => {
-		const query = notesQuery.trim();
-		const result = await api.listMemoryNotes({
-			...(sessionId === undefined ? {} : { sessionId }),
-			scope: notesScope,
-			...(query === "" ? {} : { query }),
-			limit: NOTES_LIMIT,
-		});
-		setNotes([...result.notes]);
-	};
 
 	/** Refresh run state/history/notes after a dream run; unsaved Dream drafts survive. */
 	const reloadAfterDream = async () => {
@@ -464,174 +299,6 @@ export function MemorySettingsPanel({
 			setError(cause instanceof Error ? cause.message : t("Couldn’t save memory settings."));
 		} finally {
 			setBusy(false);
-		}
-	};
-
-	const undo = async (entry: MemoryChangelogEntryView) => {
-		setUndoBusy(entry.id);
-		setError(null);
-		try {
-			const result = await api.undoMemoryChange({ changeId: entry.id });
-			if (!result.ok) {
-				setError(result.error ?? t("Couldn’t undo the memory change."));
-				return;
-			}
-			await reloadHistory();
-			setDiffs((current) => {
-				if (!(entry.id in current)) return current;
-				const next = { ...current };
-				delete next[entry.id];
-				return next;
-			});
-			void reloadNotes().catch(() => undefined);
-		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : t("Couldn’t undo the memory change."));
-		} finally {
-			setUndoBusy(null);
-		}
-	};
-
-	const openNote = async (summary: MemoryNoteSummaryView) => {
-		setNoteBusy("load");
-		setError(null);
-		try {
-			const { note } = await api.readMemoryNote({
-				...(sessionId === undefined ? {} : { sessionId }),
-				scope: summary.scope,
-				slug: summary.slug,
-			});
-			const next = draftFrom(summary.scope, note);
-			setDraft(next);
-			setSavedDraft(next);
-		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : t("Couldn’t read the note."));
-		} finally {
-			setNoteBusy(null);
-		}
-	};
-
-	const newNote = () => {
-		const next: NoteDraft = {
-			scope: notesScope,
-			originalSlug: null,
-			slug: "",
-			name: "",
-			description: "",
-			type: notesScope === "global" ? "user" : "project",
-			body: "",
-		};
-		setDraft(next);
-		setSavedDraft(null);
-		setError(null);
-	};
-
-	const saveNote = async () => {
-		if (!draft) return;
-		if (!SLUG_PATTERN.test(draft.slug) || draft.slug.includes("..")) {
-			setError(t("Note IDs use lowercase letters, numbers, dots, underscores, and dashes."));
-			return;
-		}
-		setNoteBusy("save");
-		setError(null);
-		setNotice(null);
-		try {
-			const frontmatter = {
-				name: draft.name.trim() || draft.slug,
-				description: draft.description,
-				type: draft.type,
-			};
-			if (draft.originalSlug === null) {
-				const result = await api.writeMemoryNote({
-					...(sessionId === undefined ? {} : { sessionId }),
-					op: "create",
-					scope: draft.scope,
-					target: { slug: draft.slug },
-					frontmatter,
-					content: draft.body,
-				});
-				if (!result.ok) {
-					setError(result.error ?? t("Couldn’t save the note."));
-					return;
-				}
-			} else {
-				if (draft.slug !== draft.originalSlug) {
-					const renamed = await api.writeMemoryNote({
-						...(sessionId === undefined ? {} : { sessionId }),
-						op: "rename",
-						scope: draft.scope,
-						target: { slug: draft.originalSlug },
-						newSlug: draft.slug,
-					});
-					if (!renamed.ok) {
-						setError(renamed.error ?? t("Couldn’t rename the note."));
-						return;
-					}
-				}
-				const result = await api.writeMemoryNote({
-					...(sessionId === undefined ? {} : { sessionId }),
-					op: "replace",
-					scope: draft.scope,
-					target: { slug: draft.slug },
-					frontmatter,
-					content: draft.body,
-				});
-				if (!result.ok) {
-					setError(result.error ?? t("Couldn’t save the note."));
-					return;
-				}
-			}
-			const saved = { ...draft, originalSlug: draft.slug };
-			setDraft(saved);
-			setSavedDraft(saved);
-			setNotice(t("Saved"));
-			await Promise.all([reloadNotes(), reloadHistory()]);
-		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : t("Couldn’t save the note."));
-		} finally {
-			setNoteBusy(null);
-		}
-	};
-
-	const deleteNote = async () => {
-		if (!draft || draft.originalSlug === null) return;
-		setNoteBusy("delete");
-		setError(null);
-		setNotice(null);
-		try {
-			const result = await api.writeMemoryNote({
-				...(sessionId === undefined ? {} : { sessionId }),
-				op: "delete",
-				scope: draft.scope,
-				target: { slug: draft.originalSlug },
-			});
-			if (!result.ok) {
-				setError(result.error ?? t("Couldn’t delete the note."));
-				return;
-			}
-			setDraft(null);
-			setSavedDraft(null);
-			setNotice(t("Note deleted"));
-			await Promise.all([reloadNotes(), reloadHistory()]);
-		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : t("Couldn’t delete the note."));
-		} finally {
-			setNoteBusy(null);
-		}
-	};
-
-	const toggleChangeDiff = async (entry: MemoryChangelogEntryView) => {
-		if (expandedChange === entry.id) {
-			setExpandedChange(null);
-			return;
-		}
-		setExpandedChange(entry.id);
-		if (diffs[entry.id]) return;
-		setDiffs((current) => ({ ...current, [entry.id]: { kind: "loading" } }));
-		try {
-			const detail = await api.readMemoryHistory({ changeId: entry.id });
-			setDiffs((current) => ({ ...current, [entry.id]: { kind: "loaded", patch: detail.patch } }));
-		} catch {
-			setDiffs((current) => ({ ...current, [entry.id]: { kind: "error" } }));
 		}
 	};
 
@@ -919,193 +586,15 @@ export function MemorySettingsPanel({
 				</div>
 			</section>
 
-			{activePanel === "notes" && (
-				<MemoryDialog
-					title={t("Saved memories")}
-					description={
-						projectScopeAvailable
-							? t("Project: {{path}}", { path: settings?.vault.projectRoot })
-							: t("Global memories apply across conversations.")
-					}
-					onClose={() => setActivePanel(null)}
-					busy={noteBusy !== null}
-				>
-					<div className="memory-notes-toolbar">
-						<fieldset aria-label={t("Memory scope")} className="control-group memory-scope-tabs">
-							<button
-								aria-pressed={notesScope === "global"}
-								className={notesScope === "global" ? "is-active" : ""}
-								onClick={() => setNotesScope("global")}
-								type="button"
-							>
-								{t("Global")}
-							</button>
-							{projectScopeAvailable ? (
-								<button
-									aria-pressed={notesScope === "project"}
-									className={notesScope === "project" ? "is-active" : ""}
-									onClick={() => setNotesScope("project")}
-									type="button"
-								>
-									{t("Project")}
-								</button>
-							) : null}
-						</fieldset>
-						<label className="memory-notes-search">
-							<MagnifyingGlass aria-hidden="true" size={iconSize.md} />
-							<span className="sr-only">{t("Search memory notes")}</span>
-							<input
-								aria-label={t("Search memory notes")}
-								onChange={(event) => setNotesQuery(event.target.value)}
-								placeholder={t("Search notes…")}
-								type="search"
-								value={notesQuery}
-							/>
-						</label>
-						<button
-							aria-label={t("New memory note")}
-							className="settings-secondary-button"
-							disabled={!serverReady || noteBusy !== null}
-							onClick={newNote}
-							type="button"
-						>
-							<FilePlus aria-hidden="true" size={iconSize.md} />
-							{t("New note")}
-						</button>
-					</div>
-					{notesError ? (
-						<div className="memory-info-banner" role="alert">
-							<XCircle aria-hidden="true" size={iconSize.lg} />
-							<span>{notesError}</span>
-						</div>
-					) : notes === null ? (
-						<output className="status-block memory-info-banner">
-							<Info aria-hidden="true" size={iconSize.lg} />
-							<span>{t("Loading…")}</span>
-						</output>
-					) : notes.length === 0 ? (
-						<div className="memory-empty-state">
-							<Database aria-hidden="true" size={iconSize.xl} />
-							<strong>{notesQuery.trim() ? t("No matching memories") : t("No memories yet")}</strong>
-							<p>
-								{notesQuery.trim()
-									? t("Try another search, or clear it to see all notes.")
-									: t("Tell Metis what to remember, or add a note yourself.")}
-							</p>
-						</div>
-					) : (
-						<ul className="memory-history-list">
-							{notes.map((note) => (
-								<li className="memory-note-row" key={`${note.scope}/${note.slug}`}>
-									<button
-										className="memory-note-open"
-										disabled={noteBusy !== null}
-										onClick={() => void openNote(note)}
-										type="button"
-									>
-										<strong className="memory-note-target">{note.name}</strong>
-										<span className="memory-history-meta">
-											{note.slug} · {t(NOTE_TYPE_LABELS[note.type])}
-											{note.description ? ` · ${note.description}` : ""}
-										</span>
-									</button>
-								</li>
-							))}
-						</ul>
-					)}
-					{dialogFeedback}
-				</MemoryDialog>
-			)}
-			{draft && (
-				<MemoryDialog
-					title={t(draft.originalSlug === null ? "New memory note" : "Edit memory note")}
-					description={t(draft.scope === "global" ? "Global" : "Project")}
-					onClose={() => {
-						setDraft(null);
-						setSavedDraft(null);
-					}}
-					busy={noteBusy !== null}
-					dirty={noteDirty}
-					className="memory-editor-dialog"
-				>
-					<div className="memory-note-editor">
-						<div className="memory-note-editor-grid">
-							<label>
-								<span>{t("Note ID")}</span>
-								<input
-									aria-label={t("Note ID")}
-									onChange={(event) => setDraft({ ...draft, slug: event.target.value })}
-									placeholder="deploy-freeze"
-									type="text"
-									value={draft.slug}
-								/>
-							</label>
-							<label>
-								<span>{t("Type")}</span>
-								<select
-									aria-label={t("Note type")}
-									onChange={(event) => setDraft({ ...draft, type: event.target.value as MemoryNoteTypeView })}
-									value={draft.type}
-								>
-									{NOTE_TYPES.map((type) => (
-										<option key={type} value={type}>
-											{t(NOTE_TYPE_LABELS[type])}
-										</option>
-									))}
-								</select>
-							</label>
-							<label>
-								<span>{t("Name")}</span>
-								<input
-									aria-label={t("Note name")}
-									onChange={(event) => setDraft({ ...draft, name: event.target.value })}
-									type="text"
-									value={draft.name}
-								/>
-							</label>
-							<label>
-								<span>{t("Description")}</span>
-								<input
-									aria-label={t("Note description")}
-									onChange={(event) => setDraft({ ...draft, description: event.target.value })}
-									type="text"
-									value={draft.description}
-								/>
-							</label>
-						</div>
-						<textarea
-							aria-label={t("Note content")}
-							className="memory-note-body"
-							onChange={(event) => setDraft({ ...draft, body: event.target.value })}
-							rows={10}
-							value={draft.body}
-						/>
-						<div className="memory-note-editor-actions">
-							{draft.originalSlug !== null ? (
-								<button
-									aria-label={t("Delete memory note")}
-									className="settings-secondary-button memory-note-delete"
-									disabled={!serverReady || noteBusy !== null}
-									onClick={() => void deleteNote()}
-									type="button"
-								>
-									<Trash aria-hidden="true" size={iconSize.md} />
-									{noteBusy === "delete" ? t("Deleting…") : t("Delete")}
-								</button>
-							) : null}
-							<button
-								className="settings-primary-button"
-								disabled={!serverReady || noteBusy !== null}
-								onClick={() => void saveNote()}
-								type="button"
-							>
-								{noteBusy === "save" ? t("Saving…") : t("Save note")}
-							</button>
-						</div>
-					</div>
-					{dialogFeedback}
-				</MemoryDialog>
-			)}
+			<MemoryNotesDialogs
+				notesModel={notesModel}
+				open={activePanel === "notes"}
+				onClose={() => setActivePanel(null)}
+				projectScopeAvailable={projectScopeAvailable}
+				projectRoot={settings.vault.projectRoot}
+				serverReady={serverReady}
+				feedback={dialogFeedback}
+			/>
 			{activePanel === "storage" && (
 				<MemoryDialog title={t("Storage location")} onClose={() => setActivePanel(null)}>
 					<div className="memory-storage-location">
@@ -1162,102 +651,19 @@ export function MemorySettingsPanel({
 					{dialogFeedback}
 				</MemoryDialog>
 			)}
-			{activePanel === "history" && (
-				<MemoryDialog
-					title={t("Recent changes")}
-					description={t("Review and undo")}
-					onClose={() => {
-						setExpandedChange(null);
-						setActivePanel(null);
-					}}
-					busy={undoBusy !== null || dreamBusy !== null}
-				>
-					<div className="memory-history-content">
-						{history === null ? (
-							<output className="status-block memory-info-banner">
-								<Info aria-hidden="true" size={iconSize.lg} />
-								<span>{t("Loading…")}</span>
-							</output>
-						) : history.length === 0 ? (
-							<div className="memory-info-banner">
-								<Database aria-hidden="true" size={iconSize.lg} />
-								<span>{t("No memory changes yet.")}</span>
-							</div>
-						) : (
-							<ul className="memory-history-list">
-								{history.map((entry) => {
-									const undoable = UNDOABLE_OPS.has(entry.op) && entry.undoneBy === undefined;
-									const diff = diffs[entry.id];
-									return (
-										<li className="memory-history-row memory-history-row-expandable" key={entry.id}>
-											<div className="memory-history-main">
-												<button
-													aria-haspopup="dialog"
-													className="memory-note-open"
-													onClick={() => void toggleChangeDiff(entry)}
-													type="button"
-												>
-													<strong className="memory-history-target">{changeTarget(entry)}</strong>
-													<span className="memory-history-meta">
-														{changeSummary(entry, t)} · {changeTimestamp(entry)}
-													</span>
-												</button>
-												{undoable ? (
-													<button
-														aria-label={t("Undo memory change")}
-														className="settings-secondary-button memory-history-undo"
-														disabled={!serverReady || undoBusy !== null}
-														onClick={() => void undo(entry)}
-														type="button"
-													>
-														<ArrowCounterClockwise aria-hidden="true" size={iconSize.md} />
-														{undoBusy === entry.id ? t("Undoing…") : t("Undo")}
-													</button>
-												) : null}
-											</div>
-											{expandedChange === entry.id ? (
-												<MemoryDialog
-													title={t("Memory change")}
-													description={changeTarget(entry)}
-													onClose={() => setExpandedChange(null)}
-												>
-													<div className="memory-history-diff">
-														{diff === undefined || diff.kind === "loading" ? (
-															<p className="memory-history-meta">{t("Loading diff…")}</p>
-														) : diff.kind === "error" ? (
-															<p className="memory-history-meta" role="alert">
-																{t("Unable to load this change.")}
-															</p>
-														) : diff.patch === undefined ? (
-															<p className="memory-history-meta">
-																{t("No content changes remain for this entry.")}
-															</p>
-														) : (
-															<>
-																<p className="memory-history-meta">
-																	{t("Before this change → current version")}
-																</p>
-																<WorkerPoolContextProvider
-																	highlighterOptions={DIFF_HIGHLIGHTER[theme]}
-																	key={theme}
-																	poolOptions={DIFF_WORKER_POOL}
-																>
-																	<PatchDiff options={DIFF_OPTIONS} patch={diff.patch} />
-																</WorkerPoolContextProvider>
-															</>
-														)}
-													</div>
-												</MemoryDialog>
-											) : null}
-										</li>
-									);
-								})}
-							</ul>
-						)}
-					</div>
-					{dialogFeedback}
-				</MemoryDialog>
-			)}
+			<MemoryHistoryDialog
+				api={api}
+				history={history}
+				reloadHistory={reloadHistory}
+				reloadNotes={reloadNotes}
+				open={activePanel === "history"}
+				onClose={() => setActivePanel(null)}
+				serverReady={serverReady}
+				dreamBusy={dreamBusy}
+				theme={theme}
+				onError={setError}
+				feedback={dialogFeedback}
+			/>
 
 			<div className="settings-form-actions memory-form-actions">
 				{settingsDirty ? (
