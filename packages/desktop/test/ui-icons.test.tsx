@@ -329,7 +329,7 @@ describe("Shared UI icons", () => {
 			if (/from\s+["']reicon-react(?:\/|["'])/u.test(source) && relative !== "icons.tsx") {
 				failures.push(`${relative}: bypasses shared React icon adapter`);
 			}
-			if (/from\s+["']reicon(?:\/|["'])/u.test(source) && relative !== "components/Composer.tsx") {
+			if (/from\s+["']reicon(?:\/|["'])/u.test(source) && relative !== "components/composer-content.ts") {
 				failures.push(`${relative}: unexpected DOM icon factory owner`);
 			}
 			if (/<svg\b|createElementNS\s*\(/u.test(source) && !dataVisualizations.has(relative)) {

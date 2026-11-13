@@ -10,16 +10,23 @@ import {
 	useState,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { Scroll as createScrollIcon } from "reicon/icons/Scroll";
-import { Target as createTargetIcon } from "reicon/icons/Target";
 import type { DesktopAttachmentSelection } from "../../shared/desktop-api.ts";
 import { type GoalSlashCommand, parseGoalSlash } from "../goal-slash.ts";
+import { useComposerAttachments } from "../hooks/use-composer-attachments.ts";
 import { ArrowRight, ArrowUp, Stop, X } from "../icons.tsx";
 import { iconSize } from "../ui/icon-size.ts";
 import { ComposerAddMenu } from "./ComposerAddMenu.tsx";
 import { ComposerPanelStack } from "./ComposerPanelStack.tsx";
 import { ContextUsageRing } from "./ContextUsageRing.tsx";
 import { ConversationQuoteChips, useConversationQuotes } from "./ConversationQuoteContext.tsx";
+import {
+	createGoalTokenNode,
+	createSkillTokenNode,
+	getSlashQueryAtCursor,
+	insertPlainTextAtSelection,
+	insertTokenAtCursor,
+	parseComposerContent,
+} from "./composer-content.ts";
 import type { KnowledgeLinkMenuProps } from "./KnowledgeLinkMenu.tsx";
 import { FileSelectionChips, useFileSelections } from "./preview/FileSelectionContext.tsx";
 import { type ComposerSlashCommand, composerSlashCommands, SlashCommandMenu } from "./SlashCommandMenu.tsx";
@@ -27,234 +34,11 @@ import { SystemNotice } from "./SystemNotice.tsx";
 import { WorkspaceFileIcon } from "./WorkspaceFileIcon.tsx";
 
 const noSlashCommands = new Set<ComposerSlashCommand>();
-const MAX_COMPOSER_ATTACHMENTS = 16;
 
 function canFocusComposer(editor: HTMLElement): boolean {
 	const active = document.activeElement;
 	const owner = editor.closest(".conversation-column") ?? editor.closest(".composer-dock");
 	return active === document.body || (active !== null && owner?.contains(active) === true);
-}
-
-function createSkillTokenNode(skill: SkillSummaryView, onRemove?: () => void): HTMLElement {
-	const span = document.createElement("span");
-	span.className = "composer-skill-token";
-	span.contentEditable = "false";
-	span.setAttribute("data-token-kind", "skill");
-	span.setAttribute("data-token-name", skill.name);
-	span.setAttribute("aria-label", `Remove skill ${skill.name}`);
-	span.setAttribute("role", "button");
-	span.tabIndex = -1;
-
-	const icon = document.createElement("span");
-	icon.className = "composer-token-icon";
-	icon.appendChild(createScrollIcon({ size: 14, attrs: { "aria-hidden": "true", focusable: "false" } }));
-	span.appendChild(icon);
-
-	const nameSpan = document.createElement("span");
-	nameSpan.className = "composer-token-name";
-	nameSpan.textContent = skill.name;
-	span.appendChild(nameSpan);
-
-	span.onclick = (e) => {
-		e.preventDefault();
-		e.stopPropagation();
-		span.remove();
-		onRemove?.();
-	};
-
-	return span;
-}
-
-function createGoalTokenNode(onRemove?: () => void): HTMLElement {
-	const span = document.createElement("span");
-	span.className = "composer-skill-token composer-goal-token";
-	span.contentEditable = "false";
-	span.setAttribute("data-token-kind", "goal");
-	span.setAttribute("data-token-name", "goal");
-	span.setAttribute("aria-label", "Remove goal");
-	span.setAttribute("role", "button");
-	span.tabIndex = -1;
-
-	const icon = document.createElement("span");
-	icon.className = "composer-token-icon";
-	icon.appendChild(createTargetIcon({ size: 14, attrs: { "aria-hidden": "true", focusable: "false" } }));
-	span.appendChild(icon);
-
-	const nameSpan = document.createElement("span");
-	nameSpan.className = "composer-token-name";
-	nameSpan.textContent = "goal";
-	span.appendChild(nameSpan);
-
-	span.onclick = (e) => {
-		e.preventDefault();
-		e.stopPropagation();
-		span.remove();
-		onRemove?.();
-	};
-
-	return span;
-}
-
-interface ParsedComposerContent {
-	readonly rawText: string;
-	readonly cleanText: string;
-	readonly hasGoalToken: boolean;
-	readonly goalObjective: string;
-	readonly tokenSkills: readonly string[];
-}
-
-function parseComposerContent(container: HTMLElement | null): ParsedComposerContent {
-	if (!container) {
-		return { rawText: "", cleanText: "", hasGoalToken: false, goalObjective: "", tokenSkills: [] };
-	}
-
-	let cleanText = "";
-	let hasGoalToken = false;
-	let goalObjective = "";
-	const tokenSkills: string[] = [];
-	const blockTags = new Set(["DIV", "P", "LI"]);
-	const appendText = (text: string) => {
-		cleanText += text;
-		if (hasGoalToken) goalObjective += text;
-	};
-	const visit = (node: Node): void => {
-		if (node.nodeType === Node.TEXT_NODE) {
-			appendText(node.textContent ?? "");
-		} else if (node.nodeType === Node.ELEMENT_NODE) {
-			const el = node as HTMLElement;
-			if (el.tagName === "BR") {
-				appendText("\n");
-			} else if (el.classList.contains("composer-goal-token") || el.getAttribute("data-token-kind") === "goal") {
-				hasGoalToken = true;
-			} else if (el.classList.contains("composer-skill-token")) {
-				const name = el.getAttribute("data-token-name") ?? el.querySelector(".composer-token-name")?.textContent;
-				if (name && name !== "goal") {
-					tokenSkills.push(name);
-				}
-			} else {
-				for (const child of Array.from(el.childNodes)) visit(child);
-				if (blockTags.has(el.tagName) && !cleanText.endsWith("\n")) appendText("\n");
-			}
-		}
-	};
-	for (const node of Array.from(container.childNodes)) visit(node);
-
-	return {
-		rawText: container.textContent ?? "",
-		cleanText: cleanText.trim(),
-		hasGoalToken,
-		goalObjective: goalObjective.trim(),
-		tokenSkills,
-	};
-}
-
-function insertPlainTextAtSelection(container: HTMLElement, text: string): void {
-	const textNode = document.createTextNode(text);
-	const selection = window.getSelection();
-	if (!selection || selection.rangeCount === 0 || !container.contains(selection.getRangeAt(0).startContainer)) {
-		container.appendChild(textNode);
-		return;
-	}
-
-	const range = selection.getRangeAt(0);
-	range.deleteContents();
-	range.insertNode(textNode);
-	range.setStartAfter(textNode);
-	range.collapse(true);
-	selection.removeAllRanges();
-	selection.addRange(range);
-}
-
-function getSlashQueryAtCursor(container: HTMLElement): string | undefined {
-	const sel = window.getSelection();
-	if (!sel || sel.rangeCount === 0 || !container.contains(sel.getRangeAt(0).startContainer)) {
-		const text = (container.textContent ?? "").trim();
-		if (text.startsWith("/") && !/\s/u.test(text.slice(1))) {
-			return text.slice(1);
-		}
-		return undefined;
-	}
-
-	const range = sel.getRangeAt(0);
-	const startNode = range.startContainer;
-	if (startNode.nodeType === Node.TEXT_NODE) {
-		const textBefore = (startNode.textContent ?? "").slice(0, range.startOffset);
-		const lastSlash = textBefore.lastIndexOf("/");
-		if (lastSlash !== -1) {
-			const query = textBefore.slice(lastSlash + 1);
-			if (!/\s/u.test(query)) {
-				return query;
-			}
-		}
-	} else if (startNode === container) {
-		const text = (container.textContent ?? "").trim();
-		if (text.startsWith("/") && !/\s/u.test(text.slice(1))) {
-			return text.slice(1);
-		}
-	}
-
-	return undefined;
-}
-
-function insertTokenAtCursor(container: HTMLElement, tokenNode: HTMLElement) {
-	const sel = window.getSelection();
-	if (!sel || sel.rangeCount === 0 || !container.contains(sel.getRangeAt(0).startContainer)) {
-		container.appendChild(tokenNode);
-		const space = document.createTextNode(" ");
-		container.appendChild(space);
-		const range = document.createRange();
-		range.setStartAfter(space);
-		range.collapse(true);
-		sel?.removeAllRanges();
-		sel?.addRange(range);
-		container.focus();
-		return;
-	}
-
-	const range = sel.getRangeAt(0);
-	const startNode = range.startContainer;
-
-	if (startNode.nodeType === Node.TEXT_NODE) {
-		const text = startNode.textContent ?? "";
-		const before = text.slice(0, range.startOffset);
-		const after = text.slice(range.startOffset);
-		const lastSlash = before.lastIndexOf("/");
-
-		if (lastSlash !== -1 && !/\s/u.test(before.slice(lastSlash + 1))) {
-			const textBeforeSlash = before.slice(0, lastSlash);
-			const parent = startNode.parentNode ?? container;
-
-			const beforeNode = document.createTextNode(textBeforeSlash);
-			const spaceNode = document.createTextNode(" ");
-			const afterNode = document.createTextNode(after);
-
-			parent.insertBefore(beforeNode, startNode);
-			parent.insertBefore(tokenNode, startNode);
-			parent.insertBefore(spaceNode, startNode);
-			parent.insertBefore(afterNode, startNode);
-			parent.removeChild(startNode);
-
-			const newRange = document.createRange();
-			newRange.setStart(spaceNode, spaceNode.length);
-			newRange.collapse(true);
-			sel.removeAllRanges();
-			sel.addRange(newRange);
-			container.focus();
-			return;
-		}
-	}
-
-	range.deleteContents();
-	range.insertNode(tokenNode);
-	const space = document.createTextNode(" ");
-	range.setStartAfter(tokenNode);
-	range.insertNode(space);
-	const newRange = document.createRange();
-	newRange.setStart(space, space.length);
-	newRange.collapse(true);
-	sel.removeAllRanges();
-	sel.addRange(newRange);
-	container.focus();
 }
 
 function attachmentTypeLabel(name: string): string {
@@ -270,10 +54,6 @@ export interface ComposerSubmission {
 	readonly queuedTurnAttachmentIndexes?: readonly number[];
 	readonly skill?: SkillSummaryView;
 	readonly skills?: readonly SkillSummaryView[];
-}
-
-interface ComposerAttachment extends DesktopAttachmentSelection {
-	readonly queuedTurnIndex?: number;
 }
 
 export interface ComposerPrefillRequest {
@@ -374,40 +154,22 @@ export function Composer({
 	const fileSelections = useFileSelections();
 	const conversationQuotes = useConversationQuotes();
 	const [hasInput, setHasInput] = useState(false);
-	const [attachments, setAttachments] = useState<readonly ComposerAttachment[]>([]);
-	const [attachmentOverflow, setAttachmentOverflow] = useState(false);
+	const {
+		attachments,
+		attachmentsRef,
+		attachmentOverflow,
+		setAttachmentOverflow,
+		applyPrefillAttachments,
+		processFiles,
+		addFiles,
+		removeAttachment: removeFileAttachment,
+		clearAttachments,
+	} = useComposerAttachments({ onResolveDroppedFiles, onPickFiles, onHasInput: setHasInput });
 	const [submitting, setSubmitting] = useState(false);
 	const [slashQuery, setSlashQuery] = useState<string>();
 	const [dismissedSlashText, setDismissedSlashText] = useState<string>();
 	const editorRef = useRef<HTMLDivElement>(null);
-	const attachmentsRef = useRef<readonly ComposerAttachment[]>([]);
 	const selectionOffset = useRef(0);
-
-	const mergeAttachments = useCallback((incoming: readonly ComposerAttachment[]) => {
-		if (incoming.length === 0) return;
-		const current = attachmentsRef.current;
-		const byPath = new Map(current.map((attachment) => [attachment.path, attachment]));
-		let added = 0;
-		let omitted = 0;
-		for (const attachment of incoming) {
-			if (byPath.has(attachment.path)) {
-				byPath.set(attachment.path, attachment);
-				continue;
-			}
-			if (byPath.size >= MAX_COMPOSER_ATTACHMENTS) {
-				omitted += 1;
-				continue;
-			}
-			byPath.set(attachment.path, attachment);
-			added += 1;
-		}
-		const next = [...byPath.values()];
-		attachmentsRef.current = next;
-		setAttachments(next);
-		if (omitted > 0) setAttachmentOverflow(true);
-		else if (added > 0) setAttachmentOverflow(false);
-		if (next.length > 0) setHasInput(true);
-	}, []);
 
 	const syncEditorState = useCallback(() => {
 		const el = editorRef.current;
@@ -439,7 +201,7 @@ export function Composer({
 		} else {
 			setSlashQuery(undefined);
 		}
-	}, [dismissedSlashText]);
+	}, [dismissedSlashText, attachmentsRef]);
 
 	const consumedPrefillId = useRef<number | null>(null);
 	const untouchedPrefillText = useRef<string | null>(null);
@@ -481,55 +243,9 @@ export function Composer({
 			selection?.addRange(range);
 		}
 		setDismissedSlashText(undefined);
-		if (prefillRequest.attachments) {
-			const localAttachments = attachmentsRef.current.filter(
-				(attachment) => attachment.queuedTurnIndex === undefined,
-			);
-			attachmentsRef.current = localAttachments;
-			setAttachments(localAttachments);
-			setAttachmentOverflow(false);
-			mergeAttachments(
-				prefillRequest.attachments.map((attachment) => ({
-					path: `queued-turn:${attachment.queuedTurnIndex}`,
-					name: attachment.name,
-					queuedTurnIndex: attachment.queuedTurnIndex,
-				})),
-			);
-		}
+		if (prefillRequest.attachments) applyPrefillAttachments(prefillRequest.attachments);
 		syncEditorState();
-	}, [prefillRequest, inputBlocked, disabled, submitting, mergeAttachments, syncEditorState]);
-
-	const processFiles = useCallback(
-		async (files: readonly File[]) => {
-			if (files.length === 0) return;
-			const incoming: DesktopAttachmentSelection[] = [];
-			for (const file of files) {
-				const resolved = onResolveDroppedFiles ? onResolveDroppedFiles([file])[0] : undefined;
-				const filePath = resolved?.path || (file as unknown as { path?: string }).path || "";
-				if (file.type.startsWith("image/")) {
-					const previewDataUrl = await new Promise<string>((resolve) => {
-						const reader = new FileReader();
-						reader.onload = () => resolve(reader.result as string);
-						reader.onerror = () => resolve("");
-						reader.readAsDataURL(file);
-					});
-					incoming.push({
-						path: filePath || `clipboard-${Date.now()}-${file.name}`,
-						name: file.name || "pasted-image.png",
-						previewDataUrl: previewDataUrl || undefined,
-					});
-				} else if (filePath) {
-					incoming.push({
-						path: filePath,
-						name: file.name,
-					});
-				}
-			}
-
-			if (incoming.length > 0) mergeAttachments(incoming);
-		},
-		[mergeAttachments, onResolveDroppedFiles],
-	);
+	}, [prefillRequest, inputBlocked, disabled, submitting, applyPrefillAttachments, syncEditorState]);
 
 	const handlePaste = useCallback(
 		(event: React.ClipboardEvent) => {
@@ -621,21 +337,12 @@ export function Composer({
 		[syncEditorState],
 	);
 
-	const addFiles = async () => {
-		if (!onPickFiles) return;
-		const selected = await onPickFiles();
-		mergeAttachments(selected);
-	};
-
 	const removeAttachment = (path: string) => {
-		const next = attachmentsRef.current.filter((attachment) => attachment.path !== path);
-		attachmentsRef.current = next;
-		setAttachments(next);
+		const next = removeFileAttachment(path);
 		const parsed = parseComposerContent(editorRef.current);
 		setHasInput(
 			parsed.cleanText.length > 0 || next.length > 0 || parsed.tokenSkills.length > 0 || parsed.hasGoalToken,
 		);
-		setAttachmentOverflow(false);
 	};
 
 	const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -729,9 +436,7 @@ export function Composer({
 			if (editor) editor.replaceChildren();
 			fileSelections?.remove(selected.map((item) => item.id));
 			conversationQuotes?.remove(quotes.map((item) => item.id));
-			attachmentsRef.current = [];
-			setAttachments([]);
-			setAttachmentOverflow(false);
+			clearAttachments();
 			syncEditorState();
 		} finally {
 			setSubmitting(false);
