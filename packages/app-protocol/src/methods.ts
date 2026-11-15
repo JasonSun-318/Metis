@@ -142,6 +142,7 @@ export const InitializeParamsSchema = StrictObject({
 });
 
 export const InitializeResultSchema = StrictObject({
+	startupWarnings: Type.Optional(Type.Array(Type.String({ maxLength: 4096 }), { maxItems: 32 })),
 	protocolVersion: Type.Literal(PROTOCOL_VERSION),
 	server: StrictObject({
 		name: Type.Literal("metis-app-server"),
@@ -1040,6 +1041,9 @@ const QueueItemMutationFields = {
 export const TurnQueueUpdateParamsSchema = StrictObject({
 	...QueueItemMutationFields,
 	text: PromptTextSchema,
+	paused: Type.Optional(Type.Boolean()),
+	fileSelections: Type.Optional(Type.Array(FileSelectionInputSchema, { maxItems: 8 })),
+	conversationQuotes: Type.Optional(Type.Array(ConversationQuoteInputSchema, { maxItems: 8 })),
 	attachments: Type.Optional(Type.Array(FileAttachmentInputSchema, { maxItems: 16 })),
 	retainedAttachmentIndexes: Type.Optional(
 		Type.Array(Type.Integer({ minimum: 0, maximum: 15 }), { maxItems: 16, uniqueItems: true }),
@@ -1193,6 +1197,7 @@ export const WebSearchUpdateParamsSchema = StrictObject({
 });
 
 export const MemoryGetParamsSchema = StrictObject({ sessionId: Type.Optional(SessionIdSchema) });
+
 export const MemoryDreamSettingsInputSchema = StrictObject({
 	enabled: Type.Optional(Type.Boolean()),
 	model: Type.Optional(Type.Union([MemoryModelRefViewSchema, Type.Null()])),
