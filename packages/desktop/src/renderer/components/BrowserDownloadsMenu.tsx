@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { DesktopDownloadControlType, DesktopDownloadItem } from "../../shared/desktop-api.ts";
 import { DownloadSimple, Folder } from "../icons.tsx";
 import { iconSize } from "../ui/icon-size.ts";
+import { AnimatedMenu } from "./AnimatedMenu.tsx";
 import { BrowserDownloadActions } from "./BrowserDownloadActions.tsx";
 import { browserDownloadPresentation } from "./browser-download-presentation.ts";
 
@@ -85,31 +86,25 @@ export function BrowserDownloadsMenu({
 					<span aria-hidden="true" className="browser-download-badge" />
 				)}
 			</button>
-			{downloadsOpen && (
-				<div aria-label={t("Downloads")} className="browser-downloads-menu" role="menu">
-					<div className="browser-downloads-header">{t("Downloads")}</div>
-					{downloadsStatus === "loading" && downloads.length === 0 && (
-						<p className="browser-downloads-empty">{t("Loading downloads…")}</p>
-					)}
-					{downloadsStatus === "error" && (
-						<div className="browser-downloads-error" role="alert">
-							<span>{t("Downloads could not be loaded")}</span>
-							<button className="browser-history-clear" onClick={retryDownloadsRead} type="button">
-								{t("Retry")}
-							</button>
-						</div>
-					)}
-					{downloads.length === 0
-						? downloadsStatus === "ready" && <p className="browser-downloads-empty">{t("No downloads yet")}</p>
-						: downloads.map((download) => (
-								<BrowserDownloadRow
-									download={download}
-									key={download.downloadId}
-									onAction={runDownloadAction}
-								/>
-							))}
-				</div>
-			)}
+			<AnimatedMenu open={downloadsOpen} aria-label={t("Downloads")} className="browser-downloads-menu" role="menu">
+				<div className="browser-downloads-header">{t("Downloads")}</div>
+				{downloadsStatus === "loading" && downloads.length === 0 && (
+					<p className="browser-downloads-empty">{t("Loading downloads…")}</p>
+				)}
+				{downloadsStatus === "error" && (
+					<div className="browser-downloads-error" role="alert">
+						<span>{t("Downloads could not be loaded")}</span>
+						<button className="browser-history-clear" onClick={retryDownloadsRead} type="button">
+							{t("Retry")}
+						</button>
+					</div>
+				)}
+				{downloads.length === 0
+					? downloadsStatus === "ready" && <p className="browser-downloads-empty">{t("No downloads yet")}</p>
+					: downloads.map((download) => (
+							<BrowserDownloadRow download={download} key={download.downloadId} onAction={runDownloadAction} />
+						))}
+			</AnimatedMenu>
 		</div>
 	);
 }

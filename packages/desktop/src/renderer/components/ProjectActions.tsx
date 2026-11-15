@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { DotsThree, NotePencil, PencilSimple, PushPin, PushPinSimple, Trash } from "../icons.tsx";
 import type { ProjectDeletePreview, ProjectSessionGroup } from "../session-groups.ts";
 import { iconSize } from "../ui/icon-size.ts";
+import { AnimatedMenu } from "./AnimatedMenu.tsx";
 import { actionMenuPosition } from "./action-menu-position.ts";
 import { DialogFrame } from "./DialogFrame.tsx";
 import { useSidebarMotionPosition } from "./use-sidebar-motion-position.ts";
@@ -196,77 +197,77 @@ export function ProjectActions({
 					<NotePencil aria-hidden="true" size={iconSize.lg} />
 				</button>
 			</div>
-			{menuOpen &&
-				createPortal(
-					<div
-						aria-label={t("{{name}} project actions", { name: group.name })}
-						className="project-action-menu"
-						onKeyDown={(event) => {
-							if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-							event.preventDefault();
-							const items = Array.from(
-								event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
-							);
-							if (items.length === 0) return;
-							const current = items.indexOf(document.activeElement as HTMLButtonElement);
-							const target =
-								event.key === "Home"
-									? items[0]
-									: event.key === "End"
-										? items.at(-1)
-										: event.key === "ArrowDown"
-											? items[(current + 1) % items.length]
-											: items[(current <= 0 ? items.length : current) - 1];
-							target?.focus();
+			{createPortal(
+				<AnimatedMenu
+					open={menuOpen}
+					aria-label={t("{{name}} project actions", { name: group.name })}
+					className="project-action-menu"
+					onKeyDown={(event) => {
+						if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+						event.preventDefault();
+						const items = Array.from(
+							event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+						);
+						if (items.length === 0) return;
+						const current = items.indexOf(document.activeElement as HTMLButtonElement);
+						const target =
+							event.key === "Home"
+								? items[0]
+								: event.key === "End"
+									? items.at(-1)
+									: event.key === "ArrowDown"
+										? items[(current + 1) % items.length]
+										: items[(current <= 0 ? items.length : current) - 1];
+						target?.focus();
+					}}
+					ref={menu}
+					role="menu"
+					style={menuPosition}
+				>
+					<button
+						onClick={() => {
+							setAlias(group.name);
+							setMenuOpen(false);
+							setDialog("rename");
 						}}
-						ref={menu}
-						role="menu"
-						style={menuPosition}
+						ref={renameMenuItem}
+						role="menuitem"
+						type="button"
 					>
-						<button
-							onClick={() => {
-								setAlias(group.name);
-								setMenuOpen(false);
-								setDialog("rename");
-							}}
-							ref={renameMenuItem}
-							role="menuitem"
-							type="button"
-						>
-							<PencilSimple aria-hidden="true" size={iconSize.lg} /> {t("Rename")}
-						</button>
-						<button
-							onClick={() => {
-								onPin(group, !group.pinned);
-								closeMenu();
-							}}
-							role="menuitem"
-							type="button"
-						>
-							{group.pinned ? (
-								<PushPin aria-hidden="true" size={iconSize.lg} />
-							) : (
-								<PushPinSimple aria-hidden="true" size={iconSize.lg} />
-							)}
-							{t(group.pinned ? "Unpin" : "Pin")}
-						</button>
-						<button
-							className="project-delete-menu-item"
-							disabled={busy}
-							onClick={() => {
-								setMenuOpen(false);
-								setDialog("delete");
-								loadDeletePreview();
-							}}
-							ref={deleteMenuItem}
-							role="menuitem"
-							type="button"
-						>
-							<Trash aria-hidden="true" size={iconSize.lg} /> {t("Delete")}
-						</button>
-					</div>,
-					document.body,
-				)}
+						<PencilSimple aria-hidden="true" size={iconSize.lg} /> {t("Rename")}
+					</button>
+					<button
+						onClick={() => {
+							onPin(group, !group.pinned);
+							closeMenu();
+						}}
+						role="menuitem"
+						type="button"
+					>
+						{group.pinned ? (
+							<PushPin aria-hidden="true" size={iconSize.lg} />
+						) : (
+							<PushPinSimple aria-hidden="true" size={iconSize.lg} />
+						)}
+						{t(group.pinned ? "Unpin" : "Pin")}
+					</button>
+					<button
+						className="project-delete-menu-item"
+						disabled={busy}
+						onClick={() => {
+							setMenuOpen(false);
+							setDialog("delete");
+							loadDeletePreview();
+						}}
+						ref={deleteMenuItem}
+						role="menuitem"
+						type="button"
+					>
+						<Trash aria-hidden="true" size={iconSize.lg} /> {t("Delete")}
+					</button>
+				</AnimatedMenu>,
+				document.body,
+			)}
 			{dialog === "rename" &&
 				createPortal(
 					<DialogFrame

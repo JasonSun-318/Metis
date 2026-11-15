@@ -12,6 +12,8 @@ const originalScrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.proto
 
 beforeEach(() => {
 	(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+	// These tests cover keyboard behavior; animated-menu.test.tsx covers visual timing separately.
+	document.documentElement.dataset.motion = "reduced";
 	container = document.createElement("div");
 	document.body.append(container);
 	root = createRoot(container);
@@ -22,6 +24,7 @@ beforeEach(() => {
 afterEach(async () => {
 	await act(async () => root.unmount());
 	container.remove();
+	document.documentElement.removeAttribute("data-motion");
 	vi.restoreAllMocks();
 	if (originalScrollIntoView) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", originalScrollIntoView);
 	else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");

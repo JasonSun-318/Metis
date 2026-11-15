@@ -27,6 +27,7 @@ import {
 	Trash,
 } from "../icons.tsx";
 import { iconSize } from "../ui/icon-size.ts";
+import { AnimatedMenu } from "./AnimatedMenu.tsx";
 import { CodeEditor, type CodeTextSelection } from "./CodeEditor.tsx";
 import { DelayedPlaceholder } from "./DelayedPlaceholder.tsx";
 import { DialogFrame } from "./DialogFrame.tsx";
@@ -206,6 +207,9 @@ export function FilePanel({
 	const [actionMenuOpen, setActionMenuOpen] = useState(false);
 	const [selectedEntry, setSelectedEntry] = useState<DesktopWorkspaceEntry | null>(null);
 	const [treeMenu, setTreeMenu] = useState<TreeMenu | null>(null);
+	const lastTreeMenuRef = useRef<TreeMenu | null>(null);
+	if (treeMenu) lastTreeMenuRef.current = treeMenu;
+	const renderedTreeMenu = treeMenu ?? lastTreeMenuRef.current;
 	const [inlineEdit, setInlineEdit] = useState<InlineEdit | null>(null);
 	const [trashEntry, setTrashEntry] = useState<DesktopWorkspaceEntry | null>(null);
 	const [mutationPending, setMutationPending] = useState(false);
@@ -744,16 +748,19 @@ export function FilePanel({
 											<DotsThree aria-hidden="true" size={iconSize.lg} />
 										</button>
 									</ToolbarTooltip>
-									{actionMenuOpen && (
-										<div aria-label={t("Open file actions")} className="file-open-popover" role="menu">
-											<button onClick={() => open("default")} role="menuitem" type="button">
-												{t("Open in default app")}
-											</button>
-											<button onClick={() => open("reveal")} role="menuitem" type="button">
-												{t("Reveal in file manager")}
-											</button>
-										</div>
-									)}
+									<AnimatedMenu
+										open={actionMenuOpen}
+										aria-label={t("Open file actions")}
+										className="file-open-popover"
+										role="menu"
+									>
+										<button onClick={() => open("default")} role="menuitem" type="button">
+											{t("Open in default app")}
+										</button>
+										<button onClick={() => open("reveal")} role="menuitem" type="button">
+											{t("Reveal in file manager")}
+										</button>
+									</AnimatedMenu>
 								</div>
 							</>
 						)}
@@ -1088,16 +1095,17 @@ export function FilePanel({
 				</div>
 			</aside>
 
-			{treeMenu &&
+			{renderedTreeMenu &&
 				(() => {
-					const menuEntry = treeMenu.entry;
+					const menuEntry = renderedTreeMenu.entry;
 					return (
-						<div
+						<AnimatedMenu
+							open={treeMenu !== null}
 							aria-label={t("File actions")}
 							className="file-tree-menu"
 							ref={treeMenuRef}
 							role="menu"
-							style={{ left: treeMenu.left, top: treeMenu.top }}
+							style={{ left: renderedTreeMenu.left, top: renderedTreeMenu.top }}
 						>
 							{(menuEntry === null || menuEntry.kind === "directory") && (
 								<>
@@ -1147,7 +1155,7 @@ export function FilePanel({
 									</button>
 								</>
 							)}
-						</div>
+						</AnimatedMenu>
 					);
 				})()}
 

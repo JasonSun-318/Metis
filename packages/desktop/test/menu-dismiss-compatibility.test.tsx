@@ -151,6 +151,7 @@ async function beginDrag(range: HTMLInputElement, value: string): Promise<void> 
 }
 
 beforeEach(() => {
+	document.documentElement.dataset.motion = "reduced";
 	animationFrames = new Map();
 	nextAnimationFrameId = 0;
 	vi.stubGlobal(

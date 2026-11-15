@@ -5,6 +5,8 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ModelSelector } from "../src/renderer/components/ModelSelector.tsx";
 
+document.documentElement.dataset.motion = "reduced";
+
 afterEach(() => document.body.replaceChildren());
 
 describe("ModelSelector", () => {

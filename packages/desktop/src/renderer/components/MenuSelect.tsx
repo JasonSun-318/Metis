@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { CaretDown, Check } from "../icons.tsx";
 import { iconSize } from "../ui/icon-size.ts";
+import { AnimatedMenu } from "./AnimatedMenu.tsx";
 
 export interface MenuSelectOption<T extends string> {
 	readonly value: T;
@@ -46,7 +47,9 @@ export function MenuSelect<T extends string>({
 }) {
 	const { t } = useTranslation();
 	const [open, setOpen] = useState(false);
-	const [position, setPosition] = useState<React.CSSProperties>({});
+	const [position, setPosition] = useState<
+		React.CSSProperties & { "--menu-offset"?: string; "--menu-origin"?: string }
+	>({});
 	const id = useId();
 	const root = useRef<HTMLDivElement>(null);
 	const trigger = useRef<HTMLButtonElement>(null);
@@ -75,7 +78,14 @@ export function MenuSelect<T extends string>({
 		setPosition(
 			below >= neededHeight || below >= above
 				? { top: rect.bottom + 6, left, width, maxHeight: Math.max(0, Math.min(280, below - 6)) }
-				: { bottom: viewportHeight - rect.top + 6, left, width, maxHeight: Math.max(0, Math.min(280, above - 6)) },
+				: {
+						bottom: viewportHeight - rect.top + 6,
+						left,
+						width,
+						maxHeight: Math.max(0, Math.min(280, above - 6)),
+						"--menu-origin": "left bottom",
+						"--menu-offset": "5px",
+					},
 		);
 	}, [menuAlign, menuBoundary, menuMinWidth, options.length]);
 	const close = useCallback((restoreFocus = false) => {
@@ -89,8 +99,8 @@ export function MenuSelect<T extends string>({
 
 	useLayoutEffect(() => {
 		if (!open) return;
-		// The native top layer escapes transformed dialogs and their scrolling/clipping containers.
-		menu.current?.showPopover?.();
+		// Reopening during the exit must not call showPopover on an already-open top layer.
+		if (menu.current && !menu.current.matches(":popover-open")) menu.current.showPopover?.();
 		updatePosition();
 		queueMicrotask(() => {
 			const selectedItem = menu.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]:not(:disabled)');
@@ -119,8 +129,9 @@ export function MenuSelect<T extends string>({
 		};
 	}, [close, open, updatePosition]);
 
-	const popover = open ? (
-		<div
+	const popover = (
+		<AnimatedMenu
+			open={open}
 			aria-label={ariaLabel}
 			className={`menu-select-popover ${popoverClassName}`.trim()}
 			id={id}
@@ -190,8 +201,8 @@ export function MenuSelect<T extends string>({
 					</button>
 				);
 			})}
-		</div>
-	) : null;
+		</AnimatedMenu>
+	);
 	const portalTarget = root.current?.closest<HTMLElement>('dialog, [role="dialog"]') ?? document.body;
 
 	return (

@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import type { MetisDesktopApi } from "../../shared/desktop-api.ts";
 import { DotsThree, Trash } from "../icons.tsx";
 import { iconSize } from "../ui/icon-size.ts";
+import { AnimatedMenu } from "./AnimatedMenu.tsx";
 import { actionMenuPosition } from "./action-menu-position.ts";
 import { ScheduledTaskDeleteDialog } from "./ScheduledTaskDeleteDialog.tsx";
 
@@ -76,31 +77,31 @@ export function ScheduledTaskActions({ deleteDisabled, disabled, onDelete, task 
 			>
 				<DotsThree aria-hidden="true" size={iconSize.xl} weight="bold" />
 			</button>
-			{menuOpen &&
-				createPortal(
-					<div
-						aria-label={t("Actions for {{name}}", { name: task.name })}
-						className="session-action-menu"
-						ref={menu}
-						role="menu"
-						style={menuPosition}
+			{createPortal(
+				<AnimatedMenu
+					open={menuOpen}
+					aria-label={t("Actions for {{name}}", { name: task.name })}
+					className="session-action-menu"
+					ref={menu}
+					role="menu"
+					style={menuPosition}
+				>
+					<button
+						className="session-delete-menu-item"
+						disabled={deleteDisabled}
+						onClick={() => {
+							setMenuOpen(false);
+							setConfirmDelete(true);
+						}}
+						ref={deleteItem}
+						role="menuitem"
+						type="button"
 					>
-						<button
-							className="session-delete-menu-item"
-							disabled={deleteDisabled}
-							onClick={() => {
-								setMenuOpen(false);
-								setConfirmDelete(true);
-							}}
-							ref={deleteItem}
-							role="menuitem"
-							type="button"
-						>
-							<Trash aria-hidden="true" size={iconSize.lg} /> {t("Delete")}
-						</button>
-					</div>,
-					document.body,
-				)}
+						<Trash aria-hidden="true" size={iconSize.lg} /> {t("Delete")}
+					</button>
+				</AnimatedMenu>,
+				document.body,
+			)}
 			{confirmDelete && (
 				<ScheduledTaskDeleteDialog
 					deleteSchedule={onDelete}

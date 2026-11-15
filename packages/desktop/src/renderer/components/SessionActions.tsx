@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Archive, CaretDown, CopySimple, DotsThree, PencilSimple, PushPin, PushPinSimple, Trash } from "../icons.tsx";
 import { iconSize } from "../ui/icon-size.ts";
+import { AnimatedMenu } from "./AnimatedMenu.tsx";
 import { actionMenuPosition } from "./action-menu-position.ts";
 import { DialogFrame } from "./DialogFrame.tsx";
 import { useSidebarMotionPosition } from "./use-sidebar-motion-position.ts";
@@ -216,113 +217,113 @@ export function ConversationActions({
 					<DotsThree aria-hidden="true" size={iconSize.xl} weight="bold" />
 				)}
 			</button>
-			{menuOpen &&
-				createPortal(
-					<div
-						aria-label={t(kind === "agent" ? "{{name}} agent actions" : "{{name}} session actions", {
-							name: displayName,
-						})}
-						className="session-action-menu"
-						onKeyDown={(event) => {
-							if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-							event.preventDefault();
-							const items = Array.from(
-								event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
-							);
-							const current = items.indexOf(document.activeElement as HTMLButtonElement);
-							const target =
-								event.key === "Home"
-									? items[0]
-									: event.key === "End"
-										? items.at(-1)
-										: event.key === "ArrowDown"
-											? items[(current + 1) % items.length]
-											: items[(current <= 0 ? items.length : current) - 1];
-							target?.focus();
-						}}
-						ref={menu}
-						role="menu"
-						style={menuPosition}
-					>
-						{onPin && (
-							<button
-								disabled={pending}
-								onClick={() => {
-									onPin(!pinned);
-									closeMenu();
-								}}
-								role="menuitem"
-								type="button"
-							>
-								{pinned ? (
-									<PushPin aria-hidden="true" size={iconSize.lg} />
-								) : (
-									<PushPinSimple aria-hidden="true" size={iconSize.lg} />
-								)}
-								{t(pinned ? "Unpin" : "Pin")}
-							</button>
-						)}
-						{onCopy && (
-							<button disabled={pending} onClick={() => void copyTitle()} role="menuitem" type="button">
-								<CopySimple aria-hidden="true" size={iconSize.lg} /> {t("Copy title")}
-							</button>
-						)}
-						{allowRename && (
-							<button
-								disabled={pending}
-								onClick={() => {
-									setName(displayName);
-									setError(null);
-									setMenuOpen(false);
-									setDialog("rename");
-								}}
-								role="menuitem"
-								type="button"
-							>
-								<PencilSimple aria-hidden="true" size={iconSize.lg} /> {t("Rename")}
-							</button>
-						)}
-						{onArchive && (
-							<button
-								type="button"
-								role="menuitem"
-								disabled={archiveDisabled || pending}
-								title={
-									archiveDisabled
-										? t(
-												kind === "agent"
-													? "Stop this agent and its running subtasks before archiving."
-													: "Stop the current reply before archiving.",
-											)
-										: undefined
-								}
-								onClick={() => void archive()}
-							>
-								<Archive size={iconSize.lg} aria-hidden="true" />
-								{t(archiving ? "Archiving conversation…" : "Archive conversation")}
-							</button>
-						)}
+			{createPortal(
+				<AnimatedMenu
+					open={menuOpen}
+					aria-label={t(kind === "agent" ? "{{name}} agent actions" : "{{name}} session actions", {
+						name: displayName,
+					})}
+					className="session-action-menu"
+					onKeyDown={(event) => {
+						if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+						event.preventDefault();
+						const items = Array.from(
+							event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+						);
+						const current = items.indexOf(document.activeElement as HTMLButtonElement);
+						const target =
+							event.key === "Home"
+								? items[0]
+								: event.key === "End"
+									? items.at(-1)
+									: event.key === "ArrowDown"
+										? items[(current + 1) % items.length]
+										: items[(current <= 0 ? items.length : current) - 1];
+						target?.focus();
+					}}
+					ref={menu}
+					role="menu"
+					style={menuPosition}
+				>
+					{onPin && (
 						<button
-							className="session-delete-menu-item"
-							disabled={deleteDisabled || pending}
+							disabled={pending}
 							onClick={() => {
-								setError(null);
-								setMenuOpen(false);
-								setDialog("delete");
+								onPin(!pinned);
+								closeMenu();
 							}}
 							role="menuitem"
 							type="button"
 						>
-							<Trash aria-hidden="true" size={iconSize.lg} /> {t("Delete")}
+							{pinned ? (
+								<PushPin aria-hidden="true" size={iconSize.lg} />
+							) : (
+								<PushPinSimple aria-hidden="true" size={iconSize.lg} />
+							)}
+							{t(pinned ? "Unpin" : "Pin")}
 						</button>
-						{error && (
-							<p className="session-action-menu-error" role="alert">
-								{t(error)}
-							</p>
-						)}
-					</div>,
-					document.body,
-				)}
+					)}
+					{onCopy && (
+						<button disabled={pending} onClick={() => void copyTitle()} role="menuitem" type="button">
+							<CopySimple aria-hidden="true" size={iconSize.lg} /> {t("Copy title")}
+						</button>
+					)}
+					{allowRename && (
+						<button
+							disabled={pending}
+							onClick={() => {
+								setName(displayName);
+								setError(null);
+								setMenuOpen(false);
+								setDialog("rename");
+							}}
+							role="menuitem"
+							type="button"
+						>
+							<PencilSimple aria-hidden="true" size={iconSize.lg} /> {t("Rename")}
+						</button>
+					)}
+					{onArchive && (
+						<button
+							type="button"
+							role="menuitem"
+							disabled={archiveDisabled || pending}
+							title={
+								archiveDisabled
+									? t(
+											kind === "agent"
+												? "Stop this agent and its running subtasks before archiving."
+												: "Stop the current reply before archiving.",
+										)
+									: undefined
+							}
+							onClick={() => void archive()}
+						>
+							<Archive size={iconSize.lg} aria-hidden="true" />
+							{t(archiving ? "Archiving conversation…" : "Archive conversation")}
+						</button>
+					)}
+					<button
+						className="session-delete-menu-item"
+						disabled={deleteDisabled || pending}
+						onClick={() => {
+							setError(null);
+							setMenuOpen(false);
+							setDialog("delete");
+						}}
+						role="menuitem"
+						type="button"
+					>
+						<Trash aria-hidden="true" size={iconSize.lg} /> {t("Delete")}
+					</button>
+					{error && (
+						<p className="session-action-menu-error" role="alert">
+							{t(error)}
+						</p>
+					)}
+				</AnimatedMenu>,
+				document.body,
+			)}
 			{dialog === "rename" && (
 				<DialogFrame
 					cancellable={!pending}

@@ -93,6 +93,7 @@ function mount() {
 beforeEach(() => {
 	localStorage.clear();
 	(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+	document.documentElement.dataset.motion = "reduced";
 	setLocale("en");
 });
 

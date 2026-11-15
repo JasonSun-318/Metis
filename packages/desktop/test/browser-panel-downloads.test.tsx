@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -18,6 +16,7 @@ import type {
 	MetisDesktopApi,
 } from "../src/shared/desktop-api.ts";
 import { DEFAULT_BROWSER_PROFILE_ID } from "../src/shared/desktop-api.ts";
+import { readAppStyles } from "./read-app-styles.ts";
 
 let roots: Root[] = [];
 
@@ -155,7 +154,7 @@ afterEach(async () => {
 
 describe("BrowserPanel downloads", () => {
 	it("uses a blue reduced-motion-aware active indicator", () => {
-		const css = readFileSync(path.join(process.cwd(), "src/renderer/styles/app.css"), "utf8");
+		const css = readAppStyles();
 		expect(css).toMatch(/\.browser-download-badge\s*\{[^}]*background:\s*var\(--link\)/u);
 		expect(css).toMatch(/\.browser-download-badge\s*\{[^}]*animation:\s*session-running-pulse/u);
 		expect(css).toMatch(

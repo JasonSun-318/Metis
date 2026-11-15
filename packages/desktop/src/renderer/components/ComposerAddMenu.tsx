@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { useMenuDismiss } from "../hooks/use-menu-dismiss.ts";
 import { Books, Briefcase, CaretRight, Paperclip, Plug, Plus, Scroll } from "../icons.tsx";
 import { iconSize as iconSteps } from "../ui/icon-size.ts";
+import { AnimatedMenu } from "./AnimatedMenu.tsx";
 import { KnowledgeLinkMenu, type KnowledgeLinkMenuProps } from "./KnowledgeLinkMenu.tsx";
 
 interface ComposerAddMenuProps {
@@ -55,9 +56,6 @@ export function ComposerAddMenu({
 
 	const close = useCallback((restoreFocus = false) => {
 		setOpen(false);
-		setMcpOpen(false);
-		setSkillsOpen(false);
-		setKnowledgeOpen(false);
 		if (restoreFocus) triggerRef.current?.focus();
 	}, []);
 
@@ -292,223 +290,217 @@ export function ComposerAddMenu({
 			>
 				<Plus aria-hidden="true" size={iconSize} />
 			</button>
-			{open && (
-				<div
-					className={`composer-add-popover${popoverAlign === "right" ? " is-align-right" : ""}${popoverVertical === "below" ? " is-open-below" : ""}`}
-					style={
-						popoverOffsetX !== 0 || popoverOffsetY !== 0
-							? { transform: `translate(${popoverOffsetX}px, ${popoverOffsetY}px)` }
-							: undefined
-					}
-				>
-					<div
-						className="composer-add-menu"
-						ref={menuRef}
-						role="menu"
-						onKeyDown={(event) => {
-							const menu = (event.target as Element).closest('[role="menu"]');
-							if (event.key === "ArrowLeft" && menu === knowledgeMenu.current) {
-								event.preventDefault();
-								setKnowledgeOpen(false);
-								knowledgeTrigger.current?.focus();
-								return;
-							}
-							if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) || !menu) return;
+			<div
+				className={`composer-add-popover${popoverAlign === "right" ? " is-align-right" : ""}${popoverVertical === "below" ? " is-open-below" : ""}`}
+				style={
+					popoverOffsetX !== 0 || popoverOffsetY !== 0
+						? { transform: `translate(${popoverOffsetX}px, ${popoverOffsetY}px)` }
+						: undefined
+				}
+			>
+				<AnimatedMenu
+					open={open}
+					className="composer-add-menu"
+					ref={menuRef}
+					role="menu"
+					onKeyDown={(event) => {
+						const menu = (event.target as Element).closest('[role="menu"]');
+						if (event.key === "ArrowLeft" && menu === knowledgeMenu.current) {
 							event.preventDefault();
-							const items = Array.from(menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")).filter(
-								(item) => item.closest('[role="menu"]') === menu,
-							);
-							const current = items.indexOf(document.activeElement as HTMLButtonElement);
-							const next =
-								event.key === "Home"
-									? 0
-									: event.key === "End"
-										? items.length - 1
-										: event.key === "ArrowDown"
-											? (current + 1) % items.length
-											: (current <= 0 ? items.length : current) - 1;
-							items[next]?.focus();
+							setKnowledgeOpen(false);
+							knowledgeTrigger.current?.focus();
+							return;
+						}
+						if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) || !menu) return;
+						event.preventDefault();
+						const items = Array.from(menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")).filter(
+							(item) => item.closest('[role="menu"]') === menu,
+						);
+						const current = items.indexOf(document.activeElement as HTMLButtonElement);
+						const next =
+							event.key === "Home"
+								? 0
+								: event.key === "End"
+									? items.length - 1
+									: event.key === "ArrowDown"
+										? (current + 1) % items.length
+										: (current <= 0 ? items.length : current) - 1;
+						items[next]?.focus();
+					}}
+				>
+					<button
+						aria-label={t("Add files or photos")}
+						onClick={() => {
+							close();
+							onAddFiles();
+						}}
+						role="menuitem"
+						type="button"
+					>
+						<Paperclip aria-hidden="true" size={iconSteps.lg} />
+						<span>{t("Add files or photos")}</span>
+						<span aria-hidden="true" className="composer-menu-shortcut">
+							⌘U
+						</span>
+					</button>
+					{knowledge && (
+						<>
+							<button
+								aria-expanded={knowledgeOpen}
+								aria-haspopup="menu"
+								className={knowledgeOpen ? "is-active" : undefined}
+								disabled={knowledge.disabled}
+								onClick={() => {
+									setKnowledgeOpen((value) => !value);
+									setSkillsOpen(false);
+									setMcpOpen(false);
+								}}
+								onKeyDown={(event) => {
+									if (event.key !== "ArrowRight") return;
+									event.preventDefault();
+									setKnowledgeOpen(true);
+									setSkillsOpen(false);
+									setMcpOpen(false);
+									queueMicrotask(() =>
+										knowledgeMenu.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus(),
+									);
+								}}
+								ref={knowledgeTrigger}
+								role="menuitem"
+								type="button"
+							>
+								<Books aria-hidden="true" size={iconSteps.lg} />
+								<span>{t("Knowledge")}</span>
+								<CaretRight aria-hidden="true" className="composer-menu-caret" size={iconSteps.md} />
+							</button>
+							<AnimatedMenu
+								open={open && knowledgeOpen}
+								aria-label={t("Choose knowledge library")}
+								className={`composer-skill-menu composer-knowledge-menu${submenuAlign === "left" ? " is-align-left" : submenuAlign === "stacked" ? " is-stacked" : ""}${submenuVertical === "top" ? " is-align-top" : ""}`}
+								ref={knowledgeMenu}
+								role="menu"
+								style={{
+									width: `${submenuWidth}px`,
+									minWidth: 0,
+									maxHeight: `${submenuMaxHeight}px`,
+									translate: `${submenuOffsetX}px ${submenuOffsetY}px`,
+								}}
+							>
+								<KnowledgeLinkMenu {...knowledge} onClose={() => close(true)} />
+							</AnimatedMenu>
+						</>
+					)}
+					<hr className="composer-menu-separator" />
+					<button
+						aria-expanded={skillsOpen}
+						className={skillsOpen ? "is-active" : undefined}
+						onClick={() => {
+							setSkillsOpen((value) => !value);
+							setMcpOpen(false);
+							setKnowledgeOpen(false);
+						}}
+						role="menuitem"
+						type="button"
+					>
+						<Scroll aria-hidden="true" size={iconSteps.lg} />
+						<span>{t("Skills")}</span>
+						<CaretRight aria-hidden="true" className="composer-menu-caret" size={iconSteps.md} />
+					</button>
+					<AnimatedMenu
+						open={open && skillsOpen}
+						className={`composer-skill-menu${submenuAlign === "left" ? " is-align-left" : submenuAlign === "stacked" ? " is-stacked" : ""}${submenuVertical === "top" ? " is-align-top" : ""}`}
+						role="menu"
+						style={{
+							maxHeight: `${submenuMaxHeight}px`,
+							...(submenuOffsetX !== 0 || submenuOffsetY !== 0
+								? { translate: `${submenuOffsetX}px ${submenuOffsetY}px` }
+								: {}),
 						}}
 					>
-						<button
-							aria-label={t("Add files or photos")}
-							onClick={() => {
-								close();
-								onAddFiles();
-							}}
-							role="menuitem"
-							type="button"
-						>
-							<Paperclip aria-hidden="true" size={iconSteps.lg} />
-							<span>{t("Add files or photos")}</span>
-							<span aria-hidden="true" className="composer-menu-shortcut">
-								⌘U
-							</span>
-						</button>
-						{knowledge && (
-							<>
-								<button
-									aria-expanded={knowledgeOpen}
-									aria-haspopup="menu"
-									className={knowledgeOpen ? "is-active" : undefined}
-									disabled={knowledge.disabled}
-									onClick={() => {
-										setKnowledgeOpen((value) => !value);
-										setSkillsOpen(false);
-										setMcpOpen(false);
-									}}
-									onKeyDown={(event) => {
-										if (event.key !== "ArrowRight") return;
-										event.preventDefault();
-										setKnowledgeOpen(true);
-										setSkillsOpen(false);
-										setMcpOpen(false);
-										queueMicrotask(() =>
-											knowledgeMenu.current
-												?.querySelector<HTMLButtonElement>("button:not(:disabled)")
-												?.focus(),
-										);
-									}}
-									ref={knowledgeTrigger}
-									role="menuitem"
-									type="button"
-								>
-									<Books aria-hidden="true" size={iconSteps.lg} />
-									<span>{t("Knowledge")}</span>
-									<CaretRight aria-hidden="true" className="composer-menu-caret" size={iconSteps.md} />
-								</button>
-								{knowledgeOpen && (
-									<div
-										aria-label={t("Choose knowledge library")}
-										className={`composer-skill-menu composer-knowledge-menu${submenuAlign === "left" ? " is-align-left" : submenuAlign === "stacked" ? " is-stacked" : ""}${submenuVertical === "top" ? " is-align-top" : ""}`}
-										ref={knowledgeMenu}
-										role="menu"
-										style={{
-											width: `${submenuWidth}px`,
-											minWidth: 0,
-											maxHeight: `${submenuMaxHeight}px`,
-											transform: `translate(${submenuOffsetX}px, ${submenuOffsetY}px)`,
-										}}
-									>
-										<KnowledgeLinkMenu {...knowledge} onClose={() => close(true)} />
-									</div>
-								)}
-							</>
-						)}
+						{skills.map((skill) => (
+							<button
+								key={skill.name}
+								onClick={() => {
+									close();
+									onSelectSkill(skill);
+								}}
+								role="menuitem"
+								title={skill.name}
+								type="button"
+							>
+								<Scroll aria-hidden="true" size={iconSteps.lg} />
+								<span className="composer-menu-item-label">{skill.name}</span>
+							</button>
+						))}
 						<hr className="composer-menu-separator" />
 						<button
-							aria-expanded={skillsOpen}
-							className={skillsOpen ? "is-active" : undefined}
 							onClick={() => {
-								setSkillsOpen((value) => !value);
-								setMcpOpen(false);
-								setKnowledgeOpen(false);
+								close();
+								onManageSkills();
 							}}
 							role="menuitem"
 							type="button"
 						>
-							<Scroll aria-hidden="true" size={iconSteps.lg} />
-							<span>{t("Skills")}</span>
-							<CaretRight aria-hidden="true" className="composer-menu-caret" size={iconSteps.md} />
+							<Briefcase aria-hidden="true" size={iconSteps.lg} />
+							<span className="composer-menu-item-label">{t("Manage skills")}</span>
 						</button>
-						{skillsOpen && (
-							<div
-								className={`composer-skill-menu${submenuAlign === "left" ? " is-align-left" : submenuAlign === "stacked" ? " is-stacked" : ""}${submenuVertical === "top" ? " is-align-top" : ""}`}
-								role="menu"
-								style={{
-									maxHeight: `${submenuMaxHeight}px`,
-									...(submenuOffsetX !== 0 || submenuOffsetY !== 0
-										? { transform: `translate(${submenuOffsetX}px, ${submenuOffsetY}px)` }
-										: {}),
+					</AnimatedMenu>
+					<button
+						aria-expanded={mcpOpen}
+						className={mcpOpen ? "is-active" : undefined}
+						onClick={() => {
+							setMcpOpen((value) => !value);
+							setSkillsOpen(false);
+							setKnowledgeOpen(false);
+						}}
+						role="menuitem"
+						type="button"
+					>
+						<Plug aria-hidden="true" size={iconSteps.lg} />
+						<span>{t("MCP")}</span>
+						<CaretRight aria-hidden="true" className="composer-menu-caret" size={iconSteps.md} />
+					</button>
+					<AnimatedMenu
+						open={open && mcpOpen}
+						className={`composer-skill-menu composer-mcp-menu${submenuAlign === "left" ? " is-align-left" : submenuAlign === "stacked" ? " is-stacked" : ""}${submenuVertical === "top" ? " is-align-top" : ""}`}
+						role="menu"
+						style={{
+							maxHeight: `${submenuMaxHeight}px`,
+							...(submenuOffsetX !== 0 || submenuOffsetY !== 0
+								? { translate: `${submenuOffsetX}px ${submenuOffsetY}px` }
+								: {}),
+						}}
+					>
+						{mcpServers.map((server) => (
+							<button
+								key={`${server.scope}:${server.name}`}
+								onClick={() => {
+									close();
+									onManageMcp();
 								}}
+								role="menuitem"
+								title={server.name}
+								type="button"
 							>
-								{skills.map((skill) => (
-									<button
-										key={skill.name}
-										onClick={() => {
-											close();
-											onSelectSkill(skill);
-										}}
-										role="menuitem"
-										title={skill.name}
-										type="button"
-									>
-										<Scroll aria-hidden="true" size={iconSteps.lg} />
-										<span className="composer-menu-item-label">{skill.name}</span>
-									</button>
-								))}
-								<hr className="composer-menu-separator" />
-								<button
-									onClick={() => {
-										close();
-										onManageSkills();
-									}}
-									role="menuitem"
-									type="button"
-								>
-									<Briefcase aria-hidden="true" size={iconSteps.lg} />
-									<span className="composer-menu-item-label">{t("Manage skills")}</span>
-								</button>
-							</div>
-						)}
+								<Plug aria-hidden="true" size={iconSteps.lg} />
+								<span className="composer-menu-item-label">{server.name}</span>
+							</button>
+						))}
+						<hr className="composer-menu-separator" />
 						<button
-							aria-expanded={mcpOpen}
-							className={mcpOpen ? "is-active" : undefined}
 							onClick={() => {
-								setMcpOpen((value) => !value);
-								setSkillsOpen(false);
-								setKnowledgeOpen(false);
+								close();
+								onManageMcp();
 							}}
 							role="menuitem"
 							type="button"
 						>
-							<Plug aria-hidden="true" size={iconSteps.lg} />
-							<span>{t("MCP")}</span>
-							<CaretRight aria-hidden="true" className="composer-menu-caret" size={iconSteps.md} />
+							<Briefcase aria-hidden="true" size={iconSteps.lg} />
+							<span className="composer-menu-item-label">{t("Manage MCP")}</span>
 						</button>
-						{mcpOpen && (
-							<div
-								className={`composer-skill-menu composer-mcp-menu${submenuAlign === "left" ? " is-align-left" : submenuAlign === "stacked" ? " is-stacked" : ""}${submenuVertical === "top" ? " is-align-top" : ""}`}
-								role="menu"
-								style={{
-									maxHeight: `${submenuMaxHeight}px`,
-									...(submenuOffsetX !== 0 || submenuOffsetY !== 0
-										? { transform: `translate(${submenuOffsetX}px, ${submenuOffsetY}px)` }
-										: {}),
-								}}
-							>
-								{mcpServers.map((server) => (
-									<button
-										key={`${server.scope}:${server.name}`}
-										onClick={() => {
-											close();
-											onManageMcp();
-										}}
-										role="menuitem"
-										title={server.name}
-										type="button"
-									>
-										<Plug aria-hidden="true" size={iconSteps.lg} />
-										<span className="composer-menu-item-label">{server.name}</span>
-									</button>
-								))}
-								<hr className="composer-menu-separator" />
-								<button
-									onClick={() => {
-										close();
-										onManageMcp();
-									}}
-									role="menuitem"
-									type="button"
-								>
-									<Briefcase aria-hidden="true" size={iconSteps.lg} />
-									<span className="composer-menu-item-label">{t("Manage MCP")}</span>
-								</button>
-							</div>
-						)}
-					</div>
-				</div>
-			)}
+					</AnimatedMenu>
+				</AnimatedMenu>
+			</div>
 		</div>
 	);
 }

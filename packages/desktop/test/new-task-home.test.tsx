@@ -78,6 +78,7 @@ async function renderHome(mode: "chat" | "code", extra: Record<string, unknown> 
 describe("NewTaskHome", () => {
 	beforeEach(async () => {
 		(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+		document.documentElement.dataset.motion = "reduced";
 		await setLocale("en", localStorage);
 		saveProfileIdentity(DEFAULT_PROFILE_IDENTITY);
 	});

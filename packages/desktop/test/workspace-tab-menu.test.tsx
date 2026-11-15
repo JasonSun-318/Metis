@@ -50,6 +50,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+	vi.useRealTimers();
 	vi.restoreAllMocks();
 	for (const root of roots) await act(async () => root.unmount());
 	roots = [];
@@ -208,5 +209,30 @@ describe("WorkspaceTabMenu", () => {
 		await act(async () => button.click());
 		expect(onSelect).toHaveBeenCalledTimes(1);
 		expect(onClose).toHaveBeenCalled();
+	});
+
+	it("preserves content and position for 110ms after the parent clears the anchor", async () => {
+		vi.useFakeTimers();
+		const items = [{ key: "close", label: "Close", onSelect: vi.fn() }];
+		const onClose = vi.fn();
+		const { root } = await mountMenu({ anchor: { kind: "point", x: 40, y: 60 }, items, onClose });
+		const portal = menu(document.body as unknown as HTMLElement)!;
+		const originalLeft = portal.style.left;
+		const originalTop = portal.style.top;
+
+		await act(async () =>
+			root.render(<WorkspaceTabMenu anchor={null} ariaLabel="Tab actions" items={items} onClose={onClose} />),
+		);
+		const closing = menu(document.body as unknown as HTMLElement)!;
+		expect(closing.dataset.menuState).toBe("closed");
+		expect(closing.hasAttribute("inert")).toBe(true);
+		expect(closing.style.left).toBe(originalLeft);
+		expect(closing.style.top).toBe(originalTop);
+		expect(closing.textContent).toBe("Close");
+
+		await act(async () => vi.advanceTimersByTime(109));
+		expect(menu(document.body as unknown as HTMLElement)).not.toBeNull();
+		await act(async () => vi.advanceTimersByTime(1));
+		expect(menu(document.body as unknown as HTMLElement)).toBeNull();
 	});
 });

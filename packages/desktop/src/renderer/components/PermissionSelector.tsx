@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CaretDown, Check, LockOpen, ShieldCheck, ShieldPlain } from "../icons.tsx";
 import { iconSize } from "../ui/icon-size.ts";
+import { AnimatedMenu } from "./AnimatedMenu.tsx";
 
 interface PermissionSelectorProps {
 	readonly activeReview?: SessionSnapshot["activeReview"];
@@ -171,64 +172,62 @@ export function PermissionSelector({
 					{status}
 				</output>
 			)}
-			{open && (
-				<div aria-label={t("Permissions")} className="permission-selector-popover" role="menu">
-					{OPTIONS.map((option, index) => {
-						const selected = option.value === value;
-						const optionDisabled = option.requiresSandbox && !sandboxReady;
-						return (
-							<button
-								aria-checked={selected}
-								aria-disabled={optionDisabled}
-								className={option.value === "full" ? "permission-full-option" : undefined}
-								disabled={optionDisabled}
-								key={option.value}
-								onClick={() => {
-									if (optionDisabled) return;
-									void select(option.value).catch(() => undefined);
-								}}
-								ref={(node) => {
-									optionRefs.current[index] = node;
-								}}
-								role="menuitemradio"
-								type="button"
-							>
-								<span>
-									<strong>{t(option.label)}</strong>
-									<small>{t(option.description)}</small>
-								</span>
-								{selected && <Check aria-hidden="true" size={iconSize.lg} weight="bold" />}
-							</button>
-						);
-					})}
-					{constrainedByParent && (
-						<p className="permission-selector-note">
-							{t("A parent session limits the effective permissions for this task.")}
-						</p>
-					)}
-					{!sandboxReady && (
-						<p className="permission-selector-note" role="alert">
-							{t("Workspace sandbox is unavailable. Ask and Auto stay disabled instead of running on the host.")}
-						</p>
-					)}
-					{!sandboxReady && onSetupSandbox && (
+			<AnimatedMenu open={open} aria-label={t("Permissions")} className="permission-selector-popover" role="menu">
+				{OPTIONS.map((option, index) => {
+					const selected = option.value === value;
+					const optionDisabled = option.requiresSandbox && !sandboxReady;
+					return (
 						<button
-							className="permission-sandbox-setup"
-							disabled={setupPending}
-							onClick={() => void setupSandbox()}
-							role="menuitem"
+							aria-checked={selected}
+							aria-disabled={optionDisabled}
+							className={option.value === "full" ? "permission-full-option" : undefined}
+							disabled={optionDisabled}
+							key={option.value}
+							onClick={() => {
+								if (optionDisabled) return;
+								void select(option.value).catch(() => undefined);
+							}}
+							ref={(node) => {
+								optionRefs.current[index] = node;
+							}}
+							role="menuitemradio"
 							type="button"
 						>
 							<span>
-								<strong>{t(setupPending ? "Setting up Windows sandbox…" : "Set up Windows sandbox")}</strong>
-								<small>
-									{t("Windows will ask for permission once to create an isolated account and network rules.")}
-								</small>
+								<strong>{t(option.label)}</strong>
+								<small>{t(option.description)}</small>
 							</span>
+							{selected && <Check aria-hidden="true" size={iconSize.lg} weight="bold" />}
 						</button>
-					)}
-				</div>
-			)}
+					);
+				})}
+				{constrainedByParent && (
+					<p className="permission-selector-note">
+						{t("A parent session limits the effective permissions for this task.")}
+					</p>
+				)}
+				{!sandboxReady && (
+					<p className="permission-selector-note" role="alert">
+						{t("Workspace sandbox is unavailable. Ask and Auto stay disabled instead of running on the host.")}
+					</p>
+				)}
+				{!sandboxReady && onSetupSandbox && (
+					<button
+						className="permission-sandbox-setup"
+						disabled={setupPending}
+						onClick={() => void setupSandbox()}
+						role="menuitem"
+						type="button"
+					>
+						<span>
+							<strong>{t(setupPending ? "Setting up Windows sandbox…" : "Set up Windows sandbox")}</strong>
+							<small>
+								{t("Windows will ask for permission once to create an isolated account and network rules.")}
+							</small>
+						</span>
+					</button>
+				)}
+			</AnimatedMenu>
 		</div>
 	);
 }

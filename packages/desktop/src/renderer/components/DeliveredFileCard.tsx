@@ -25,6 +25,7 @@ import {
 	type Icon,
 } from "../icons.tsx";
 import { iconSize } from "../ui/icon-size.ts";
+import { AnimatedMenu } from "./AnimatedMenu.tsx";
 import { actionMenuPosition } from "./action-menu-position.ts";
 import { classifyPreviewKind } from "./preview/preview-kinds.ts";
 
@@ -170,9 +171,15 @@ export function DeliveredFileCard({ file, onOpen, onPreview }: DeliveredFileCard
 					<CaretDown aria-hidden="true" size={iconSize.sm} />
 				</button>
 			</div>
-			{available && menuOpen
+			{available
 				? createPortal(
-						<div className="transcript-delivered-file-menu" ref={menuRef} role="menu" style={menuPosition}>
+						<AnimatedMenu
+							open={menuOpen}
+							className="transcript-delivered-file-menu"
+							ref={menuRef}
+							role="menu"
+							style={menuPosition}
+						>
 							<button
 								onClick={() => {
 									setMenuOpen(false);
@@ -194,7 +201,7 @@ export function DeliveredFileCard({ file, onOpen, onPreview }: DeliveredFileCard
 								<FolderOpen aria-hidden="true" size={iconSize.md} />
 								{t("Show in folder")}
 							</button>
-						</div>,
+						</AnimatedMenu>,
 						document.body,
 					)
 				: null}

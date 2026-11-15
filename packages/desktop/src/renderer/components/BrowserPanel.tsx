@@ -36,6 +36,7 @@ import {
 } from "../icons.tsx";
 import { useModalPresence } from "../modal-presence.ts";
 import { iconSize } from "../ui/icon-size.ts";
+import { AnimatedMenu } from "./AnimatedMenu.tsx";
 import { BrowserDownloadsMenu } from "./BrowserDownloadsMenu.tsx";
 import { BrowserHistoryMenu } from "./BrowserHistoryMenu.tsx";
 import { BrowserImportDialog } from "./BrowserImportDialog.tsx";
@@ -910,120 +911,118 @@ export function BrowserPanel({
 					>
 						<DotsThreeVertical aria-hidden="true" size={iconSize.lg} weight="bold" />
 					</button>
-					{moreOpen && (
-						<div className="browser-more-menu" role="menu">
+					<AnimatedMenu open={moreOpen} className="browser-more-menu" role="menu">
+						<button
+							data-browser-action="find"
+							disabled={state.url === ""}
+							onClick={openFind}
+							role="menuitem"
+							type="button"
+						>
+							<MagnifyingGlass aria-hidden="true" size={iconSize.md} />
+							<span>{t("Find in page")}</span>
+							<kbd>{api.platform === "darwin" ? "⌘F" : "Ctrl+F"}</kbd>
+						</button>
+						<button
+							disabled={state.url === ""}
+							onClick={() => runPageAction("print")}
+							role="menuitem"
+							type="button"
+						>
+							<Printer aria-hidden="true" size={iconSize.md} />
+							<span>{t("Print")}</span>
+							<kbd>{api.platform === "darwin" ? "⌘P" : "Ctrl+P"}</kbd>
+						</button>
+						<hr className="browser-menu-separator" />
+						<fieldset aria-label={t("Zoom")} className="control-group browser-zoom-row">
+							<span>{t("Zoom")}</span>
 							<button
-								data-browser-action="find"
-								disabled={state.url === ""}
-								onClick={openFind}
+								aria-label={t("Zoom out")}
+								disabled={zoomBusy || state.url === "" || state.zoomPercent === 25}
+								onClick={() => runZoomAction({ type: "zoom-out" })}
 								role="menuitem"
 								type="button"
 							>
-								<MagnifyingGlass aria-hidden="true" size={iconSize.md} />
-								<span>{t("Find in page")}</span>
-								<kbd>{api.platform === "darwin" ? "⌘F" : "Ctrl+F"}</kbd>
+								<Minus aria-hidden="true" size={iconSize.md} />
 							</button>
+							<label className="browser-zoom-value">
+								<input
+									aria-label={t("Zoom percentage")}
+									disabled={zoomBusy || state.url === ""}
+									inputMode="numeric"
+									max={500}
+									min={25}
+									onChange={(event) => setZoomDraft(event.target.value)}
+									onKeyDown={(event) => {
+										if (event.key === "Enter") {
+											event.preventDefault();
+											applyZoomDraft();
+										} else if (event.key === "Escape") {
+											setZoomDraft(String(state.zoomPercent));
+											event.currentTarget.blur();
+										}
+									}}
+									step={1}
+									type="number"
+									value={zoomDraft}
+								/>
+								<span aria-hidden="true">%</span>
+							</label>
 							<button
-								disabled={state.url === ""}
-								onClick={() => runPageAction("print")}
+								aria-label={t("Zoom in")}
+								disabled={zoomBusy || state.url === "" || state.zoomPercent === 500}
+								onClick={() => runZoomAction({ type: "zoom-in" })}
 								role="menuitem"
 								type="button"
 							>
-								<Printer aria-hidden="true" size={iconSize.md} />
-								<span>{t("Print")}</span>
-								<kbd>{api.platform === "darwin" ? "⌘P" : "Ctrl+P"}</kbd>
+								<Plus aria-hidden="true" size={iconSize.md} />
 							</button>
-							<hr className="browser-menu-separator" />
-							<fieldset aria-label={t("Zoom")} className="control-group browser-zoom-row">
-								<span>{t("Zoom")}</span>
-								<button
-									aria-label={t("Zoom out")}
-									disabled={zoomBusy || state.url === "" || state.zoomPercent === 25}
-									onClick={() => runZoomAction({ type: "zoom-out" })}
-									role="menuitem"
-									type="button"
-								>
-									<Minus aria-hidden="true" size={iconSize.md} />
-								</button>
-								<label className="browser-zoom-value">
-									<input
-										aria-label={t("Zoom percentage")}
-										disabled={zoomBusy || state.url === ""}
-										inputMode="numeric"
-										max={500}
-										min={25}
-										onChange={(event) => setZoomDraft(event.target.value)}
-										onKeyDown={(event) => {
-											if (event.key === "Enter") {
-												event.preventDefault();
-												applyZoomDraft();
-											} else if (event.key === "Escape") {
-												setZoomDraft(String(state.zoomPercent));
-												event.currentTarget.blur();
-											}
-										}}
-										step={1}
-										type="number"
-										value={zoomDraft}
-									/>
-									<span aria-hidden="true">%</span>
-								</label>
-								<button
-									aria-label={t("Zoom in")}
-									disabled={zoomBusy || state.url === "" || state.zoomPercent === 500}
-									onClick={() => runZoomAction({ type: "zoom-in" })}
-									role="menuitem"
-									type="button"
-								>
-									<Plus aria-hidden="true" size={iconSize.md} />
-								</button>
-								<button
-									aria-label={t("Reset zoom")}
-									disabled={zoomBusy || state.url === "" || state.zoomPercent === 100}
-									onClick={() => runZoomAction({ type: "zoom-reset" })}
-									role="menuitem"
-									type="button"
-								>
-									<ArrowCounterClockwise aria-hidden="true" size={iconSize.md} />
-								</button>
-							</fieldset>
 							<button
-								disabled={state.url === ""}
-								onClick={() => runPageAction("capture-page")}
+								aria-label={t("Reset zoom")}
+								disabled={zoomBusy || state.url === "" || state.zoomPercent === 100}
+								onClick={() => runZoomAction({ type: "zoom-reset" })}
 								role="menuitem"
 								type="button"
 							>
-								<Camera aria-hidden="true" size={iconSize.md} />
-								<span>{t("Screenshot")}</span>
+								<ArrowCounterClockwise aria-hidden="true" size={iconSize.md} />
 							</button>
-							<hr className="browser-menu-separator" />
-							<button
-								onClick={() => {
-									const trigger = moreRef.current?.firstElementChild;
-									if (trigger instanceof HTMLButtonElement) trigger.focus({ preventScroll: true });
-									setMoreOpen(false);
-									setImportOpen(true);
-								}}
-								role="menuitem"
-								type="button"
-							>
-								<DownloadSimple aria-hidden="true" size={iconSize.md} />
-								<span>{t("Import browser data…")}</span>
-							</button>
-							<button
-								data-browser-action="clear-data"
-								onClick={() => {
-									setMoreOpen(false);
-									setClearConfirmOpen(true);
-								}}
-								role="menuitem"
-								type="button"
-							>
-								<Trash aria-hidden="true" size={iconSize.md} />
-								<span>{t("Clear browsing data")}</span>
-							</button>
-						</div>
-					)}
+						</fieldset>
+						<button
+							disabled={state.url === ""}
+							onClick={() => runPageAction("capture-page")}
+							role="menuitem"
+							type="button"
+						>
+							<Camera aria-hidden="true" size={iconSize.md} />
+							<span>{t("Screenshot")}</span>
+						</button>
+						<hr className="browser-menu-separator" />
+						<button
+							onClick={() => {
+								const trigger = moreRef.current?.firstElementChild;
+								if (trigger instanceof HTMLButtonElement) trigger.focus({ preventScroll: true });
+								setMoreOpen(false);
+								setImportOpen(true);
+							}}
+							role="menuitem"
+							type="button"
+						>
+							<DownloadSimple aria-hidden="true" size={iconSize.md} />
+							<span>{t("Import browser data…")}</span>
+						</button>
+						<button
+							data-browser-action="clear-data"
+							onClick={() => {
+								setMoreOpen(false);
+								setClearConfirmOpen(true);
+							}}
+							role="menuitem"
+							type="button"
+						>
+							<Trash aria-hidden="true" size={iconSize.md} />
+							<span>{t("Clear browsing data")}</span>
+						</button>
+					</AnimatedMenu>
 				</div>
 			</div>
 			{controlState === "agent" && (

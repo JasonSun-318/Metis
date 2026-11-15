@@ -1,6 +1,8 @@
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useMenuPresence } from "../hooks/use-menu-presence.ts";
+import { AnimatedMenu } from "./AnimatedMenu.tsx";
 import "../styles/workspace-tab-menu.css";
 
 /** Distance kept between the menu and the viewport edges. */
@@ -22,10 +24,11 @@ export type WorkspaceTabMenuAnchor =
 	| { readonly kind: "element"; readonly element: HTMLElement };
 
 interface WorkspaceTabMenuProps {
-	readonly anchor: WorkspaceTabMenuAnchor;
+	readonly anchor: WorkspaceTabMenuAnchor | null;
 	readonly ariaLabel: string;
 	readonly items: readonly WorkspaceTabMenuItem[];
 	readonly onClose: (options?: { readonly restoreFocus?: boolean }) => void;
+	readonly open?: boolean;
 	readonly restoreFocusTo?: HTMLElement | null;
 	readonly portalContainer?: HTMLElement;
 }
@@ -37,61 +40,81 @@ const enabledItems = (menu: HTMLElement): HTMLButtonElement[] => [
 const clamp = (value: number, maximum: number): number => Math.max(VIEWPORT_MARGIN, Math.min(maximum, value));
 
 /**
- * Body-portal tab action menu with fixed viewport positioning. It measures
- * itself before appearing, flips at the 8px viewport margin, scrolls when
- * taller than the viewport, and restores focus to its trigger on Escape.
+ * Body-portal tab action menu with fixed viewport positioning. A null anchor
+ * dismisses it; the last anchor and items stay available during the visual exit.
  */
 export function WorkspaceTabMenu({
 	anchor,
 	ariaLabel,
 	items,
 	onClose,
+	open = true,
 	restoreFocusTo = null,
 	portalContainer = document.body,
 }: WorkspaceTabMenuProps) {
+	const isOpen = open && anchor !== null;
+	const presence = useMenuPresence(isOpen);
 	const menuRef = useRef<HTMLDivElement>(null);
-	const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
+	const lastContentRef = useRef({ anchor, ariaLabel, items, restoreFocusTo, portalContainer });
+	if (isOpen) lastContentRef.current = { anchor, ariaLabel, items, restoreFocusTo, portalContainer };
+	const lastContent = lastContentRef.current;
+	const renderedAnchor = anchor ?? lastContent.anchor;
+	const [position, setPosition] = useState<{
+		left: number;
+		top: number;
+		transformOrigin: string;
+		menuOffset: string;
+	} | null>(null);
 
 	// Recomputes the anchored position; false means the anchor is gone and the
 	// menu must close instead of floating over nothing.
 	const measure = useCallback((): boolean => {
 		const menu = menuRef.current;
-		if (!menu) return false;
+		if (!menu || !renderedAnchor) return false;
 		const width = menu.offsetWidth;
 		const height = menu.offsetHeight;
 		let left: number;
 		let top: number;
-		if (anchor.kind === "element") {
-			if (!anchor.element.isConnected) return false;
-			const rect = anchor.element.getBoundingClientRect();
+		let above = false;
+		if (renderedAnchor.kind === "element") {
+			if (!renderedAnchor.element.isConnected) return false;
+			const rect = renderedAnchor.element.getBoundingClientRect();
 			left = rect.left;
 			top = rect.bottom + ANCHOR_GAP;
-			if (top + height > window.innerHeight - VIEWPORT_MARGIN) top = rect.top - height - ANCHOR_GAP;
+			if (top + height > window.innerHeight - VIEWPORT_MARGIN) {
+				top = rect.top - height - ANCHOR_GAP;
+				above = true;
+			}
 		} else {
-			left = anchor.x;
-			top = anchor.y;
-			if (top + height > window.innerHeight - VIEWPORT_MARGIN) top = anchor.y - height;
+			left = renderedAnchor.x;
+			top = renderedAnchor.y;
+			if (top + height > window.innerHeight - VIEWPORT_MARGIN) {
+				top = renderedAnchor.y - height;
+				above = true;
+			}
 		}
 		if (left + width > window.innerWidth - VIEWPORT_MARGIN) left -= width;
 		setPosition({
 			left: clamp(left, window.innerWidth - VIEWPORT_MARGIN - width),
 			top: clamp(top, window.innerHeight - VIEWPORT_MARGIN - height),
+			transformOrigin: above ? "left bottom" : "left top",
+			menuOffset: above ? "5px" : "-5px",
 		});
 		return true;
-	}, [anchor]);
+	}, [renderedAnchor]);
 
 	// The parent re-anchors the menu on each open, so anchor identity drives
 	// re-measurement; menu items only change across open/close cycles.
 	useLayoutEffect(() => {
-		measure();
-	}, [measure]);
+		if (isOpen) measure();
+	}, [isOpen, measure]);
 
 	const close = useCallback(
 		(restoreFocus: boolean) => {
-			if (restoreFocus && restoreFocusTo) restoreFocusTo.focus();
+			if (restoreFocus && lastContentRef.current.restoreFocusTo) lastContentRef.current.restoreFocusTo.focus();
 			onClose({ restoreFocus });
 		},
-		[onClose, restoreFocusTo],
+		[onClose],
 	);
 
 	const enabledMenuItems = useCallback(
@@ -99,7 +122,7 @@ export function WorkspaceTabMenu({
 		[],
 	);
 
-	const opened = position !== null;
+	const opened = isOpen && position !== null;
 	useEffect(() => {
 		if (opened) enabledMenuItems()[0]?.focus();
 	}, [opened, enabledMenuItems]);
@@ -161,14 +184,21 @@ export function WorkspaceTabMenu({
 		next.focus();
 	};
 
-	const style: CSSProperties = position
-		? { left: `${position.left}px`, top: `${position.top}px` }
+	const style: CSSProperties & Partial<Record<"--menu-origin" | "--menu-offset", string>> = position
+		? {
+				left: `${position.left}px`,
+				top: `${position.top}px`,
+				"--menu-origin": position.transformOrigin,
+				"--menu-offset": position.menuOffset,
+			}
 		: // Hidden until measured so the menu never flashes at the viewport corner.
 			{ visibility: "hidden" };
 
+	if (!presence.mounted || !lastContent.anchor) return null;
 	return createPortal(
-		<div
-			aria-label={ariaLabel}
+		<AnimatedMenu
+			open={isOpen}
+			aria-label={lastContent.ariaLabel}
 			className="workspace-tab-menu"
 			data-open="true"
 			onKeyDown={handleKeyDown}
@@ -176,7 +206,7 @@ export function WorkspaceTabMenu({
 			role="menu"
 			style={style}
 		>
-			{items.map((item) => (
+			{lastContent.items.map((item) => (
 				<button
 					disabled={item.disabled}
 					key={item.key}
@@ -191,7 +221,7 @@ export function WorkspaceTabMenu({
 					<span>{item.label}</span>
 				</button>
 			))}
-		</div>,
-		portalContainer,
+		</AnimatedMenu>,
+		lastContent.portalContainer,
 	);
 }

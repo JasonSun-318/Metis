@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Books, CaretDown, Check } from "../icons.tsx";
 import { iconSize } from "../ui/icon-size.ts";
+import { AnimatedMenu } from "./AnimatedMenu.tsx";
 
 export function KnowledgeLibrarySelect({
 	libraries,
@@ -24,7 +25,9 @@ export function KnowledgeLibrarySelect({
 	const trigger = useRef<HTMLButtonElement>(null);
 	const menu = useRef<HTMLDivElement>(null);
 	const [open, setOpen] = useState(false);
-	const [position, setPosition] = useState<React.CSSProperties>({});
+	const [position, setPosition] = useState<
+		React.CSSProperties & { "--menu-offset"?: string; "--menu-origin"?: string }
+	>({});
 	const selected = libraries.find((library) => library.id === value);
 	const close = useCallback((restoreFocus = false) => {
 		setOpen(false);
@@ -58,6 +61,8 @@ export function KnowledgeLibrarySelect({
 						bottom: height - rect.top + 6,
 						width: menuWidth,
 						maxHeight: Math.max(0, Math.min(340, above - 6)),
+						"--menu-origin": "left bottom",
+						"--menu-offset": "5px",
 					},
 		);
 	}, [libraries.length]);
@@ -66,7 +71,7 @@ export function KnowledgeLibrarySelect({
 	}, [close, disabled, libraries.length]);
 	useLayoutEffect(() => {
 		if (!open) return;
-		menu.current?.showPopover?.();
+		if (menu.current && !menu.current.matches(":popover-open")) menu.current.showPopover?.();
 		updatePosition();
 		queueMicrotask(() => {
 			const item =
@@ -122,78 +127,78 @@ export function KnowledgeLibrarySelect({
 				</span>
 				<CaretDown aria-hidden="true" className="menu-select-caret" size={iconSize.md} />
 			</button>
-			{open &&
-				createPortal(
-					<div
-						aria-label={t("Choose knowledge library")}
-						className="menu-select-popover knowledge-library-options"
-						id={id}
-						onKeyDown={(event) => {
-							if (event.key === "Tab") {
-								trigger.current?.focus();
-								close();
-								return;
-							}
-							if (event.key === "Escape") {
-								event.preventDefault();
-								event.stopPropagation();
-								close(true);
-								return;
-							}
-							if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+			{createPortal(
+				<AnimatedMenu
+					open={open}
+					aria-label={t("Choose knowledge library")}
+					className="menu-select-popover knowledge-library-options"
+					id={id}
+					onKeyDown={(event) => {
+						if (event.key === "Tab") {
+							trigger.current?.focus();
+							close();
+							return;
+						}
+						if (event.key === "Escape") {
 							event.preventDefault();
-							const items = Array.from(
-								event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
-							);
-							if (!items.length) return;
-							const current = items.indexOf(document.activeElement as HTMLButtonElement);
-							const next =
-								event.key === "Home"
-									? items[0]
-									: event.key === "End"
-										? items.at(-1)
-										: event.key === "ArrowDown"
-											? items[(current + 1) % items.length]
-											: items[(current <= 0 ? items.length : current) - 1];
-							next?.focus();
-						}}
-						popover="manual"
-						ref={menu}
-						role="menu"
-						style={position}
-						tabIndex={-1}
-					>
-						{libraries.map((library) => (
-							<div className="knowledge-library-option" key={library.id} role="none">
-								<button
-									aria-checked={library.id === value}
-									aria-description={library.path}
-									aria-label={library.name}
-									className="knowledge-library-choice"
-									disabled={busy}
-									onClick={() => {
-										close(true);
-										onChange(library.id);
-									}}
-									role="menuitemradio"
-									tabIndex={-1}
-									title={library.path}
-									type="button"
-								>
-									<span className="menu-select-option-label">
-										<Books aria-hidden="true" size={iconSize.lg} />
-										<span className="menu-select-option-copy">
-											<span>{library.name}</span>
-											<small>{library.path}</small>
-										</span>
+							event.stopPropagation();
+							close(true);
+							return;
+						}
+						if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+						event.preventDefault();
+						const items = Array.from(
+							event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+						);
+						if (!items.length) return;
+						const current = items.indexOf(document.activeElement as HTMLButtonElement);
+						const next =
+							event.key === "Home"
+								? items[0]
+								: event.key === "End"
+									? items.at(-1)
+									: event.key === "ArrowDown"
+										? items[(current + 1) % items.length]
+										: items[(current <= 0 ? items.length : current) - 1];
+						next?.focus();
+					}}
+					popover="manual"
+					ref={menu}
+					role="menu"
+					style={position}
+					tabIndex={-1}
+				>
+					{libraries.map((library) => (
+						<div className="knowledge-library-option" key={library.id} role="none">
+							<button
+								aria-checked={library.id === value}
+								aria-description={library.path}
+								aria-label={library.name}
+								className="knowledge-library-choice"
+								disabled={busy}
+								onClick={() => {
+									close(true);
+									onChange(library.id);
+								}}
+								role="menuitemradio"
+								tabIndex={-1}
+								title={library.path}
+								type="button"
+							>
+								<span className="menu-select-option-label">
+									<Books aria-hidden="true" size={iconSize.lg} />
+									<span className="menu-select-option-copy">
+										<span>{library.name}</span>
+										<small>{library.path}</small>
 									</span>
-									{library.id === value && <Check aria-hidden="true" size={iconSize.lg} weight="bold" />}
-								</button>
-							</div>
-						))}
-					</div>,
-					portalTarget,
-				)}
+								</span>
+								{library.id === value && <Check aria-hidden="true" size={iconSize.lg} weight="bold" />}
+							</button>
+						</div>
+					))}
+				</AnimatedMenu>,
+				portalTarget,
+			)}
 		</div>
 	);
 }

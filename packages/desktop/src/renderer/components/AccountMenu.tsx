@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { DesktopChangelog, DesktopUpdateState } from "../../shared/desktop-api.ts";
+import { useMenuPresence } from "../hooks/use-menu-presence.ts";
 import { ArrowsClockwise, CaretDown, GearSix } from "../icons.tsx";
 import { useProfileIdentity } from "../profile-identity.ts";
 import { iconSize } from "../ui/icon-size.ts";
@@ -26,6 +27,7 @@ export const AccountMenu = memo(function AccountMenu({
 	const { t } = useTranslation();
 	const identity = useProfileIdentity();
 	const [open, setOpen] = useState(false);
+	const presence = useMenuPresence(open);
 	const [notificationsUnread, setNotificationsUnread] = useState(false);
 	const rootRef = useRef<HTMLDivElement>(null);
 	const menuRef = useRef<HTMLDivElement>(null);
@@ -99,8 +101,9 @@ export const AccountMenu = memo(function AccountMenu({
 			<div
 				aria-hidden={!open}
 				aria-label={t("Metis menu")}
-				className="account-menu-popover"
-				hidden={!open}
+				className="account-menu-popover menu-motion"
+				data-menu-state={open ? "open" : "closed"}
+				hidden={!presence.mounted}
 				id={menuId}
 				inert={!open}
 				onKeyDown={(event) => {

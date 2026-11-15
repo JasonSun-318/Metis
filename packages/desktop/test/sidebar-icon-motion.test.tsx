@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AnimatedNavIcon } from "../src/renderer/components/AnimatedNavIcon.tsx";
 import { SidebarModeIcon } from "../src/renderer/components/SidebarModeIcon.tsx";
 import { AddSquare, AlarmClock, ChatDots, Customize, Programming } from "../src/renderer/icons.tsx";
+import { readAppStyles } from "./read-app-styles.ts";
 
 interface Effect {
 	readonly target: Element;
@@ -306,7 +307,7 @@ describe("Sidebar semantic icon motion", () => {
 
 	it("scopes SVG-part geometry and reduced-motion resets without generic rocking", () => {
 		const css = readFileSync(path.join(process.cwd(), "src/renderer/styles/sidebar-icon-motion.css"), "utf8");
-		const appCss = readFileSync(path.join(process.cwd(), "src/renderer/styles/app.css"), "utf8");
+		const appCss = readAppStyles();
 		expect(css).toContain(".session-sidebar .sidebar-semantic-icon > path");
 		expect(css).toContain(':root[data-motion="reduced"] .session-sidebar');
 		expect(css).toContain("@media (prefers-reduced-motion: reduce)");

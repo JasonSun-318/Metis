@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Check, ListBullets } from "../icons.tsx";
 import type { SessionGroupBy } from "../store/session-grouping.ts";
 import { iconSize } from "../ui/icon-size.ts";
+import { AnimatedMenu } from "./AnimatedMenu.tsx";
 
 const OPTIONS = [
 	{ value: "date", label: "Date" },
@@ -120,55 +121,55 @@ export function SessionGroupingMenu({
 			>
 				<ListBullets aria-hidden="true" size={iconSize.lg} />
 			</button>
-			{open &&
-				createPortal(
-					<div
-						aria-label={t("Session grouping")}
-						className="session-grouping-menu"
-						id={menuId}
-						onKeyDown={(event) => {
-							if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-							event.preventDefault();
-							const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button"));
-							const current = items.indexOf(document.activeElement as HTMLButtonElement);
-							const index =
-								event.key === "Home"
-									? 0
-									: event.key === "End"
-										? items.length - 1
-										: event.key === "ArrowDown"
-											? (current + 1) % items.length
-											: (current + items.length - 1) % items.length;
-							items[index]?.focus({ preventScroll: true });
-						}}
-						ref={menu}
-						role="menu"
-						style={position}
-					>
-						{OPTIONS.map((option) => (
-							<div
-								className={option.value === "none" ? "session-grouping-menu-last" : undefined}
-								key={option.value}
-								role="none"
+			{createPortal(
+				<AnimatedMenu
+					open={open}
+					aria-label={t("Session grouping")}
+					className="session-grouping-menu"
+					id={menuId}
+					onKeyDown={(event) => {
+						if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+						event.preventDefault();
+						const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button"));
+						const current = items.indexOf(document.activeElement as HTMLButtonElement);
+						const index =
+							event.key === "Home"
+								? 0
+								: event.key === "End"
+									? items.length - 1
+									: event.key === "ArrowDown"
+										? (current + 1) % items.length
+										: (current + items.length - 1) % items.length;
+						items[index]?.focus({ preventScroll: true });
+					}}
+					ref={menu}
+					role="menu"
+					style={position}
+				>
+					{OPTIONS.map((option) => (
+						<div
+							className={option.value === "none" ? "session-grouping-menu-last" : undefined}
+							key={option.value}
+							role="none"
+						>
+							<button
+								aria-checked={option.value === value}
+								onClick={() => {
+									close(true);
+									if (option.value !== value) onChange(option.value);
+								}}
+								role="menuitemradio"
+								tabIndex={option.value === value ? 0 : -1}
+								type="button"
 							>
-								<button
-									aria-checked={option.value === value}
-									onClick={() => {
-										close(true);
-										if (option.value !== value) onChange(option.value);
-									}}
-									role="menuitemradio"
-									tabIndex={option.value === value ? 0 : -1}
-									type="button"
-								>
-									<span>{t(option.label, { context: "session_grouping" })}</span>
-									{option.value === value && <Check aria-hidden="true" size={iconSize.lg} weight="bold" />}
-								</button>
-							</div>
-						))}
-					</div>,
-					document.body,
-				)}
+								<span>{t(option.label, { context: "session_grouping" })}</span>
+								{option.value === value && <Check aria-hidden="true" size={iconSize.lg} weight="bold" />}
+							</button>
+						</div>
+					))}
+				</AnimatedMenu>,
+				document.body,
+			)}
 		</div>
 	);
 }

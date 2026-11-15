@@ -10,6 +10,7 @@ let roots: Root[] = [];
 
 beforeEach(async () => {
 	(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+	document.documentElement.dataset.motion = "reduced";
 	await setLocale("en");
 });
 

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { CaretDown, CaretRight, Check } from "../icons.tsx";
 import { providerDisplayName } from "../provider-names.ts";
 import { iconSize } from "../ui/icon-size.ts";
+import { AnimatedMenu } from "./AnimatedMenu.tsx";
 
 interface ModelSelectorProps {
 	readonly available: readonly ModelOptionView[];
@@ -44,14 +45,15 @@ export function ModelSelector({ available, commandRequest, disabled, onChange, v
 			return left[1].localeCompare(right[1]);
 		});
 	}, [available, value?.provider]);
+	const lastActiveProviderRef = useRef<string | null>(null);
+	if (activeProvider !== null) lastActiveProviderRef.current = activeProvider;
 	const activeModels = useMemo(
-		() => (activeProvider === null ? [] : available.filter((model) => model.provider === activeProvider)),
+		() => available.filter((model) => model.provider === (activeProvider ?? lastActiveProviderRef.current)),
 		[activeProvider, available],
 	);
 
 	const close = useCallback((restoreFocus = false) => {
 		setOpen(false);
-		setActiveProvider(null);
 		returnProviderRef.current = null;
 		focusedItemRef.current = null;
 		if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
@@ -183,6 +185,7 @@ export function ModelSelector({ available, commandRequest, disabled, onChange, v
 					if (open) close();
 					else {
 						returnProviderRef.current = null;
+						setActiveProvider(null);
 						setOpen(true);
 					}
 				}}
@@ -190,6 +193,7 @@ export function ModelSelector({ available, commandRequest, disabled, onChange, v
 					if (!open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
 						event.preventDefault();
 						returnProviderRef.current = null;
+						setActiveProvider(null);
 						setOpen(true);
 					}
 				}}
@@ -199,83 +203,81 @@ export function ModelSelector({ available, commandRequest, disabled, onChange, v
 				<span>{selected?.name ?? value?.modelId ?? t("Model")}</span>
 				<CaretDown aria-hidden="true" size={iconSize.sm} />
 			</button>
-			{open && (
-				<div
-					aria-label={t("Providers")}
-					className="model-selector-popover is-provider"
-					onFocus={(event) => {
-						if (event.target instanceof HTMLButtonElement) focusedItemRef.current = event.target;
-					}}
-					onKeyDown={onMenuKeyDown}
-					ref={providerMenuRef}
-					role="menu"
-				>
-					{providers.map(([provider, name]) => {
-						const isSelected = provider === value?.provider;
-						const expanded = provider === activeProvider;
-						return (
-							<button
-								aria-checked={isSelected}
-								aria-expanded={expanded}
-								className="model-selector-provider"
-								data-provider={provider}
-								key={provider}
-								onClick={() => {
-									returnProviderRef.current = provider;
-									setActiveProvider(expanded ? null : provider);
-								}}
-								ref={(button) => {
-									if (button) providerItemsRef.current.set(provider, button);
-									else providerItemsRef.current.delete(provider);
-								}}
-								role="menuitemradio"
-								type="button"
-							>
-								<span>{name}</span>
-								{isSelected ? (
-									<Check aria-hidden="true" size={iconSize.lg} weight="bold" />
-								) : (
-									<CaretRight aria-hidden="true" size={iconSize.md} />
-								)}
-							</button>
-						);
-					})}
-				</div>
-			)}
-			{open && activeProvider !== null && (
-				<div
-					aria-label={t("Models")}
-					className="model-selector-submenu"
-					onFocus={(event) => {
-						if (event.target instanceof HTMLButtonElement) focusedItemRef.current = event.target;
-					}}
-					onKeyDown={onMenuKeyDown}
-					ref={modelMenuRef}
-					role="menu"
-				>
-					{activeModels.map((model, index) => {
-						const isSelected = model.provider === value?.provider && model.modelId === value.modelId;
-						return (
-							<button
-								aria-checked={isSelected}
-								key={`${model.provider}/${model.modelId}`}
-								onClick={() => {
-									if (!isSelected) void selectModel(model).catch(() => undefined);
-								}}
-								role="menuitemradio"
-								type="button"
-							>
-								<span>{model.name}</span>
-								{isSelected ? (
-									<Check aria-hidden="true" size={iconSize.lg} weight="bold" />
-								) : index < 9 ? (
-									<kbd>{index + 1}</kbd>
-								) : null}
-							</button>
-						);
-					})}
-				</div>
-			)}
+			<AnimatedMenu
+				open={open}
+				aria-label={t("Providers")}
+				className="model-selector-popover is-provider"
+				onFocus={(event) => {
+					if (event.target instanceof HTMLButtonElement) focusedItemRef.current = event.target;
+				}}
+				onKeyDown={onMenuKeyDown}
+				ref={providerMenuRef}
+				role="menu"
+			>
+				{providers.map(([provider, name]) => {
+					const isSelected = provider === value?.provider;
+					const expanded = provider === activeProvider;
+					return (
+						<button
+							aria-checked={isSelected}
+							aria-expanded={expanded}
+							className="model-selector-provider"
+							data-provider={provider}
+							key={provider}
+							onClick={() => {
+								returnProviderRef.current = provider;
+								setActiveProvider(expanded ? null : provider);
+							}}
+							ref={(button) => {
+								if (button) providerItemsRef.current.set(provider, button);
+								else providerItemsRef.current.delete(provider);
+							}}
+							role="menuitemradio"
+							type="button"
+						>
+							<span>{name}</span>
+							{isSelected ? (
+								<Check aria-hidden="true" size={iconSize.lg} weight="bold" />
+							) : (
+								<CaretRight aria-hidden="true" size={iconSize.md} />
+							)}
+						</button>
+					);
+				})}
+			</AnimatedMenu>
+			<AnimatedMenu
+				open={open && activeProvider !== null}
+				aria-label={t("Models")}
+				className="model-selector-submenu"
+				onFocus={(event) => {
+					if (event.target instanceof HTMLButtonElement) focusedItemRef.current = event.target;
+				}}
+				onKeyDown={onMenuKeyDown}
+				ref={modelMenuRef}
+				role="menu"
+			>
+				{activeModels.map((model, index) => {
+					const isSelected = model.provider === value?.provider && model.modelId === value.modelId;
+					return (
+						<button
+							aria-checked={isSelected}
+							key={`${model.provider}/${model.modelId}`}
+							onClick={() => {
+								if (!isSelected) void selectModel(model).catch(() => undefined);
+							}}
+							role="menuitemradio"
+							type="button"
+						>
+							<span>{model.name}</span>
+							{isSelected ? (
+								<Check aria-hidden="true" size={iconSize.lg} weight="bold" />
+							) : index < 9 ? (
+								<kbd>{index + 1}</kbd>
+							) : null}
+						</button>
+					);
+				})}
+			</AnimatedMenu>
 		</div>
 	);
 }
