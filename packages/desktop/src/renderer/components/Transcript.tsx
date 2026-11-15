@@ -199,6 +199,7 @@ export function Transcript({
 	const loadingOlderRef = useRef(false);
 	const followLatest = useRef(true);
 	const previousScrollTop = useRef(0);
+	const hiddenScrollTop = useRef<number | null>(null);
 	const railDragging = useRef(false);
 	const scrollIntent = useRef(0);
 	const consumedSubmission = useRef<string | undefined>(undefined);
@@ -389,6 +390,16 @@ export function Transcript({
 		const scroll = scrollRef.current;
 		if (!scroll) return;
 		const observer = new ResizeObserver(() => {
+			if (scroll.clientHeight === 0 && scroll.scrollHeight === 0) {
+				// A hidden workspace clears the browser's scroll geometry without a user scroll.
+				hiddenScrollTop.current ??= previousScrollTop.current;
+				return;
+			}
+			if (hiddenScrollTop.current !== null) {
+				const top = hiddenScrollTop.current;
+				hiddenScrollTop.current = null;
+				if (!followLatest.current && !railDragging.current) scroll.scrollTop = top;
+			}
 			if (followLatest.current && !railDragging.current) scroll.scrollTop = scroll.scrollHeight;
 		});
 		observer.observe(scroll);
@@ -615,23 +626,33 @@ export function Transcript({
 						beginManualScroll();
 					}}
 					onWheel={(event) => {
+						const scroll = event.currentTarget;
 						scrollIntent.current += 1;
+						const intent = scrollIntent.current;
 						setPendingJump(null);
 						setQuoteJump(null);
 						if (event.deltaY < 0) followLatest.current = false;
-						if (event.deltaY < 0 && event.currentTarget.scrollTop <= 48) void loadOlderAtTop(event.currentTarget);
+						// Capture the browser's resulting position even if the workspace is hidden
+						// before the native scroll notification arrives.
+						queueMicrotask(() => {
+							if (intent === scrollIntent.current && scroll.clientHeight > 0)
+								previousScrollTop.current = scroll.scrollTop;
+						});
+						if (event.deltaY < 0 && scroll.scrollTop <= 48) void loadOlderAtTop(scroll);
 					}}
 					onScroll={(event) => {
 						const scroll = event.currentTarget;
+						// Zero-size hidden panels must not turn a history position into bottom-follow.
+						if (scroll.clientHeight === 0 && scroll.scrollHeight === 0) return;
 						if (!pendingJump && !railDragging.current) {
 							const atBottom = shouldFollowTranscript(
 								scroll.scrollHeight,
 								scroll.scrollTop,
 								scroll.clientHeight,
 							);
-							// Growing content can emit scroll before its final measurement. Preserve
-							// bottom-follow intent unless the reader actually moves upward.
-							if (atBottom) followLatest.current = true;
+							// Resizing can emit scroll without reader movement. Preserve bottom-follow
+							// intent unless the reader moves, and only follow after downward movement.
+							if (atBottom && scroll.scrollTop > previousScrollTop.current + 1) followLatest.current = true;
 							else if (scroll.scrollTop < previousScrollTop.current - 1) followLatest.current = false;
 						}
 						previousScrollTop.current = scroll.scrollTop;

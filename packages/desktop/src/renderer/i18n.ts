@@ -10,6 +10,17 @@ export const APP_LOCALES: readonly { readonly value: AppLocale; readonly label: 
 ];
 
 const zhCN = {
+	"Editing queued message — delivery paused": "正在编辑排队消息 · 已暂停发送",
+	"Edit the queued message…": "修改这条排队消息…",
+	"Save changes": "保存修改",
+	"Cancel editing": "取消编辑",
+	"Send or clear the current draft before editing a queued message.": "请先发送或清空当前草稿，再编辑排队消息。",
+	"The queued message changed elsewhere. Your text is kept as a new draft; add its attachments again if needed.":
+		"排队消息已在其他位置更改。修改的文字已保留为新草稿，如需附件，请重新添加。",
+	"Some local data could not be migrated": "部分本地数据未能迁移",
+	"Original data has been retained. Fix the reported errors and restart Metis to retry.":
+		"原始数据已保留。请处理下方错误并重启 Metis 重试。",
+
 	"Archive conversation": "归档",
 	"Archiving conversation…": "正在归档…",
 	"Save or close unsaved files before archiving this conversation.": "请先保存或关闭尚未保存的文件，再归档此会话。",
@@ -419,7 +430,6 @@ const zhCN = {
 	"Save new memories: {{name}}": "保存新记忆：{{name}}",
 	"Manage memory": "记忆管理",
 	"Manage saved memories": "管理已保存的记忆",
-	"Global and current project memory folders": "查看全局及当前项目的记忆文件夹",
 	"Project: {{path}}": "当前项目：{{path}}",
 	"Global memories apply across conversations.": "全局记忆适用于不同会话。",
 	"Edit memory note": "编辑记忆笔记",
@@ -821,7 +831,6 @@ const zhCN = {
 	"No memories yet": "还没有记忆",
 	"Try another search, or clear it to see all notes.": "试试其他关键词，或清空搜索查看全部记忆。",
 	"Tell Metis what to remember, or add a note yourself.": "可以告诉 Metis「请记住……」，也可以手动添加。",
-	"Storage location": "本地存储位置",
 	"Automatic consolidation": "自动整理",
 	"Advanced settings": "高级设置",
 	"Model, frequency and cleanup": "模型、频率与清理",

@@ -59,6 +59,7 @@ export interface ComposerSubmission {
 export interface ComposerPrefillRequest {
 	readonly id: number;
 	readonly text: string;
+	readonly replace?: boolean;
 	readonly attachments?: readonly { readonly name: string; readonly queuedTurnIndex: number }[];
 }
 
@@ -68,6 +69,9 @@ interface ComposerProps {
 	readonly interactionPending?: boolean;
 	readonly running: boolean;
 	readonly queueing?: boolean;
+	readonly editingQueued?: boolean;
+	readonly onCancelQueuedEdit?: () => void;
+	readonly onDraftChange?: (hasDraft: boolean) => void;
 	readonly commandPanel?: ReactNode;
 	readonly commandPanelClosing?: boolean;
 	readonly commandRequest?: { readonly id: number; readonly open: boolean };
@@ -112,6 +116,9 @@ export function Composer({
 	interactionPending = false,
 	running,
 	queueing = false,
+	editingQueued = false,
+	onCancelQueuedEdit,
+	onDraftChange,
 	commandPanel,
 	commandPanelClosing,
 	commandRequest,
@@ -203,6 +210,16 @@ export function Composer({
 		}
 	}, [dismissedSlashText, attachmentsRef]);
 
+	const selectedDraftCount = (fileSelections?.selections ?? []).filter(
+		(item) => selectionSessionId === undefined || item.sessionId === selectionSessionId,
+	).length;
+	const quoteDraftCount = (conversationQuotes?.drafts ?? []).filter(
+		(item) => item.sessionId === selectionSessionId,
+	).length;
+	useEffect(() => {
+		onDraftChange?.(hasInput || attachments.length > 0 || selectedDraftCount > 0 || quoteDraftCount > 0);
+	}, [attachments.length, hasInput, onDraftChange, quoteDraftCount, selectedDraftCount]);
+
 	const consumedPrefillId = useRef<number | null>(null);
 	const untouchedPrefillText = useRef<string | null>(null);
 
@@ -223,7 +240,9 @@ export function Composer({
 			!parsed.hasGoalToken &&
 			untouchedPrefillText.current !== null &&
 			parsed.cleanText === untouchedPrefillText.current;
-		if (text) {
+		if (prefillRequest.replace) {
+			editor.replaceChildren(document.createTextNode(text));
+		} else if (text) {
 			if (replaceTemplate) {
 				const skillTokens = Array.from(editor.querySelectorAll(".composer-skill-token"));
 				editor.replaceChildren(...skillTokens, document.createTextNode(text));
@@ -243,7 +262,7 @@ export function Composer({
 			selection?.addRange(range);
 		}
 		setDismissedSlashText(undefined);
-		if (prefillRequest.attachments) applyPrefillAttachments(prefillRequest.attachments);
+		if (prefillRequest.attachments) applyPrefillAttachments(prefillRequest.attachments, prefillRequest.replace);
 		syncEditorState();
 	}, [prefillRequest, inputBlocked, disabled, submitting, applyPrefillAttachments, syncEditorState]);
 
@@ -379,7 +398,7 @@ export function Composer({
 
 		if (!hasContent || disabled || inputBlocked || submitDisabled || submitting) return;
 
-		if (parsed.hasGoalToken && onGoalCommand) {
+		if (!editingQueued && parsed.hasGoalToken && onGoalCommand) {
 			if (disabledSlashCommands.has("goal")) return;
 			const goalObjective = parsed.goalObjective || prompt;
 			const goalCommand =
@@ -392,7 +411,7 @@ export function Composer({
 		}
 
 		const goalCommand = parseGoalSlash(parsed.rawText);
-		if (goalCommand && onGoalCommand) {
+		if (!editingQueued && goalCommand && onGoalCommand) {
 			if (disabledSlashCommands.has("goal")) return;
 			if (editor) editor.replaceChildren();
 			syncEditorState();
@@ -401,7 +420,7 @@ export function Composer({
 		}
 
 		const exactCommand = composerSlashCommands.find((cmd) => parsed.rawText.trim() === `/${cmd}`);
-		if (exactCommand && onSlashCommand) {
+		if (!editingQueued && exactCommand && onSlashCommand) {
 			if (disabledSlashCommands.has(exactCommand)) return;
 			if (editor) editor.replaceChildren();
 			syncEditorState();
@@ -464,6 +483,14 @@ export function Composer({
 	return (
 		<div className={`composer-dock composer-dock-${appearance}`}>
 			<div className="composer-surface">
+				{editingQueued && (
+					<div className="queued-turn-editing">
+						<output>{t("Editing queued message — delivery paused")}</output>
+						<button type="button" disabled={disabled || submitting} onClick={onCancelQueuedEdit}>
+							{t("Cancel editing")}
+						</button>
+					</div>
+				)}
 				<ComposerPanelStack
 					transientClosing={slashQuery === undefined && commandPanelClosing}
 					transient={
@@ -596,7 +623,13 @@ export function Composer({
 										</button>
 									) : (
 										<button
-											aria-label={t(running || queueing ? "Queue message" : "Send message")}
+											aria-label={t(
+												editingQueued
+													? "Save changes"
+													: running || queueing
+														? "Queue message"
+														: "Send message",
+											)}
 											className={`composer-code-submit ${hasInput ? "is-active" : ""}`}
 											disabled={disabled || inputBlocked || submitDisabled || submitting || !hasInput}
 											type="submit"
@@ -657,7 +690,13 @@ export function Composer({
 									</button>
 								) : (
 									<button
-										aria-label={t(running || queueing ? "Queue message" : "Send message")}
+										aria-label={t(
+											editingQueued
+												? "Save changes"
+												: running || queueing
+													? "Queue message"
+													: "Send message",
+										)}
 										className="composer-icon-button composer-send"
 										disabled={disabled || inputBlocked || submitDisabled || submitting || !hasInput}
 										type="submit"

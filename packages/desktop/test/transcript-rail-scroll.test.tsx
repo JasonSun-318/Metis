@@ -505,6 +505,32 @@ describe("Transcript rail scroll ownership", () => {
 		expect(view.scroll.scrollTop).toBe(300);
 	});
 
+	it("preserves a reader's pending wheel position when a hidden workspace restores its scroll geometry", async () => {
+		const view = await mount();
+		await act(async () => {
+			view.scroll.scrollTop = 120;
+			view.scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: -80, bubbles: true }));
+			// The browser can hide the workspace before delivering the native scroll event.
+		});
+		metrics = { contentHeight: 0, viewportHeight: 0 };
+		await act(async () => {
+			view.scroll.scrollTop = 0;
+			view.scroll.dispatchEvent(new Event("scroll"));
+			ControlledResizeObserver.trigger(view.scroll);
+		});
+		await flushFrames();
+		metrics = { contentHeight: 728, viewportHeight: 600 };
+		await act(async () => {
+			ControlledResizeObserver.trigger(view.scroll);
+			// The virtualizer can temporarily place this restored position near the bottom.
+			view.scroll.dispatchEvent(new Event("scroll"));
+		});
+		metrics = { contentHeight: 1_000, viewportHeight: 600 };
+		await act(async () => ControlledResizeObserver.trigger(view.scroll));
+		await flushFrames();
+		expect(view.scroll.scrollTop).toBe(120);
+	});
+
 	it("loads older history once on upward wheel at a top that cannot scroll", async () => {
 		metrics.contentHeight = 400;
 		const older = deferred();

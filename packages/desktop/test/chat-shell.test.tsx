@@ -741,6 +741,11 @@ async function mountWorkspaceFileEditor() {
 	return { api, container, root };
 }
 
+function preferReducedMenuMotion() {
+	document.documentElement.dataset.motion = "reduced";
+	localStorage.setItem(GENERAL_PREFERENCES_STORAGE_KEY, JSON.stringify({ motion: "reduced" }));
+}
+
 beforeEach(async () => {
 	await setLocale("en");
 	Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
@@ -757,6 +762,7 @@ afterEach(() => {
 	vi.restoreAllMocks();
 	localStorage.clear();
 	document.body.replaceChildren();
+	delete document.documentElement.dataset.motion;
 });
 
 describe("Chat desktop shell", () => {
@@ -2063,6 +2069,7 @@ describe("Chat desktop shell", () => {
 
 	it("renames and deletes ordinary sessions", async () => {
 		(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+		preferReducedMenuMotion();
 		const active = session("chat-session-active", "/work/shared", "Active task");
 		const other = session("chat-session-other", "/work/shared", "Other task");
 		const running = {
@@ -2138,6 +2145,7 @@ describe("Chat desktop shell", () => {
 
 	it("shows outcome notifications only until the user views that session", async () => {
 		(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+		preferReducedMenuMotion();
 		const active = {
 			...session("chat-active", "/work/shared", "Active task"),
 			unread: true,
@@ -2490,6 +2498,7 @@ describe("Chat desktop shell", () => {
 
 	it("ignores a delayed preview after another project becomes active", async () => {
 		(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+		preferReducedMenuMotion();
 		const { api } = createHarness({
 			sessions: [session("chat-preview-a", "/work/a", "A"), session("chat-preview-b", "/work/b", "B")],
 		});
@@ -2576,6 +2585,7 @@ describe("Chat desktop shell", () => {
 
 	it("renders permission approval in the conversation transcript", async () => {
 		(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+		preferReducedMenuMotion();
 		localStorage.setItem("metis.activeSessionId.chat", "chat-existing");
 		const { api, emitEvent } = createHarness();
 		const container = document.createElement("div");
@@ -3716,7 +3726,7 @@ describe("Chat desktop shell", () => {
 		await act(async () => new Promise((resolve) => setTimeout(resolve, 180)));
 		expect(container.querySelector(".session-status-panel")).toBeNull();
 		await run("thinking");
-		expect(container.querySelector(".model-selector-popover")).toBeNull();
+		expect(container.querySelector('.model-selector-popover[data-menu-state="open"]')).toBeNull();
 		expect(container.querySelector(".effort-popover")).not.toBeNull();
 		await run("mcp");
 		expect(container.querySelector(".effort-popover")).toBeNull();
@@ -4542,6 +4552,15 @@ describe("Chat desktop shell", () => {
 		);
 		expect(container.querySelector(".queued-turn-text")?.textContent).toBe("Check the failing test next");
 
+		vi.mocked(api.updateQueuedTurn).mockResolvedValueOnce({
+			queuedTurn: {
+				queueItemId: "queue-1",
+				revision: "revision-edit",
+				state: "paused",
+				text: "Check the failing test next",
+				attachments: [{ name: "report.pdf", byteLength: 12 }],
+			},
+		});
 		await act(async () => button(container, "Edit queued message").click());
 		await flush();
 		expect(api.deleteQueuedTurn).not.toHaveBeenCalled();
@@ -4550,17 +4569,18 @@ describe("Chat desktop shell", () => {
 		expect(document.activeElement).toBe(textarea);
 
 		await act(async () => changeTextarea(textarea, "Check the failing test and attachment next"));
-		await act(async () => button(container, "Queue message").click());
+		await act(async () => button(container, "Save changes").click());
 		await flush();
 		expect(api.updateQueuedTurn).toHaveBeenCalledWith(
 			expect.objectContaining({
 				queueItemId: "queue-1",
-				expectedRevision: "revision-1",
+				expectedRevision: "revision-edit",
+				paused: false,
 				text: "Check the failing test and attachment next",
 				retainedAttachmentIndexes: [0],
 			}),
 		);
-		expect(vi.mocked(api.updateQueuedTurn).mock.calls[0]?.[0]).not.toHaveProperty("attachments");
+		expect(vi.mocked(api.updateQueuedTurn).mock.calls[1]?.[0]).not.toHaveProperty("attachments");
 		expect(api.queueTurn).toHaveBeenCalledTimes(1);
 		expect(api.sendQueuedTurn).not.toHaveBeenCalled();
 		await act(async () => root.unmount());
@@ -4628,6 +4648,7 @@ describe("Chat desktop shell", () => {
 
 	it("removes files, replaces the selected skill, closes with Escape, and routes Manage skills", async () => {
 		(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+		preferReducedMenuMotion();
 		const { api } = createHarness();
 		const container = document.createElement("div");
 		document.body.append(container);

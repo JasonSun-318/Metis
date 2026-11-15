@@ -13,10 +13,11 @@ import type {
 import { memo, type RefObject, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { DesktopAttachmentSelection, MetisDesktopApi } from "../../shared/desktop-api.ts";
-import { type ConversationSubmission, composerPayload } from "../composer-submission.ts";
+import type { ConversationSubmission } from "../composer-submission.ts";
 import { contextUsagePercent } from "../context-usage.ts";
 import { GOAL_SLASH_USAGE, type GoalSlashCommand } from "../goal-slash.ts";
 import { useConversationPlanFlow } from "../hooks/use-conversation-plan-flow.ts";
+import { useQueuedTurnEditing } from "../hooks/use-queued-turn-editing.ts";
 import { useSessionProjection } from "../hooks/use-session-projection.ts";
 import { Lightbulb, X, XCircle } from "../icons.tsx";
 import { latestAssistantUsageKey, queuedTurnActionError } from "../session-view-utils.ts";
@@ -134,7 +135,10 @@ export const SessionChatView = memo(function SessionChatView({
 	const [skills, setSkills] = useState<readonly SkillSummaryView[]>([]);
 	const [mcpServers, setMcpServers] = useState<readonly McpServerSummaryView[]>([]);
 	const [prefillRequest, setPrefillRequest] = useState<ComposerPrefillRequest>();
-	const [editingQueuedTurn, setEditingQueuedTurn] = useState<QueuedTurnView>();
+	const [hasComposerDraft, setHasComposerDraft] = useState(false);
+	const prefill = useCallback((request: Omit<ComposerPrefillRequest, "id">) => {
+		setPrefillRequest((current) => ({ ...request, id: (current?.id ?? 0) + 1 }));
+	}, []);
 	const imageGenerationActions = useMemo<ImageGenerationActions>(
 		() => ({
 			api,
@@ -262,63 +266,28 @@ export const SessionChatView = memo(function SessionChatView({
 					queueItemId: turn.queueItemId,
 					expectedRevision: turn.revision,
 				});
-				if (editingQueuedTurn?.queueItemId === turn.queueItemId) setEditingQueuedTurn(undefined);
 			} catch (cause) {
 				const error = queuedTurnActionError(cause);
 				onError(error);
 				throw error;
 			}
 		},
-		[api, editingQueuedTurn?.queueItemId, interactionPending, onClearError, onError, session, sessionId],
+		[api, interactionPending, onClearError, onError, session, sessionId],
 	);
 
-	const editQueuedTurn = useCallback(
-		async (turn: QueuedTurnView) => {
-			if (interactionPending) return;
-			onClearError();
-			setEditingQueuedTurn(turn);
-			setPrefillRequest((current) => ({
-				id: (current?.id ?? 0) + 1,
-				text: turn.text,
-				attachments: turn.attachments.map((attachment, queuedTurnIndex) => ({
-					name: attachment.name,
-					queuedTurnIndex,
-				})),
-			}));
-		},
-		[interactionPending, onClearError],
-	);
-
-	const submitComposer = useCallback(
-		async (input: ConversationSubmission) => {
-			if (!editingQueuedTurn) {
-				await submit(input);
-				return;
-			}
-			if (!session || interactionPending) return;
-			onClearError();
-			try {
-				const payload = composerPayload(input);
-				await api.updateQueuedTurn({
-					sessionId,
-					requestId: crypto.randomUUID(),
-					queueItemId: editingQueuedTurn.queueItemId,
-					expectedRevision: editingQueuedTurn.revision,
-					text: payload.text,
-					...(payload.attachments ? { attachments: payload.attachments } : {}),
-					retainedAttachmentIndexes: [
-						...(input.queuedTurnAttachmentIndexes ?? editingQueuedTurn.attachments.map((_, index) => index)),
-					],
-				});
-				setEditingQueuedTurn(undefined);
-			} catch (cause) {
-				const error = queuedTurnActionError(cause);
-				onError(error);
-				throw error;
-			}
-		},
-		[api, editingQueuedTurn, interactionPending, onClearError, onError, session, sessionId, submit],
-	);
+	const queuedEdit = useQueuedTurnEditing({
+		api,
+		sessionId,
+		turns: projection.queuedTurns,
+		ready: Boolean(session && serverReady && syncReady),
+		blocked: interactionPending || compactingStartedAt !== null,
+		hasDraft: hasComposerDraft,
+		submit,
+		prefill,
+		onClearError,
+		onError,
+		onNotice,
+	});
 
 	const sendQueuedTurn = useCallback(
 		async (turn: QueuedTurnView, delivery: "steer" | "start") => {
@@ -833,7 +802,13 @@ export const SessionChatView = memo(function SessionChatView({
 							) : undefined
 						}
 						commandRequest={{ id: composerControl.id, open: composerControl.target === "mcp" }}
-						disabled={!serverReady || !syncReady || compactingStartedAt !== null || collaborationModeChanging}
+						disabled={
+							!serverReady ||
+							!syncReady ||
+							compactingStartedAt !== null ||
+							collaborationModeChanging ||
+							queuedEdit.busy
+						}
 						disabledSlashCommands={disabledSlashCommands}
 						disabledSlashReasons={disabledSlashReasons}
 						formRef={canonicalComposer ? composerFormRef : undefined}
@@ -858,30 +833,42 @@ export const SessionChatView = memo(function SessionChatView({
 						onPickFiles={onPickFiles}
 						onResolveDroppedFiles={onResolveDroppedFiles}
 						onSlashCommand={handleSlashCommand}
-						onSubmit={submitComposer}
+						onSubmit={queuedEdit.submitComposer}
+						onDraftChange={setHasComposerDraft}
+						editingQueued={queuedEdit.editing}
+						onCancelQueuedEdit={() => void queuedEdit.cancel().catch(() => undefined)}
 						permissionControl={permissionControl}
 						placeholder={t(
-							compactingStartedAt !== null
-								? "Compacting conversation…"
-								: waitingForAnswer
-									? "Answer the questions above to continue."
-									: interactionPending
-										? "Approve or reject the action above to continue."
-										: planRevisionTarget
-											? "Describe what should change in this plan…"
-											: running || projection.queuedTurns.length > 0
-												? "Add a queued message…"
-												: "Write a message…",
+							queuedEdit.editing
+								? "Edit the queued message…"
+								: compactingStartedAt !== null
+									? "Compacting conversation…"
+									: waitingForAnswer
+										? "Answer the questions above to continue."
+										: interactionPending
+											? "Approve or reject the action above to continue."
+											: planRevisionTarget
+												? "Describe what should change in this plan…"
+												: running || projection.queuedTurns.length > 0
+													? "Add a queued message…"
+													: "Write a message…",
 						)}
 						prefillRequest={prefillRequest}
 						queuedTurnControl={
 							<QueuedTurnList
-								disabled={!serverReady || !syncReady || compactingStartedAt !== null || interactionPending}
+								disabled={
+									!serverReady ||
+									!syncReady ||
+									compactingStartedAt !== null ||
+									interactionPending ||
+									queuedEdit.editing ||
+									queuedEdit.busy
+								}
 								disabledReason={
 									interactionPending ? t("Resolve the pending request to manage queued messages.") : undefined
 								}
 								onDelete={deleteQueuedTurn}
-								onEdit={editQueuedTurn}
+								onEdit={queuedEdit.edit}
 								onSend={sendQueuedTurn}
 								running={running}
 								turns={projection.queuedTurns}

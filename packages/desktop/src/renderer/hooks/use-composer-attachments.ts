@@ -87,10 +87,10 @@ export function useComposerAttachments({
 	};
 
 	const applyPrefillAttachments = useCallback(
-		(incoming: readonly { readonly name: string; readonly queuedTurnIndex: number }[]) => {
-			const localAttachments = attachmentsRef.current.filter(
-				(attachment) => attachment.queuedTurnIndex === undefined,
-			);
+		(incoming: readonly { readonly name: string; readonly queuedTurnIndex: number }[], replace?: boolean) => {
+			const localAttachments = replace
+				? []
+				: attachmentsRef.current.filter((attachment) => attachment.queuedTurnIndex === undefined);
 			attachmentsRef.current = localAttachments;
 			setAttachments(localAttachments);
 			setAttachmentOverflow(false);
