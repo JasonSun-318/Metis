@@ -97,6 +97,7 @@ export interface ConnectionOptions {
 	readonly dispatcher: Dispatcher;
 	readonly serverEpoch: string;
 	readonly serverVersion: string;
+	readonly startupWarnings?: readonly string[];
 	readonly subscriptionHub: SessionSubscriptions;
 	readonly outboundQueueLimits?: OutboundQueueLimits;
 	readonly onClose?: (connection: AppServerConnection) => void;
@@ -359,6 +360,7 @@ export class AppServerConnection {
 					server: { name: "metis-app-server", version: this.options.serverVersion },
 					serverEpoch: this.options.serverEpoch,
 					capabilities: [...SERVER_CAPABILITIES],
+					...(this.options.startupWarnings?.length ? { startupWarnings: [...this.options.startupWarnings] } : {}),
 				},
 			};
 			validateResponseFor("client", request, response);

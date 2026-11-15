@@ -68,6 +68,7 @@ export class AppServer {
 	readonly scheduleManager: ScheduleManager;
 	private readonly connections = new Set<AppServerConnection>();
 	private readonly serverVersion: string;
+	private startupWarnings: readonly string[] = [];
 	private readonly outboundQueueLimits: OutboundQueueLimits;
 	private shutdownPromise?: Promise<void>;
 	private scheduleUnsubscribe?: () => void;
@@ -173,11 +174,17 @@ export class AppServer {
 	}
 
 	static async create(options: AppServerOptions): Promise<AppServer> {
-		migrateLegacySessionModes(options.agentDir);
+		const migration = migrateLegacySessionModes(options.agentDir, options.sessionsRoot ? [options.sessionsRoot] : []);
 		SessionManager.recoverInterruptedProjectTrash(options.agentDir);
 		ensureVaultLayout(options.agentDir);
 		pruneStaleSessionWorkDirs(options.agentDir);
 		const server = new AppServer(options);
+		if (migration.failed.length > 0) {
+			server.startupWarnings = [
+				`${migration.failed.length} session files or directories could not be migrated. Original files were retained. Fix the reported errors and restart to retry.`,
+				...migration.diagnostics.slice(0, 10).map(({ path, message }) => `${path}: ${message}`.slice(0, 4096)),
+			];
+		}
 		await server.catalog.refresh();
 		await server.scheduleManager.start();
 		try {
@@ -209,6 +216,7 @@ export class AppServer {
 			dispatcher: this.dispatcher,
 			serverEpoch: this.serverEpoch,
 			serverVersion: this.serverVersion,
+			startupWarnings: this.startupWarnings,
 			subscriptionHub: this.subscriptions,
 			outboundQueueLimits: this.outboundQueueLimits,
 			onClose: (closed) => {

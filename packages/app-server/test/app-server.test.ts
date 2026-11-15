@@ -630,6 +630,21 @@ describe("AppServer", () => {
 		expect(recovery).toHaveBeenCalledWith(agentDir);
 	});
 
+	it("reports migration failures at initialization while keeping valid sessions available", async () => {
+		writeSession(sessionsRoot, "valid-session", projectDir);
+		const broken = join(sessionsRoot, "broken.jsonl");
+		writeFileSync(broken, "{invalid json\n");
+		const server = await createTestServer({ agentDir, sessionsRoot, runtimeHost: new FakeHost() });
+		const response = await server.connect().handle(initialize());
+		expect(response).toMatchObject({
+			result: { startupWarnings: expect.arrayContaining([expect.stringContaining(broken)]) },
+		});
+		expect(server.catalog.list({}).sessions).toEqual(
+			expect.arrayContaining([expect.objectContaining({ sessionId: "valid-session" })]),
+		);
+		expect(readFileSync(broken, "utf8")).toBe("{invalid json\n");
+	});
+
 	it("prunes stale document work directories on startup", async () => {
 		const stale = join(agentDir, "tmp", "document-work", "stale");
 		mkdirSync(stale, { recursive: true });

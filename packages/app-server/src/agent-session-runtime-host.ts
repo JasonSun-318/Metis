@@ -59,16 +59,14 @@ import {
 	readKnowledgeCatalog,
 	readKnowledgeLinks,
 	readPluginSnapshot,
-	readThreadGoal,
 	reducePlanState,
-	reduceRuntimeJournal,
+	type reduceRuntimeJournal,
 	removeCustomAgentType,
 	removeSessionAttachment,
 	resolveMcpServerSettings,
 	resolvePluginMcpSettings,
 	SCHEDULE_MAIN_PROMPT,
 	type ScheduleManager,
-	SessionDeliveredArtifacts,
 	SessionManager,
 	type SessionPermissionRule,
 	SettingsManager,
@@ -125,6 +123,8 @@ import { ProcessProjector } from "./process-projector.ts";
 import { JournalItemHistory, ProjectedItemCache } from "./projection/journal-item-history.ts";
 import { SessionProjection } from "./projection/session-projection.ts";
 import { readDeliveredFile as readDeliveredFileOnDisk } from "./read-delivered-file.ts";
+import { ReadonlyScheduledSessionRuntime } from "./readonly-scheduled-session-runtime.ts";
+import { completedTurnHasVisibleAssistantText, mapRuntimeTurns } from "./runtime-turn-projection.ts";
 import { isSessionActivityEntry } from "./session-catalog.ts";
 import {
 	AppServerError,
@@ -142,8 +142,6 @@ import {
 	trashSkill,
 	writeSkill,
 } from "./skill-files.ts";
-
-const MAX_TURNS = 200;
 
 function mcpCredentialChange(input?: McpCredentialInput): McpCredentialChange {
 	return input
@@ -219,84 +217,6 @@ function optionalName(value: unknown): string | undefined {
 		.trim()
 		.slice(0, 256);
 	return normalized.length > 0 ? normalized : undefined;
-}
-
-function completedTurnHasVisibleAssistantText(journal: readonly unknown[], turnId: string): boolean {
-	for (const candidate of journal) {
-		if (typeof candidate !== "object" || candidate === null) continue;
-		const entry = candidate as Record<string, unknown>;
-		if (entry.type !== "message" || entry.turnId !== turnId || typeof entry.message !== "object" || !entry.message) {
-			continue;
-		}
-		const message = entry.message as Record<string, unknown>;
-		if (message.role !== "assistant") continue;
-		if (typeof message.content === "string" && message.content.trim()) return true;
-		if (
-			Array.isArray(message.content) &&
-			message.content.some(
-				(block) =>
-					typeof block === "object" &&
-					block !== null &&
-					(block as { type?: unknown }).type === "text" &&
-					typeof (block as { text?: unknown }).text === "string" &&
-					(block as { text: string }).text.trim().length > 0,
-			)
-		) {
-			return true;
-		}
-	}
-	return false;
-}
-
-function mapRuntimeTurns(
-	journal: readonly unknown[],
-	reduced: ReturnType<typeof reduceRuntimeJournal>,
-	sessionId: string,
-	fallbackTimestamp: string,
-): TurnView[] {
-	const times = new Map<string, { startedAt: string; completedAt?: string }>();
-	const operations = new Map(reduced.operations.map((operation) => [operation.operationId, operation]));
-	for (const entry of journal) {
-		if (typeof entry !== "object" || entry === null) continue;
-		const record = entry as Record<string, unknown>;
-		if (record.type !== "runtime_turn" || typeof record.turnId !== "string") continue;
-		const at = timestamp(record.timestamp, fallbackTimestamp);
-		const current = times.get(record.turnId) ?? { startedAt: at };
-		if (record.state === "completed" || record.state === "interrupted") current.completedAt = at;
-		times.set(record.turnId, current);
-	}
-	return reduced.turns.slice(-MAX_TURNS).map((turn) => {
-		const at = times.get(turn.turnId) ?? { startedAt: fallbackTimestamp };
-		const operationError = turn.operationIds
-			.map((operationId) => operations.get(operationId)?.error)
-			.find((error) => error !== undefined);
-		const errorName =
-			operationError && /^[A-Z][A-Z0-9_]{0,63}$/u.test(operationError.code)
-				? operationError.code
-				: operationError
-					? "RUNTIME_INTERRUPTED"
-					: undefined;
-		return {
-			turnId: opaqueId(turn.turnId, "turn"),
-			sessionId,
-			operationIds: [...new Set(turn.operationIds.map((id) => opaqueId(id, "operation")))].slice(-256),
-			state: turn.state === "active" ? "running" : turn.state,
-			startedAt: at.startedAt,
-			...(at.completedAt === undefined ? {} : { completedAt: at.completedAt }),
-			...(errorName === undefined
-				? {}
-				: {
-						error: {
-							name: errorName,
-							retryable: ![
-								"MODEL_ENDPOINT_NOT_FOUND",
-								"MODEL_AUTHENTICATION_FAILED",
-								"MODEL_ACCESS_DENIED",
-							].includes(errorName),
-						},
-					}),
-		};
-	});
 }
 
 class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
@@ -2406,12 +2326,23 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 		const current = this.runtime.queuedTurns.find((turn) => turn.queueItemId === input.queueItemId);
 		const existing = current ? splitSessionAttachmentPrompt(current.input.text).attachments : [];
 		const retainedIndexes = input.retainedAttachmentIndexes ?? existing.map((_, index) => index);
-		if (retainedIndexes.some((index) => index >= existing.length)) {
+		if (
+			retainedIndexes.some((index) => index >= existing.length) ||
+			retainedIndexes.length + (input.attachments?.length ?? 0) > 16
+		) {
 			throw new AppServerError("INVALID_PARAMS", { sessionId: input.sessionId, requestId: input.requestId });
 		}
 		const retained = retainedIndexes.map((index) => existing[index]!);
 		const createdAttachments: string[] = [];
 		try {
+			const prompt = this.conversationQuotePrompt(input);
+			const selections = await resolveFileSelections(input.fileSelections ?? [], {
+				cwd: this.runtime.cwd,
+				resolveDelivered: (id) => {
+					const resolved = this.session.deliveredArtifacts?.resolve(id);
+					return resolved ? { name: resolved.artifact.name, path: resolved.path } : undefined;
+				},
+			});
 			const added = input.attachments?.length
 				? importSessionAttachments({
 						agentDir: this.agentDir,
@@ -2425,7 +2356,8 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 			const queuedTurn = this.runtime.updateQueuedTurn({
 				queueItemId: input.queueItemId,
 				expectedRevision: input.expectedRevision,
-				text: input.text,
+				text: formatSessionFileSelections(prompt, selections),
+				paused: input.paused,
 				attachments: [...retained, ...added],
 			});
 			const retainedPaths = new Set(retained.map((attachment) => attachment.path));
@@ -2535,363 +2467,6 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 		}
 		await this.closePromise;
 	}
-}
-
-class ReadonlyScheduledSessionRuntime implements OpenedSessionRuntime {
-	canEvictWhenIdle(): boolean {
-		// This viewer owns no scheduler, writer lease or execution resources.
-		return true;
-	}
-
-	readonly sessionId: string;
-	private readonly deliveredArtifacts: SessionDeliveredArtifacts;
-	private readonly projection: SessionProjection;
-	private readonly processHistory = new ProcessHistory();
-	private readonly manager: ReturnType<typeof SessionManager.openReadOnly>;
-	private readonly mcpServers: ClientResult<"mcp/list">;
-
-	constructor(
-		ref: SessionRef,
-		agentDir: string,
-		historyCache: ProjectedItemCache,
-		mcpServers: ClientResult<"mcp/list"> = { servers: [] },
-	) {
-		this.sessionId = ref.summary.sessionId;
-		this.mcpServers = mcpServers;
-		let manager: ReturnType<typeof SessionManager.openReadOnly>;
-		try {
-			manager = SessionManager.openReadOnly(ref.path);
-			const header = manager.getHeader();
-			if (
-				header?.id !== this.sessionId ||
-				header.scheduled?.taskId !== ref.scheduled?.taskId ||
-				header.scheduled?.runId !== ref.scheduled?.runId ||
-				header.cwdOrigin !== ref.summary.cwdOrigin ||
-				(header.cwd || null) !== ref.summary.cwd ||
-				header.timestamp !== ref.summary.createdAt
-			) {
-				throw new Error("Scheduled session identity changed");
-			}
-		} catch (error) {
-			if (error instanceof Error && error.name === "UnsupportedSessionVersionError") {
-				throw new AppServerError("SESSION_VERSION_UNSUPPORTED", { sessionId: this.sessionId });
-			}
-			throw new AppServerError("SESSION_CORRUPT", { sessionId: this.sessionId });
-		}
-		this.manager = manager;
-		this.deliveredArtifacts = new SessionDeliveredArtifacts(agentDir, manager);
-		const deliveredFiles = this.deliveredArtifacts.list();
-		const deliveredFileMap = new Map(deliveredFiles.map((file) => [file.fileId, file]));
-		const journal = manager.getJournalMetadata();
-		const reduced = reduceRuntimeJournal(journal);
-		const legacyTurnId =
-			reduced.turns.length === 0 ? opaqueId(`scheduled-turn:${ref.scheduled!.runId}`, "turn") : undefined;
-		const turns =
-			legacyTurnId === undefined
-				? mapRuntimeTurns(journal, reduced, this.sessionId, ref.summary.createdAt)
-				: [
-						{
-							turnId: legacyTurnId,
-							sessionId: this.sessionId,
-							operationIds: [opaqueId(`scheduled-operation:${ref.scheduled!.runId}`, "operation")],
-							state: "completed" as const,
-							startedAt: ref.summary.createdAt,
-							completedAt: ref.summary.updatedAt,
-						},
-					];
-		const turnStates = new Map(reduced.turns.map((turn) => [opaqueId(turn.turnId, "turn"), turn.state]));
-		if (legacyTurnId !== undefined) turnStates.set(legacyTurnId, "completed");
-		const toolStates = new Map(reduced.tools.map((tool) => [opaqueId(tool.toolCallId, "tool"), tool.state]));
-		const permissionDecisions = projectPermissionDecisions(journal);
-		const history = new JournalItemHistory(
-			journal,
-			(record) => {
-				return projectSessionEntry({
-					entry:
-						legacyTurnId !== undefined && record.type === "message" && record.turnId === undefined
-							? { ...record, turnId: legacyTurnId }
-							: record,
-					sessionId: this.sessionId,
-					turnStates,
-					toolStates,
-					permissionDecisions,
-					deliveredFiles: deliveredFileMap,
-					fallbackTimestamp: ref.summary.createdAt,
-				});
-			},
-			historyCache,
-		);
-		this.projection = new SessionProjection({
-			session: ref.summary,
-			turns,
-			history,
-			tasks: projectLatestTasks(manager.getBranch()),
-			deliveredFiles,
-			goal: projectGoal(readThreadGoal(manager)),
-		});
-	}
-
-	isActive(): boolean {
-		return false;
-	}
-
-	hasPendingInteractions(): boolean {
-		return false;
-	}
-
-	getSummary(): SessionSummary {
-		return this.projection.getSummary();
-	}
-
-	async markRead(): Promise<SessionSummary> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async renameSession(): Promise<SessionSummary> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async fork(): Promise<string> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async listSkills(): Promise<ClientResult<"skill/list">> {
-		return { skills: [] };
-	}
-
-	async listMcpServers(): Promise<ClientResult<"mcp/list">> {
-		return this.mcpServers;
-	}
-
-	async getMcpServer(input: ClientParams<"mcp/get">): Promise<ClientResult<"mcp/get">> {
-		if (!("sessionId" in input) || input.sessionId !== this.sessionId) {
-			throw new AppServerError("INVALID_REQUEST", { sessionId: this.sessionId });
-		}
-		const server = this.mcpServers.servers.find((row) => row.scope === input.scope && row.name === input.name);
-		if (!server) throw new AppServerError("NOT_FOUND", { sessionId: this.sessionId });
-		return publicMcpDetail(server);
-	}
-
-	async getMcpCatalogItem(): Promise<ClientResult<"mcp/catalog/get">> {
-		throw new AppServerError("NOT_FOUND", { sessionId: this.sessionId });
-	}
-
-	async upsertMcpServer(): Promise<ClientResult<"mcp/upsert">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async inspectMcpImport(): Promise<ClientResult<"mcp/import/inspect">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async importMcpServers(): Promise<ClientResult<"mcp/import">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async removeMcpServer(): Promise<ClientResult<"mcp/remove">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async restartMcpServer(): Promise<ClientResult<"mcp/restart">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async setMcpCredential(): Promise<ClientResult<"mcp/credential/set">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async clearMcpCredential(): Promise<ClientResult<"mcp/credential/clear">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async readProcess(input: ClientParams<"session/readProcess">): Promise<ClientResult<"session/readProcess">> {
-		return this.processHistory.read(this.manager.getJournalMetadata(), input);
-	}
-
-	async readItems(input: ClientParams<"session/readItems">): Promise<ClientResult<"session/readItems">> {
-		return this.projection.readItems(input);
-	}
-
-	async readImage(): Promise<ClientResult<"session/readImage">> {
-		throw new AppServerError("NOT_FOUND", { sessionId: this.sessionId });
-	}
-
-	async openDeliveredFile(
-		input: ClientParams<"session/openDeliveredFile">,
-	): Promise<ClientResult<"session/openDeliveredFile">> {
-		try {
-			const resolved = this.deliveredArtifacts.resolve(input.fileId);
-			if (!resolved) throw new Error("Delivered file was not found");
-			await openDeliveredFileOnDisk({
-				path: resolved.path,
-				action: input.action,
-			});
-			return {};
-		} catch (error) {
-			if (error instanceof Error && error.message === "Delivered file was not found") {
-				throw new AppServerError("NOT_FOUND", { sessionId: this.sessionId });
-			}
-			throw new AppServerError("OPERATION_FAILED", { sessionId: this.sessionId });
-		}
-	}
-
-	async readDeliveredFile(
-		input: ClientParams<"session/readDeliveredFile">,
-	): Promise<ClientResult<"session/readDeliveredFile">> {
-		try {
-			const resolved = this.deliveredArtifacts.resolve(input.fileId);
-			if (!resolved) throw new Error("Delivered file was not found");
-			return await readDeliveredFileOnDisk(resolved, input.metadataOnly);
-		} catch (error) {
-			if (error instanceof Error && error.message === "Delivered file was not found") {
-				throw new AppServerError("NOT_FOUND", { sessionId: this.sessionId });
-			}
-			throw new AppServerError("OPERATION_FAILED", { sessionId: this.sessionId });
-		}
-	}
-
-	async getStatus(input: ClientParams<"session/status">): Promise<ClientResult<"session/status">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: input.sessionId });
-	}
-
-	async compact(input: ClientParams<"session/compact">): Promise<ClientResult<"session/compact">> {
-		throw new AppServerError("READ_ONLY_SESSION", {
-			sessionId: input.sessionId,
-			requestId: input.requestId,
-		});
-	}
-
-	async getGoal(input: ClientParams<"session/goal/get">): Promise<ClientResult<"session/goal/get">> {
-		return { sessionId: input.sessionId, goal: this.projection.snapshot("", 0).goal };
-	}
-
-	async setGoal(input: ClientParams<"session/goal/set">): Promise<ClientResult<"session/goal/set">> {
-		throw new AppServerError("READ_ONLY_SESSION", {
-			sessionId: input.sessionId,
-			requestId: input.requestId,
-		});
-	}
-
-	async clearGoal(input: ClientParams<"session/goal/clear">): Promise<ClientResult<"session/goal/clear">> {
-		throw new AppServerError("READ_ONLY_SESSION", {
-			sessionId: input.sessionId,
-			requestId: input.requestId,
-		});
-	}
-
-	async readAgentItems(): Promise<ClientResult<"agent/readItems">> {
-		throw new AppServerError("NOT_FOUND", { sessionId: this.sessionId });
-	}
-
-	async listAgents(): Promise<ClientResult<"agent/list">> {
-		throw new AppServerError("NOT_FOUND", { sessionId: this.sessionId });
-	}
-
-	async interruptAgent(): Promise<ClientResult<"agent/interrupt">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async sendAgentMessage(): Promise<ClientResult<"agent/send">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async readAgentQueuedMessages(): Promise<ClientResult<"agent/queue/read">> {
-		throw new AppServerError("NOT_FOUND", { sessionId: this.sessionId });
-	}
-
-	async deleteAgentQueuedMessage(): Promise<ClientResult<"agent/queue/delete">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async sendAgentQueuedMessage(): Promise<ClientResult<"agent/queue/send">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async controlAgent(): Promise<ClientResult<"agent/control">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async archiveAgent(): Promise<ClientResult<"agent/archive">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async renameAgent(): Promise<ClientResult<"agent/rename">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async deleteAgent(): Promise<ClientResult<"agent/delete">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async setThinkingSelection(): Promise<ClientResult<"session/setThinkingSelection">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async setPermissionPreset(): Promise<ClientResult<"session/setPermissionPreset">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async setCollaborationMode(): Promise<ClientResult<"session/setCollaborationMode">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async setMemoryFlags(): Promise<ClientResult<"session/setMemoryFlags">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async startPlanExecution(): Promise<ClientResult<"plan/startExecution">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async cancelPlan(): Promise<ClientResult<"plan/cancel">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async setModel(): Promise<ClientResult<"session/setModel">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async snapshot(serverEpoch: string, currentCursor: () => number): Promise<SessionSnapshot> {
-		return this.projection.snapshot(serverEpoch, currentCursor());
-	}
-
-	async startTurn(): Promise<ClientResult<"turn/start">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async steer(): Promise<ClientResult<"turn/steer">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async queueTurn(input: ClientParams<"turn/queue">): Promise<ClientResult<"turn/queue">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: input.sessionId, requestId: input.requestId });
-	}
-
-	async updateQueuedTurn(input: ClientParams<"turn/queue/update">): Promise<ClientResult<"turn/queue/update">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: input.sessionId, requestId: input.requestId });
-	}
-
-	async deleteQueuedTurn(input: ClientParams<"turn/queue/delete">): Promise<ClientResult<"turn/queue/delete">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: input.sessionId, requestId: input.requestId });
-	}
-
-	async sendQueuedTurn(input: ClientParams<"turn/queue/send">): Promise<ClientResult<"turn/queue/send">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: input.sessionId, requestId: input.requestId });
-	}
-
-	async interrupt(): Promise<ClientResult<"turn/interrupt">> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	async prepareMutation(): Promise<PreparedSessionMutation> {
-		throw new AppServerError("READ_ONLY_SESSION", { sessionId: this.sessionId });
-	}
-
-	subscribe(): () => void {
-		return () => {};
-	}
-
-	async close(): Promise<void> {}
 }
 
 function toRuntimeImage(image: DurableImageRefView) {
