@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
 /// <reference lib="dom" />
 
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { readAppStyles } from "./read-app-styles.ts";
 
-const css = readFileSync(path.join(process.cwd(), "src/renderer/styles/app.css"), "utf8");
+const css = readAppStyles();
 const style = document.createElement("style");
 style.textContent = css;
 document.head.append(style);
@@ -20,7 +19,7 @@ function rule(selector: string): CSSStyleDeclaration {
 describe("Plugin Center visual contract", () => {
 	it("matches the scheduled-task content width and density", () => {
 		expect(css).toContain(
-			"input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }",
+			"input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }",
 		);
 		expect(rule(".plugins-catalog-page").overflowY).toBe("auto");
 		expect(rule(".plugins-full-list").overflowY).toBe("auto");
@@ -42,8 +41,14 @@ describe("Plugin Center visual contract", () => {
 		expect(rule(".plugins-detail-actions button").minHeight).toBe("var(--control-height)");
 		expect(rule(".plugins-detail-document").fontSize).toBe("var(--font-size-sm)");
 		expect(rule(".plugins-detail-document pre").overflowX).toBe("auto");
-		expect(rule(".scheduled-tasks-empty").minHeight).toBe("260px");
-		expect(rule(".scheduled-tasks-empty-icon").width).toBe("96px");
+		expect(rule(".scheduled-tasks-empty").minHeight).toBe("240px");
+		expect(rule(".scheduled-tasks-empty-icon").width).toBe("64px");
+		expect(rule(".scheduled-task-loading").minHeight).toBe("240px");
+		expect(rule(".plugins-catalog-message").minHeight).toBe("240px");
+		expect(rule(".plugins-detail-loading, .plugins-detail-load-error").minHeight).toBe("240px");
+		expect(rule(".plugins-detail-page > *").width).toBe("min(var(--collection-detail-width), 100%)");
+		expect(rule(".plugins-detail-note").width).toBe("min(var(--collection-detail-width), 100%)");
+		expect(rule(".plugins-detail-error").width).toBe("min(var(--collection-detail-width), 100%)");
 		expect(css).toContain(
 			".mcp-dialog { position: relative; width: min(var(--dialog-width-large), calc(100vw - 48px));",
 		);

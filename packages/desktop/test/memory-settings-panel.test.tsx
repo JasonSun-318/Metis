@@ -163,7 +163,7 @@ afterEach(() => {
 });
 
 describe("MemorySettingsPanel", () => {
-	it("loads settings and history, renders toggles and the vault path", async () => {
+	it("loads settings and history without showing a storage location entry", async () => {
 		const api = makeApi();
 		const container = document.createElement("div");
 		document.body.append(container);
@@ -179,9 +179,7 @@ describe("MemorySettingsPanel", () => {
 		expect(toggle(container, "Enable long-term memory").getAttribute("aria-checked")).toBe("true");
 		expect(toggle(container, "Consolidate memory while idle").getAttribute("aria-checked")).toBe("false");
 		expect(container.querySelector("dialog")).toBeNull();
-		await openPanel(container, "Storage location");
-		expect(container.querySelector(".memory-vault-path")?.textContent).toContain("/tmp/agent/memory/global");
-		await openPanel(container, "Close Storage location");
+		expect(container.querySelector('button[aria-label="Storage location"]')).toBeNull();
 		await openPanel(container, "Recent changes");
 		expect(container.querySelector(".memory-history-target")?.textContent).toContain("prefers-concise-replies");
 		await act(async () => root.unmount());

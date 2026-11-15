@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MetisDesktopApi } from "../../shared/desktop-api.ts";
 import { useMemoryNotes } from "../hooks/use-memory-notes.ts";
-import { ArrowCounterClockwise, CaretRight, Database, FolderOpen, Info, Moon, XCircle } from "../icons.tsx";
+import { ArrowCounterClockwise, CaretRight, Database, Info, Moon, XCircle } from "../icons.tsx";
 import { cachedSettingsView, rememberSettingsView, useDelayedLoading } from "../settings-async.ts";
 import { iconSize } from "../ui/icon-size.ts";
 import { MemoryDialog } from "./MemoryDialog.tsx";
@@ -58,7 +58,7 @@ export function MemorySettingsPanel({
 	readonly theme?: "dark" | "light";
 }) {
 	const { t } = useTranslation();
-	const [activePanel, setActivePanel] = useState<"notes" | "advanced" | "history" | "storage" | null>(null);
+	const [activePanel, setActivePanel] = useState<"notes" | "advanced" | "history" | null>(null);
 	const [advancedBaseline, setAdvancedBaseline] = useState<DreamSettingsDraft | null>(null);
 	const cachedSettings = cachedSettingsView<MemorySettingsCache>(api, memorySettingsCacheKey(sessionId));
 	const [settings, setSettings] = useState<MemorySettingsView | null>(cachedSettings?.view ?? null);
@@ -354,7 +354,7 @@ export function MemorySettingsPanel({
 	})();
 	const dreamFieldError = dreamDraftDirty && dreamParse && !dreamParse.ok ? dreamParse.message : null;
 
-	const openPanel = (panel: "notes" | "advanced" | "history" | "storage") => {
+	const openPanel = (panel: "notes" | "advanced" | "history") => {
 		setError(null);
 		setNotice(null);
 		setActivePanel(panel);
@@ -458,19 +458,6 @@ export function MemorySettingsPanel({
 						<span className="memory-manage-copy">
 							<strong>{t("Recent changes")}</strong>
 							<span>{t("Review and undo")}</span>
-						</span>
-						<CaretRight aria-hidden="true" size={iconSize.md} />
-					</button>
-					<button
-						aria-label={t("Storage location")}
-						className="memory-manage-row"
-						onClick={() => openPanel("storage")}
-						type="button"
-					>
-						<FolderOpen aria-hidden="true" size={iconSize.xl} />
-						<span className="memory-manage-copy">
-							<strong>{t("Storage location")}</strong>
-							<span>{t("Global and current project memory folders")}</span>
 						</span>
 						<CaretRight aria-hidden="true" size={iconSize.md} />
 					</button>
@@ -595,21 +582,6 @@ export function MemorySettingsPanel({
 				serverReady={serverReady}
 				feedback={dialogFeedback}
 			/>
-			{activePanel === "storage" && (
-				<MemoryDialog title={t("Storage location")} onClose={() => setActivePanel(null)}>
-					<div className="memory-storage-location">
-						<strong>{t("Global")}</strong>
-						<p className="memory-vault-path">{settings?.vault.globalDir}</p>
-					</div>
-					{settings?.vault.projectDir && (
-						<div className="memory-storage-location">
-							<strong>{t("Project")}</strong>
-							<p>{settings.vault.projectRoot}</p>
-							<p className="memory-vault-path">{settings.vault.projectDir}</p>
-						</div>
-					)}
-				</MemoryDialog>
-			)}
 			{activePanel === "advanced" && dreamDraft && (
 				<MemoryDialog
 					title={t("Advanced settings")}

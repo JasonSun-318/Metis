@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { readAppStyles } from "./read-app-styles.ts";
 
 const cssPath = existsSync(path.join(process.cwd(), "src/renderer/styles/app.css"))
 	? path.join(process.cwd(), "src/renderer/styles/app.css")
 	: path.join(process.cwd(), "packages/desktop/src/renderer/styles/app.css");
-const css = readFileSync(cssPath, "utf8");
+const css = readAppStyles(cssPath);
 
 function rule(selector: string): CSSStyleDeclaration {
 	const style = document.createElement("style");
@@ -57,10 +58,10 @@ describe("Interactive Transitions", () => {
 		expect(page.animation).toBe("");
 	});
 
-	it("hides vertical scrollbar while preserving scrollability in settings", () => {
+	it("keeps a thin vertical scrollbar while preserving scrollability in settings", () => {
 		const scroll = rule(".settings-page-scroll");
 		expect(scroll.overflowY).toBe("auto");
-		expect(scroll.scrollbarWidth).toBe("none");
+		expect(scroll.scrollbarWidth).toBe("thin");
 	});
 
 	it("defines spring zoom entrance for modal dialogs and smooth notices", () => {

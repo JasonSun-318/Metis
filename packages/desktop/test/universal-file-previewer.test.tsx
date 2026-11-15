@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +9,7 @@ import { previewBytesCache } from "../src/renderer/components/preview/preview-by
 import { UniversalFilePreviewer } from "../src/renderer/components/preview/UniversalFilePreviewer.tsx";
 import { setLocale } from "../src/renderer/i18n.ts";
 import type { MetisDesktopApi } from "../src/shared/desktop-api.ts";
+import { readAppStyles } from "./read-app-styles.ts";
 
 let roots: Root[] = [];
 
@@ -296,7 +295,7 @@ describe("UniversalFilePreviewer", () => {
 	});
 
 	it("does not reference legacy dark-only theme aliases", () => {
-		const css = readFileSync(path.join(process.cwd(), "src/renderer/styles/app.css"), "utf8");
+		const css = readAppStyles();
 		const previewCss = css.slice(css.indexOf("Universal File Previewer"));
 		for (const token of [
 			"--surface-main",

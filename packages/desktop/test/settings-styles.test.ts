@@ -1,10 +1,9 @@
 // @vitest-environment jsdom
 
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { readAppStyles } from "./read-app-styles.ts";
 
-const css = readFileSync(path.join(process.cwd(), "src/renderer/styles/app.css"), "utf8");
+const css = readAppStyles();
 
 let parsedRules: CSSStyleRule[] | null = null;
 function rule(selector: string): CSSStyleDeclaration {
@@ -55,7 +54,6 @@ describe("Settings visual states", () => {
 		expect(rule(".memory-history-row").borderTop).toBe("1px solid var(--border-weak)");
 		expect(rule(".memory-history-row:first-child").borderTop).toBe("0px");
 		expect(rule(".memory-history-target").color).toBe("var(--text-26)");
-		expect(rule(".memory-vault-path").color).toBe("var(--text-09)");
 	});
 
 	it("keeps API key text clear of the reveal control", () => {

@@ -403,16 +403,14 @@ export function AutoCommandAllowlistPanel({
 					</p>
 				</div>
 			) : null}
-			{menu ? (
-				<WorkspaceTabMenu
-					anchor={{ kind: "element", element: menu.anchor }}
-					ariaLabel={menu.ariaLabel}
-					items={menu.items}
-					onClose={() => setMenu(null)}
-					restoreFocusTo={menu.anchor}
-					portalContainer={menu.anchor.closest<HTMLElement>(".settings-dialog") ?? undefined}
-				/>
-			) : null}
+			<WorkspaceTabMenu
+				anchor={menu ? { kind: "element", element: menu.anchor } : null}
+				ariaLabel={menu?.ariaLabel ?? ""}
+				items={menu?.items ?? []}
+				onClose={() => setMenu(null)}
+				restoreFocusTo={menu?.anchor}
+				portalContainer={menu?.anchor.closest<HTMLElement>(".settings-dialog") ?? undefined}
+			/>
 			{editor ? (
 				<PermissionRuleDialog
 					busy={busy}

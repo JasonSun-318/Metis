@@ -4,8 +4,9 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { readAppStyles } from "./read-app-styles.ts";
 
-const css = readFileSync(path.join(process.cwd(), "src/renderer/styles/app.css"), "utf8").replace(
+const css = readAppStyles().replace(
 	'@import "./composer-panels.css";',
 	readFileSync(path.join(process.cwd(), "src/renderer/styles/composer-panels.css"), "utf8"),
 );
@@ -93,12 +94,10 @@ describe("Composer visual states", () => {
 		expect(rule(".new-task-home").overflow).toBe("hidden");
 		const scroll = rule(".new-task-home-scroll");
 		expect(scroll.overflowY).toBe("auto");
-		expect(scroll.scrollbarWidth).toBe("none");
-		expect(css).toMatch(/\.new-task-home-scroll\s*\{[^}]*-ms-overflow-style:\s*none/);
-		const hiddenScrollbar = rule(".new-task-home-scroll::-webkit-scrollbar");
-		expect(hiddenScrollbar.display).toBe("none");
-		expect(hiddenScrollbar.width).toBe("0px");
-		expect(hiddenScrollbar.height).toBe("0px");
+		expect(scroll.scrollbarWidth).toBe("thin");
+		expect(scroll.scrollbarColor).toBe("var(--scrollbar-thumb) transparent");
+		expect(rule(".new-task-home-scroll::-webkit-scrollbar").width).toBe("5px");
+		expect(rule(".new-task-home-scroll::-webkit-scrollbar-thumb").background).toBe("var(--scrollbar-thumb)");
 	});
 
 	it("removes the decorative New Task logo slot", () => {
@@ -124,8 +123,12 @@ describe("Composer visual states", () => {
 		expect(css).toMatch(/\.new-task-home-content\s*\{[^}]*width:\s*min\(680px,\s*100%\)/);
 		expect(rule(".new-task-home-content").justifyContent).toBe("center");
 		expect(rule(".new-task-home-hero-main").position).toBe("relative");
-		expect(rule(".new-task-home-heading h1").fontFamily).toContain("Songti SC");
-		expect(rule(".new-task-home-heading h1").fontFamily).toContain("serif");
+		expect(rule(".new-task-home").fontFamily).toBe("var(--ui-font)");
+		expect(rule(".new-task-home-heading h1").fontFamily).toBe("var(--ui-font)");
+		const tokens = readFileSync(path.join(process.cwd(), "src/renderer/styles/tokens.css"), "utf8");
+		expect(tokens).toContain('"PingFang SC"');
+		expect(tokens).toContain('"Microsoft YaHei"');
+		expect(tokens).toContain('"Noto Sans CJK SC"');
 		expect(rule(".new-task-home-heading h1").fontWeight).toBe("var(--font-weight-regular)");
 		expect(rule(".new-task-home-heading h1").whiteSpace).not.toBe("nowrap");
 		expect(rule(".new-task-home-heading").textAlign).toBe("center");

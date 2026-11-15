@@ -1,0 +1,48 @@
+/* Shared reversible popover motion. Direction and origin are supplied by the anchor. */
+.menu-motion {
+	--menu-offset: -5px;
+	animation: none;
+	opacity: 1;
+	transform: translateY(0) scale(1);
+	transform-origin: var(--menu-origin, right top);
+	transition:
+		opacity var(--motion-duration-menu-exit) ease,
+		transform var(--motion-duration-menu-enter) var(--motion-ease-out);
+}
+.menu-motion[data-menu-state="closed"] {
+	opacity: 0;
+	transform: translateY(var(--menu-offset)) scale(.98);
+	pointer-events: none;
+	transition-duration: var(--motion-duration-menu-exit), var(--motion-duration-menu-exit);
+	transition-timing-function: ease-in, ease-in;
+}
+@starting-style {
+	.menu-motion[data-menu-state="open"] {
+		opacity: 0;
+		transform: translateY(var(--menu-offset)) scale(.98);
+	}
+}
+:root[data-motion="reduced"] .menu-motion { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .menu-motion { transition: none; }
+}
+
+/* Menus attached below the composer grow away from their trigger. */
+.composer-add-menu.menu-motion,
+.composer-skill-menu.menu-motion,
+.model-selector-popover.menu-motion,
+.model-selector-submenu.menu-motion,
+.permission-selector-popover.menu-motion,
+.account-menu-popover.menu-motion {
+	--menu-offset: 5px;
+	--menu-origin: left bottom;
+}
+.composer-add-popover.is-open-below .composer-add-menu.menu-motion {
+	--menu-offset: -5px;
+	--menu-origin: left top;
+}
+.model-selector-popover.menu-motion,
+.model-selector-submenu.menu-motion,
+.permission-selector-popover.menu-motion {
+	--menu-origin: right bottom;
+}

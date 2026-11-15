@@ -4,8 +4,9 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { readAppStyles } from "./read-app-styles.ts";
 
-const css = readFileSync(path.join(process.cwd(), "src/renderer/styles/app.css"), "utf8");
+const css = readAppStyles();
 const tokens = readFileSync(path.join(process.cwd(), "src/renderer/styles/tokens.css"), "utf8");
 
 let cachedRules: CSSStyleRule[] | null = null;
@@ -67,6 +68,7 @@ describe("Project sidebar motion", () => {
 				(value) =>
 					value === "none" ||
 					value === "var(--shadow)" ||
+					value === "var(--shadow-float)" ||
 					value === "var(--overlay-shadow)" ||
 					value === "var(--mode-switch-shadow)" ||
 					value === "var(--mode-switch-track-shadow)",
@@ -133,10 +135,12 @@ describe("Project sidebar motion", () => {
 		const button = rule("button:focus-visible, summary:focus-visible");
 		const field = rule("input:focus-visible, textarea:focus-visible, select:focus-visible");
 		const target = rule('a:focus-visible, [tabindex]:focus-visible, [contenteditable="true"]:focus-visible');
-		for (const focus of [button, field, target]) {
+		for (const focus of [button, target]) {
 			expect(focus.outline).toBe("2px solid var(--focus)");
 			expect(focus.outlineOffset).toBe("2px");
 		}
+		expect(field.outline).toBe("1px solid var(--focus)");
+		expect(field.outlineOffset).toBe("-1px");
 		expect(
 			rule(
 				".session-button:focus-visible, .project-heading:focus-visible, .session-section-heading:focus-visible, .session-actions > button:focus-visible, .project-action-buttons > button:focus-visible",
@@ -149,7 +153,7 @@ describe("Project sidebar motion", () => {
 		expect(rule(".file-tree-row-select:focus-visible, .file-tree-name-input:focus-visible").outlineOffset).toBe(
 			"-2px",
 		);
-		expect(rule(".file-search-field input:focus-visible").outlineOffset).toBe("2px");
+		expect(rule(".file-search-field input:focus-visible").outlineOffset).toBe("-1px");
 		expect(rule(".composer textarea:focus-visible, .composer .composer-editable-input:focus-visible").outline).toBe(
 			"none",
 		);
@@ -236,18 +240,51 @@ describe("Project sidebar motion", () => {
 		expect(rule(".session-actions > button").opacity).toBe("0");
 		expect(rule(".session-actions").pointerEvents).toBe("none");
 		expect(rule(".session-actions > button").pointerEvents).toBe("auto");
-		expect(rule(".session-actions").top).toBe("2px");
+		expect(rule(".session-actions").top).toBe("0px");
 		expect(rule(".session-actions").right).toBe("2px");
-		expect(rule(".session-actions > button").width).toBe("24px");
-		expect(rule(".session-actions > button").height).toBe("24px");
+		expect(rule(".session-actions > button").width).toBe("28px");
+		expect(rule(".session-actions > button").height).toBe("28px");
 		expect(rule(".session-actions > button").borderRadius).toBe("var(--radius-compact)");
-		expect(rule(".session-row:hover > .session-actions, .session-actions:focus-within").pointerEvents).toBe("auto");
 		expect(
-			rule(".session-row:hover > .session-actions > button, .session-actions:focus-within > button").opacity,
-		).toBe("1");
+			rule(
+				'.session-row:hover > .session-actions, .session-row:focus-within > .session-actions, .session-row:has(> .session-button[aria-current="page"]) > .session-actions, .session-actions:focus-within',
+			).pointerEvents,
+		).toBe("auto");
+		const visibleAction = rule(
+			'.session-row:hover > .session-actions > button, .session-row:focus-within > .session-actions > button, .session-row:has(> .session-button[aria-current="page"]) > .session-actions > button, .session-actions:focus-within > button',
+		);
+		expect(visibleAction.opacity).toBe("1");
+		expect(visibleAction.transform).toBe("none");
 		expect(rule(".session-action-menu").position).toBe("fixed");
 		expect(rule(".project-action-menu").position).toBe("fixed");
 		expect(rule('.session-actions[data-open="true"] > button').opacity).toBe("1");
 		expect(rule('.project-actions[data-open="true"] .project-action-buttons').opacity).toBe("1");
+	});
+
+	it("uses token-driven pressed and busy feedback without moving or shadowing buttons", () => {
+		const pressed = rule('button:not([aria-expanded="true"]):active:not(:disabled)');
+		expect(pressed.background).toBe("var(--button-active-bg, var(--button-hover-bg))");
+		expect(pressed.transform).toBe("");
+		expect(pressed.boxShadow).toBe("");
+		expect(rule('button[aria-busy="true"]').cursor).toBe("progress");
+		expect(rule(".settings-primary-button").getPropertyValue("--button-active-bg")).toBe(
+			"var(--button-primary-bg-active)",
+		);
+		expect(rule(".button-secondary").getPropertyValue("--button-active-bg")).toBe(
+			"var(--button-secondary-bg-active)",
+		);
+		expect(tokens).toContain("--button-primary-bg-active: #d9d9d9;");
+		expect(tokens).toContain("--button-primary-bg-active: #525252;");
+		expect(tokens.match(/--button-secondary-bg-active: var\(--surface-10\);/g)).toHaveLength(1);
+	});
+
+	it("keeps settings surfaces quiet and their entry transitions consistent", () => {
+		expect(rule(".settings-card").border).toBe("1px solid var(--border-weak)");
+		expect(rule(".settings-page-scroll .profile-activity").border).toBe("1px solid var(--border-weak)");
+		expect(rule(".settings-page-scroll .profile-details > section").border).toBe("1px solid var(--border-weak)");
+		expect(rule(".profile-activity-view, .profile-usage-view").animation).toBe(
+			"profile-tab-enter var(--motion-duration-control) var(--motion-ease-out) both",
+		);
+		expect(css).not.toContain(".account-menu-popover:not([hidden])");
 	});
 });

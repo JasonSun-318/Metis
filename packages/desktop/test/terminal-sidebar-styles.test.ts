@@ -5,8 +5,9 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { TERMINAL_THEMES } from "../src/renderer/components/TerminalPanel.tsx";
+import { readAppStyles } from "./read-app-styles.ts";
 
-const css = readFileSync(path.join(process.cwd(), "src/renderer/styles/app.css"), "utf8");
+const css = readAppStyles();
 const tokens = readFileSync(path.join(process.cwd(), "src/renderer/styles/tokens.css"), "utf8");
 
 const style = document.createElement("style");
@@ -19,9 +20,11 @@ afterAll(() => style.remove());
 
 function rule(selector: string): CSSStyleDeclaration {
 	const rules = Array.from(style.sheet?.cssRules ?? []) as CSSStyleRule[];
-	const match = rules.find((candidate) => candidate.selectorText === selector);
-	if (!match) throw new Error(`Missing CSS rule: ${selector}`);
-	return match.style;
+	const matches = rules.filter((candidate) => candidate.selectorText === selector);
+	if (matches.length === 0) throw new Error(`Missing CSS rule: ${selector}`);
+	const merged = document.createElement("div").style;
+	merged.cssText = matches.map((match) => match.style.cssText).join("; ");
+	return merged;
 }
 
 describe("Terminal sidebar shell", () => {

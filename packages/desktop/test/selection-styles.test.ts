@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
 /// <reference lib="dom" />
 
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { readAppStyles } from "./read-app-styles.ts";
 
-const css = readFileSync(path.join(process.cwd(), "src/renderer/styles/app.css"), "utf8");
+const css = readAppStyles();
 
 function getRules(): CSSStyleRule[] {
 	const style = document.createElement("style");
