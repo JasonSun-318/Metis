@@ -1,5 +1,7 @@
 import { defineConfig } from "@playwright/test";
 
+process.env.METIS_DESKTOP_TEST = "1";
+
 export default defineConfig({
 	testDir: "./e2e",
 	fullyParallel: false,

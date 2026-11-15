@@ -931,10 +931,11 @@ test("packaged queued messages edit, guide, drain in order, and pause across App
 		const guideRow = page.getByRole("group", { name: "Queued message 1", exact: true });
 		await expect(guideRow).toContainText("guide-original");
 		await guideRow.getByRole("button", { name: "Edit queued message", exact: true }).click();
-		await expect(queuedRows).toHaveCount(0);
+		await expect(queuedRows).toHaveCount(1);
+		await expect(guideRow).toContainText("Paused");
 		await expect(input).toHaveText("guide-original");
 		await input.fill("guide-edited");
-		await page.getByRole("button", { name: "Queue message", exact: true }).click();
+		await page.getByRole("button", { name: "Save changes", exact: true }).click();
 		await expect(queuedRows).toHaveCount(1);
 		await expect(guideRow).toContainText("guide-edited");
 		await expect(page.locator(".composer")).toHaveCSS("border-top-left-radius", "21px");
@@ -960,7 +961,15 @@ test("packaged queued messages edit, guide, drain in order, and pause across App
 		await expect(queuedRows).toHaveCount(2);
 		await expect(queuedRows.nth(0)).toContainText("fifo-second");
 		await expect(queuedRows.nth(1)).toContainText("fifo-third");
+		await queuedRows.nth(0).getByRole("button", { name: "Edit queued message", exact: true }).click();
+		await expect(queuedRows.nth(0)).toContainText("Paused");
+		await input.fill("Discard this edit");
 		release("fifo-first");
+		await expect(page.getByText("done:fifo-first", { exact: true })).toBeVisible();
+		expect(requestMarkers.filter((marker) => marker.startsWith("fifo-"))).toEqual(["fifo-first"]);
+		await expect(queuedRows).toHaveCount(2);
+		await page.getByRole("button", { name: "Cancel editing", exact: true }).click();
+		await expect(input).toHaveText("");
 		await expect
 			.poll(() => requestMarkers.filter((marker) => marker.startsWith("fifo-")))
 			.toEqual(["fifo-first", "fifo-second", "fifo-third"]);
@@ -3569,6 +3578,12 @@ test("packaged Code files edit the authorized workspace with safe saves and prev
 	await Promise.all([
 		writeFixtureFile(path.join(projectDir, "README.md"), "# Metis workspace\n\nA real Markdown preview."),
 		writeFixtureFile(path.join(projectDir, "notes.txt"), "plain text preview"),
+		writeFixtureFile(
+			path.join(projectDir, "wide.csv"),
+			Array.from({ length: 100 }, (_, row) =>
+				Array.from({ length: 1024 }, (_, column) => `R${row}C${column}`).join(","),
+			).join("\n"),
+		),
 		writeFixtureFile(path.join(projectDir, "docs", "guide.md"), "# Guide\n\nNested file."),
 		writeFixtureFile(path.join(projectDir, ".env"), "METIS_FILE_BROWSER=1"),
 		writeFixtureFile(path.join(projectDir, ".gitignore"), "ignored.log\n"),
@@ -3775,6 +3790,21 @@ test("packaged Code files edit the authorized workspace with safe saves and prev
 		await page.getByRole("button", { name: "Close README.md", exact: true }).click();
 		await page.getByRole("button", { name: "Don’t Save", exact: true }).click();
 		await expect(editor).toHaveCount(0);
+
+		phase = "previewing a wide spreadsheet through its packaged worker";
+		await openTool(page, "Files");
+		await filter.fill("wide.csv");
+		const spreadsheet = page.locator('.file-tree-row [title="wide.csv"]');
+		await expect(spreadsheet).toBeVisible();
+		await Promise.all([page.waitForEvent("worker"), spreadsheet.click()]);
+		await expect(page.locator(".excel-cell").first()).toBeVisible();
+		expect(await page.locator(".excel-col-header").count()).toBeLessThan(30);
+		expect(await page.locator(".excel-cell").count()).toBeLessThan(1500);
+		await page.locator(".excel-viewport").evaluate((element) => {
+			element.scrollLeft = element.scrollWidth;
+		});
+		await expect(page.locator('.excel-col-header[data-column="1023"]')).toBeVisible();
+		await expect(page.locator(".excel-cell").filter({ hasText: "R0C1023" })).toBeVisible();
 		expect(consoleErrors).toEqual([]);
 	} catch (error) {
 		const bodyText = await page
