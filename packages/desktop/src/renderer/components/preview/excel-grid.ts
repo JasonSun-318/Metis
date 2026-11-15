@@ -11,8 +11,7 @@ import {
 } from "./spreadsheet-styles.ts";
 
 /**
- * Rendering guards. The viewer draws every column of the used range on each
- * visible row and materializes each populated cell, so a workbook that declares
+ * Parsing guards. The viewer materializes each populated cell, so a workbook that declares
  * a whole-sheet dimension (for example after formatting entire columns) or
  * scatters cells across a huge range would otherwise freeze the renderer. The
  * limits keep ordinary spreadsheets previewable and reject pathological ranges
@@ -117,8 +116,14 @@ export interface ExcelPaintedCell {
 	readonly borders?: SpreadsheetBorders;
 }
 
-export function paintedCellsForRow(sheet: ExcelSheetView, row: number): readonly ExcelPaintedCell[] {
-	return Array.from({ length: sheet.colCount }, (_, col) => {
+export function paintedCellsForRow(
+	sheet: ExcelSheetView,
+	row: number,
+	firstCol = 0,
+	lastCol = sheet.colCount - 1,
+): readonly ExcelPaintedCell[] {
+	return Array.from({ length: Math.max(0, lastCol - firstCol + 1) }, (_, index) => {
+		const col = firstCol + index;
 		const cell = sheet.cells.get(cellKey(row, col));
 		return {
 			col,

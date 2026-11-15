@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { MagnifyingGlass, SpinnerGap, Table } from "../../icons.tsx";
 import { iconSize } from "../../ui/icon-size.ts";
+import type { SpreadsheetWorkerResult } from "../../workers/spreadsheet-worker.ts";
 import {
 	cellKey,
 	type ExcelSelection,
@@ -12,10 +13,8 @@ import {
 	mergesInRowRange,
 	offsetIndex,
 	paintedCellsForRow,
-	parseExcelBytes,
 	prefixOffsets,
 	readableTextColor,
-	SpreadsheetTooLargeError,
 } from "./excel-grid.ts";
 import { PreviewToolbar } from "./PreviewToolbar.tsx";
 import type { UniversalPreviewTarget } from "./preview-kinds.ts";
@@ -130,21 +129,30 @@ export function ExcelViewer({ fileName, file, byteLength, bytes, onClose, onOpen
 	useEffect(() => {
 		setLoading(true);
 		setError(null);
-		try {
-			const view = parseExcelBytes(bytes, fileName);
-			setWorkbook(view);
-			setActiveSheetName(view.activeSheet);
+		setWorkbook(null);
+		const worker = new Worker(new URL("../../workers/spreadsheet-worker.ts", import.meta.url), { type: "module" });
+		worker.onmessage = (event: MessageEvent<SpreadsheetWorkerResult>) => {
+			const result = event.data;
+			if ("workbook" in result) {
+				setWorkbook(result.workbook);
+				setActiveSheetName(result.workbook.activeSheet);
+			} else {
+				setError(result.tooLarge ? t("Spreadsheet is too large to preview") : result.error);
+			}
 			setLoading(false);
-		} catch (cause) {
-			setError(
-				cause instanceof SpreadsheetTooLargeError
-					? t("Spreadsheet is too large to preview")
-					: cause instanceof Error
-						? cause.message
-						: t("Failed to parse Excel spreadsheet"),
-			);
+			worker.terminate();
+		};
+		worker.onerror = () => {
+			setError(t("Failed to parse Excel spreadsheet"));
 			setLoading(false);
-		}
+			worker.terminate();
+		};
+		worker.postMessage({ bytes, fileName });
+		return () => {
+			worker.onmessage = null;
+			worker.onerror = null;
+			worker.terminate();
+		};
 	}, [bytes, fileName, t]);
 
 	const sheet = workbook?.sheets[activeSheetName];
@@ -179,6 +187,19 @@ export function ExcelViewer({ fileName, file, byteLength, bytes, onClose, onOpen
 		estimateSize: (index) => rowHeights[index] ?? defaultRowHeight,
 		overscan: 16,
 	});
+
+	const columnVirtualizer = useVirtualizer({
+		horizontal: true,
+		count: sheet?.colCount ?? 0,
+		getScrollElement: () => viewportRef.current,
+		estimateSize: (index) => columnWidths[index] ?? DEFAULT_COL_WIDTH,
+		paddingStart: indexWidth,
+		overscan: 3,
+	});
+	// biome-ignore lint/correctness/useExhaustiveDependencies(columnWidths): Sheet and zoom changes invalidate column measurements.
+	useEffect(() => {
+		columnVirtualizer.measure();
+	}, [columnWidths, columnVirtualizer]);
 
 	const handleMouseDown = (event: React.MouseEvent<HTMLElement>) => {
 		if (event.button !== 1) return;
@@ -267,11 +288,18 @@ export function ExcelViewer({ fileName, file, byteLength, bytes, onClose, onOpen
 		virtualizer.measure();
 	}, [rowHeights, virtualizer]);
 	const visibleRows = virtualizer.getVirtualItems();
+	const visibleColumns = columnVirtualizer.getVirtualItems();
+	const firstVisibleColumn = visibleColumns[0]?.index ?? 0;
+	const lastVisibleColumn = visibleColumns.at(-1)?.index ?? -1;
 	const sheetNames = workbook?.sheetNames ?? [];
 	const gridWidth = sheet ? indexWidth + (columnOffsets[sheet.colCount] ?? 0) : 0;
 	const firstVisibleRow = visibleRows[0]?.index ?? 0;
 	const lastVisibleRow = visibleRows[visibleRows.length - 1]?.index ?? 0;
-	const visibleMerges = sheet ? mergesInRowRange(sheet.merges, firstVisibleRow, lastVisibleRow) : [];
+	const visibleMerges = sheet
+		? mergesInRowRange(sheet.merges, firstVisibleRow, lastVisibleRow).filter(
+				(merge) => merge.col <= lastVisibleColumn && merge.col + merge.colSpan > firstVisibleColumn,
+			)
+		: [];
 
 	return (
 		<div className="universal-previewer excel-previewer">
@@ -383,6 +411,7 @@ export function ExcelViewer({ fileName, file, byteLength, bytes, onClose, onOpen
 					rangeRef.current = expandExcelSelection(sheet, firstCell.current, { row, col });
 					setRange(rangeRef.current);
 					virtualizer.scrollToIndex(row);
+					columnVirtualizer.scrollToIndex(col);
 					offerRequest();
 				}}
 				onMouseMove={handleMouseMove}
@@ -414,11 +443,14 @@ export function ExcelViewer({ fileName, file, byteLength, bytes, onClose, onOpen
 							<div className="excel-corner-cell" style={{ width: indexWidth, minWidth: indexWidth }}>
 								#
 							</div>
-							{Array.from({ length: sheet.colCount }, (_, col) => (
+							{visibleColumns.map(({ index: col, start }) => (
 								<div
 									className="excel-col-header"
+									data-column={col}
 									key={getColumnLetter(col + sheet.startCol)}
 									style={{
+										position: "absolute",
+										left: start,
 										width: columnWidths[col] ?? DEFAULT_COL_WIDTH,
 										minWidth: columnWidths[col] ?? DEFAULT_COL_WIDTH,
 									}}
@@ -449,47 +481,53 @@ export function ExcelViewer({ fileName, file, byteLength, bytes, onClose, onOpen
 									<div className="excel-row-header" style={{ width: indexWidth, minWidth: indexWidth }}>
 										{virtualRow.index + sheet.startRow + 1}
 									</div>
-									{paintedCellsForRow(sheet, virtualRow.index).map((cell) => {
-										const merged = cell.covered || cell.rowSpan > 1 || cell.colSpan > 1;
-										const match = Boolean(!merged && query && cell.formatted.toLowerCase().includes(query));
-										// Excel right-aligns numbers and dates unless the cell overrides it.
-										const numeric = cell.type === "n" || cell.type === "d";
-										const align = cell.align ?? (numeric ? "right" : undefined);
-										const wrapClass = cell.wrap === false ? " is-clip" : cell.wrap ? " is-wrap" : "";
-										return (
-											<div
-												className={`excel-cell${merged ? " is-covered" : ""}${match ? " is-search-match" : ""}${numeric ? " is-number" : ""}${wrapClass}`}
-												key={cell.col}
-												style={{
-													width: columnWidths[cell.col] ?? DEFAULT_COL_WIDTH,
-													minWidth: columnWidths[cell.col] ?? DEFAULT_COL_WIDTH,
-													...(!match && cell.fill ? { backgroundColor: cell.fill } : {}),
-													...borderCss(cell.borders, scale),
-													...verticalCss(cell.valign),
-												}}
-												title={merged ? undefined : cell.formatted}
-											>
-												{merged ? (
-													""
-												) : (
-													<span
-														style={{
-															display: "block",
-															width: "100%",
-															textAlign: align,
-															...textCss(
-																cell,
-																scale,
-																match ? panelBackground : (cell.fill ?? panelBackground),
-															),
-														}}
-													>
-														{cell.formatted}
-													</span>
-												)}
-											</div>
-										);
-									})}
+									{paintedCellsForRow(sheet, virtualRow.index, firstVisibleColumn, lastVisibleColumn).map(
+										(cell) => {
+											const merged = cell.covered || cell.rowSpan > 1 || cell.colSpan > 1;
+											const match = Boolean(
+												!merged && query && cell.formatted.toLowerCase().includes(query),
+											);
+											// Excel right-aligns numbers and dates unless the cell overrides it.
+											const numeric = cell.type === "n" || cell.type === "d";
+											const align = cell.align ?? (numeric ? "right" : undefined);
+											const wrapClass = cell.wrap === false ? " is-clip" : cell.wrap ? " is-wrap" : "";
+											return (
+												<div
+													className={`excel-cell${merged ? " is-covered" : ""}${match ? " is-search-match" : ""}${numeric ? " is-number" : ""}${wrapClass}`}
+													key={cell.col}
+													style={{
+														position: "absolute",
+														left: indexWidth + (columnOffsets[cell.col] ?? 0),
+														width: columnWidths[cell.col] ?? DEFAULT_COL_WIDTH,
+														minWidth: columnWidths[cell.col] ?? DEFAULT_COL_WIDTH,
+														...(!match && cell.fill ? { backgroundColor: cell.fill } : {}),
+														...borderCss(cell.borders, scale),
+														...verticalCss(cell.valign),
+													}}
+													title={merged ? undefined : cell.formatted}
+												>
+													{merged ? (
+														""
+													) : (
+														<span
+															style={{
+																display: "block",
+																width: "100%",
+																textAlign: align,
+																...textCss(
+																	cell,
+																	scale,
+																	match ? panelBackground : (cell.fill ?? panelBackground),
+																),
+															}}
+														>
+															{cell.formatted}
+														</span>
+													)}
+												</div>
+											);
+										},
+									)}
 								</div>
 							))}
 							{visibleMerges.map((merge) => {
