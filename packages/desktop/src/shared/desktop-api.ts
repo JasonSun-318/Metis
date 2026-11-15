@@ -20,6 +20,7 @@ import { DESKTOP_RPC_FORWARDING_CHANNELS, type DesktopRpcForwardingApi } from ".
 export type SupervisorState = "stopped" | "starting" | "ready" | "restarting" | "failed" | "shuttingDown";
 
 export interface SupervisorView {
+	readonly startupWarnings?: readonly string[];
 	readonly state: SupervisorState;
 	readonly serverEpoch: string | null;
 	readonly restartAttempt: number;

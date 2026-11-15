@@ -108,6 +108,7 @@ export class AppServerSupervisor {
 	private readonly now: () => number;
 	private state: SupervisorState = "stopped";
 	private serverEpoch: string | null = null;
+	private startupWarnings: readonly string[] = [];
 	private restartAttempt = 0;
 	private failure: string | null = null;
 	private childListeners?: ChildListeners;
@@ -149,6 +150,7 @@ export class AppServerSupervisor {
 			serverEpoch: this.serverEpoch,
 			restartAttempt: this.restartAttempt,
 			failure: this.failure,
+			...(this.startupWarnings.length ? { startupWarnings: this.startupWarnings } : {}),
 		};
 	}
 
@@ -244,6 +246,7 @@ export class AppServerSupervisor {
 	private spawnNow(): void {
 		this.clearRestartTimer();
 		this.state = "starting";
+		this.startupWarnings = [];
 		this.serverEpoch = null;
 		this.emitState();
 		const generation = ++this.generation;
@@ -330,6 +333,7 @@ export class AppServerSupervisor {
 					}
 					this.clearHandshakeTimer();
 					this.serverEpoch = (response as ClientRpcSuccessResponse<"initialize">).result.serverEpoch;
+					this.startupWarnings = (response as ClientRpcSuccessResponse<"initialize">).result.startupWarnings ?? [];
 					this.state = "ready";
 					this.failure = null;
 					pending.resolve(response);

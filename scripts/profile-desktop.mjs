@@ -314,6 +314,7 @@ async function oneRun(executable, run) {
 		env: {
 			...process.env,
 			METIS_CODING_AGENT_DIR: agentDir,
+			METIS_DESKTOP_TEST: "1",
 			HTTP_PROXY: "",
 			HTTPS_PROXY: "",
 			NO_PROXY: "127.0.0.1,localhost",

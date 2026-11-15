@@ -269,13 +269,14 @@ afterEach(() => {
 		}
 	}
 	Object.defineProperty(process, "platform", { value: originalPlatform });
+	vi.unstubAllEnvs();
 	delete (globalThis as Record<string, unknown>).MAIN_WINDOW_WEBPACK_ENTRY;
 	delete (globalThis as Record<string, unknown>).METIS_UPDATE_BASE_URL;
 });
 
 describe("main window recovery", () => {
-	it("quits a second Windows process before starting its runtime", async () => {
-		Object.defineProperty(process, "platform", { value: "win32" });
+	it.each(["win32", "darwin"] as const)("quits a second %s process before starting its runtime", async (platform) => {
+		Object.defineProperty(process, "platform", { value: platform });
 		state.app.requestSingleInstanceLock.mockReturnValue(false);
 		(globalThis as Record<string, unknown>).MAIN_WINDOW_WEBPACK_ENTRY = "http://localhost/index.html";
 		(globalThis as Record<string, unknown>).METIS_UPDATE_BASE_URL = null;
@@ -287,62 +288,66 @@ describe("main window recovery", () => {
 		expect(state.windows).toHaveLength(0);
 	});
 
-	it("registers the Windows second-instance listener before the app is ready", async () => {
-		Object.defineProperty(process, "platform", { value: "win32" });
-		let finishReady!: () => void;
-		state.app.whenReady.mockImplementationOnce(
-			() =>
-				new Promise<undefined>((resolve) => {
-					finishReady = () => resolve(undefined);
-				}),
-		);
-		(globalThis as Record<string, unknown>).MAIN_WINDOW_WEBPACK_ENTRY = "http://localhost/index.html";
-		(globalThis as Record<string, unknown>).METIS_UPDATE_BASE_URL = null;
-		await import("../src/main/main.ts");
+	it.each(["win32", "darwin"] as const)(
+		"registers the %s second-instance listener before the app is ready",
+		async (platform) => {
+			Object.defineProperty(process, "platform", { value: platform });
+			let finishReady!: () => void;
+			state.app.whenReady.mockImplementationOnce(
+				() =>
+					new Promise<undefined>((resolve) => {
+						finishReady = () => resolve(undefined);
+					}),
+			);
+			(globalThis as Record<string, unknown>).MAIN_WINDOW_WEBPACK_ENTRY = "http://localhost/index.html";
+			(globalThis as Record<string, unknown>).METIS_UPDATE_BASE_URL = null;
+			await import("../src/main/main.ts");
 
-		// The listener must exist while `launch()` is still awaiting `ready`.
-		expect(state.appHandlers.has("second-instance")).toBe(true);
-		expect(state.app.whenReady).toHaveBeenCalledOnce();
-		expect(state.windows).toHaveLength(0);
+			// The listener must exist while `launch()` is still awaiting `ready`.
+			expect(state.appHandlers.has("second-instance")).toBe(true);
+			expect(state.app.whenReady).toHaveBeenCalledOnce();
+			expect(state.windows).toHaveLength(0);
 
-		finishReady();
-		await vi.waitFor(() => expect(state.appHandlers.has("activate")).toBe(true));
-		expect(state.windows).toHaveLength(1);
-	});
+			finishReady();
+			await vi.waitFor(() => expect(state.appHandlers.has("activate")).toBe(true));
+			expect(state.windows).toHaveLength(1);
+		},
+	);
 
-	it("replays a Windows second-instance event that arrives during cold start", async () => {
-		Object.defineProperty(process, "platform", { value: "win32" });
-		let finishReady!: () => void;
-		state.app.whenReady.mockImplementationOnce(
-			() =>
-				new Promise<undefined>((resolve) => {
-					finishReady = () => resolve(undefined);
-				}),
-		);
-		(globalThis as Record<string, unknown>).MAIN_WINDOW_WEBPACK_ENTRY = "http://localhost/index.html";
-		(globalThis as Record<string, unknown>).METIS_UPDATE_BASE_URL = null;
-		await import("../src/main/main.ts");
+	it.each(["win32", "darwin"] as const)(
+		"replays a %s second-instance event that arrives during cold start",
+		async (platform) => {
+			Object.defineProperty(process, "platform", { value: platform });
+			let finishReady!: () => void;
+			state.app.whenReady.mockImplementationOnce(
+				() =>
+					new Promise<undefined>((resolve) => {
+						finishReady = () => resolve(undefined);
+					}),
+			);
+			(globalThis as Record<string, unknown>).MAIN_WINDOW_WEBPACK_ENTRY = "http://localhost/index.html";
+			(globalThis as Record<string, unknown>).METIS_UPDATE_BASE_URL = null;
+			await import("../src/main/main.ts");
 
-		state.appHandlers.get("second-instance")?.();
-		expect(state.windows).toHaveLength(0);
+			state.appHandlers.get("second-instance")?.();
+			expect(state.windows).toHaveLength(0);
 
-		finishReady();
-		await vi.waitFor(() => expect(state.windows).toHaveLength(1));
-		await vi.waitFor(() => expect(state.windows[0].focus).toHaveBeenCalledOnce());
-		await vi.waitFor(() => expect(state.appHandlers.has("activate")).toBe(true));
-		expect(state.windows).toHaveLength(1);
-	});
+			finishReady();
+			await vi.waitFor(() => expect(state.windows).toHaveLength(1));
+			await vi.waitFor(() => expect(state.windows[0].focus).toHaveBeenCalledOnce());
+			await vi.waitFor(() => expect(state.appHandlers.has("activate")).toBe(true));
+			expect(state.windows).toHaveLength(1);
+		},
+	);
 
-	it("does not register a second-instance listener outside Windows", async (context) => {
-		// Windows registration is covered by the tests above; this branch only
-		// exists on the other platforms.
-		if (process.platform === "win32") context.skip();
+	it("does not register a second-instance listener on Linux", async () => {
+		Object.defineProperty(process, "platform", { value: "linux" });
 		await importLaunch();
 		expect(state.appHandlers.has("second-instance")).toBe(false);
 	});
 
-	it("restores the existing Windows window for a repeated launch", async () => {
-		Object.defineProperty(process, "platform", { value: "win32" });
+	it.each(["win32", "darwin"] as const)("restores the existing %s window for a repeated launch", async (platform) => {
+		Object.defineProperty(process, "platform", { value: platform });
 		await importLaunch();
 		state.windows[0].minimized = true;
 		state.appHandlers.get("second-instance")?.();
@@ -354,6 +359,7 @@ describe("main window recovery", () => {
 
 	it("keeps Windows test-profile notification registration separate from the installed app", async () => {
 		Object.defineProperty(process, "platform", { value: "win32" });
+		vi.stubEnv("METIS_DESKTOP_TEST", "1");
 		state.app.commandLine.hasSwitch.mockReturnValue(true);
 		await importLaunch();
 		expect(state.app.setAppUserModelId).toHaveBeenCalledWith(
@@ -384,8 +390,9 @@ describe("main window recovery", () => {
 		expect(state.windows).toHaveLength(1);
 	});
 
-	it("uses the installed Metis name and Squirrel notification identity for its normal profile", async () => {
+	it("uses the installed Metis identity when a custom profile is requested outside test mode", async () => {
 		Object.defineProperty(process, "platform", { value: "win32" });
+		state.app.commandLine.hasSwitch.mockReturnValue(true);
 		await importLaunch();
 		expect(state.app.setName).toHaveBeenCalledWith("Metis");
 		expect(state.app.setAppUserModelId).toHaveBeenCalledWith("com.squirrel.Metis.Metis");

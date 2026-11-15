@@ -45,7 +45,7 @@ declare const MAIN_WINDOW_WEBPACK_ENTRY: string;
 declare const METIS_UPDATE_BASE_URL: string | null;
 
 registerAppScheme();
-const explicitUserData = app.commandLine.hasSwitch("user-data-dir");
+const explicitUserData = process.env.METIS_DESKTOP_TEST === "1" && app.commandLine.hasSwitch("user-data-dir");
 if (!explicitUserData) app.setPath("userData", join(app.getPath("appData"), "Metis"));
 if (process.platform === "win32") {
 	// Electron registers a Start Menu shortcut by application name. Isolated
@@ -374,11 +374,12 @@ async function launch(): Promise<void> {
 	});
 }
 
-if (squirrelStartup || (process.platform === "win32" && !app.requestSingleInstanceLock())) {
+const singleInstance = process.platform === "win32" || process.platform === "darwin";
+if (squirrelStartup || (singleInstance && !app.requestSingleInstanceLock())) {
 	app.quit();
 } else {
 	// Register before any `await` so launches racing the cold start are captured.
-	if (process.platform === "win32") {
+	if (singleInstance) {
 		app.on("second-instance", () => {
 			if (restoreWindowFromSecondInstance) restoreWindowFromSecondInstance();
 			else pendingSecondInstanceRestore = true;

@@ -50,9 +50,10 @@ function rendererSources(directory = join(desktopRoot, "src", "renderer")): stri
 	});
 }
 
-it("uses only the Metis Desktop profile", () => {
+it("uses only the Metis Desktop profile outside test isolation", () => {
 	const main = source("src/main/main.ts");
-	expect(main).toContain('const explicitUserData = app.commandLine.hasSwitch("user-data-dir")');
+	expect(main).toContain('process.env.METIS_DESKTOP_TEST === "1"');
+	expect(main).toContain('app.commandLine.hasSwitch("user-data-dir")');
 	expect(main).not.toContain("migrateDesktopUserData");
 	expect(main).toContain('app.setPath("userData", join(app.getPath("appData"), "Metis"))');
 });

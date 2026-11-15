@@ -5,7 +5,7 @@ export function TracedSvgIcon({ className = "", src }: { readonly className?: st
 		<span
 			aria-hidden="true"
 			className={`traced-svg-icon ${className}`.trim()}
-			style={{ "--traced-svg": `url("${src}")` } as CSSProperties}
+			style={{ "--traced-svg": `url(${JSON.stringify(src)})` } as CSSProperties}
 		/>
 	);
 }
