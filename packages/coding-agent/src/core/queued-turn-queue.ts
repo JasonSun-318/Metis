@@ -128,25 +128,29 @@ export class QueuedTurnQueue {
 		queueItemId: string;
 		expectedRevision: string;
 		text: string;
+		paused?: boolean;
 		attachments?: readonly SessionAttachment[];
 	}): QueuedTurnDraft {
 		const current = this.requireRevision(input.queueItemId, input.expectedRevision);
 		if (current.state === "sending") throw new QueuedTurnConflictError(input.queueItemId);
 		const currentContent = splitSessionAttachmentPrompt(current.input.text);
+		const incoming = splitSessionAttachmentPrompt(input.text);
 		const attachments = input.attachments ?? currentContent.attachments;
-		const { fileSelections, conversationQuotes } = currentContent;
-		if (!input.text.trim() && attachments.length === 0) throw new TypeError("Queued turn text must not be empty");
+		const fileSelections = [...currentContent.fileSelections, ...incoming.fileSelections];
+		const conversationQuotes = [...(currentContent.conversationQuotes ?? []), ...(incoming.conversationQuotes ?? [])];
+		if (!incoming.text.trim() && attachments.length === 0) throw new TypeError("Queued turn text must not be empty");
 		const nextInput = {
 			...current.input,
 			text: formatSessionAttachments(
 				formatSessionFileSelections(
-					formatSessionConversationQuotes(input.text, conversationQuotes ?? []),
+					formatSessionConversationQuotes(incoming.text, conversationQuotes),
 					fileSelections,
 				),
 				attachments,
 			),
 		};
-		this.appendState(current, current.state === "queued" ? "enqueued" : "paused", nextInput);
+		const paused = input.paused ?? current.state === "paused";
+		this.appendState(current, paused ? "paused" : "enqueued", nextInput);
 		return this.requireVisible(input.queueItemId);
 	}
 

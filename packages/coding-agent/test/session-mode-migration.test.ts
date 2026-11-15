@@ -1,7 +1,8 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as durableFile from "../src/core/durable-file.ts";
 import { migrateLegacySessionModes } from "../src/core/session-mode-migration.ts";
 
 const roots: string[] = [];
@@ -36,6 +37,7 @@ const HEADER = {
 const BODY = ['{"type":"message","id":"a"}'];
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -47,7 +49,7 @@ describe("migrateLegacySessionModes", () => {
 		const agent = journal(directory, "agents/root/c.jsonl", { ...HEADER, mode: "code" }, BODY);
 		const untouched = journal(directory, "sessions/--work--/d.jsonl", HEADER, BODY);
 
-		expect(migrateLegacySessionModes(directory)).toEqual({ scanned: 4, migrated: 3, failed: [] });
+		expect(migrateLegacySessionModes(directory)).toEqual({ scanned: 4, migrated: 3, failed: [], diagnostics: [] });
 
 		for (const path of [session, archived, agent]) {
 			const header = JSON.parse(readFileSync(path, "utf8").split("\n")[0]!);
@@ -58,11 +60,31 @@ describe("migrateLegacySessionModes", () => {
 		expect(readFileSync(untouched, "utf8")).toBe(`${JSON.stringify(HEADER)}\n${BODY.join("\n")}\n`);
 	});
 
-	it("is idempotent", () => {
+	it("skips directories completed by an earlier migration", () => {
 		const directory = agentDir();
 		journal(directory, "sessions/--work--/a.jsonl", { ...HEADER, mode: "code" }, BODY);
+		journal(directory, "custom/b.jsonl", { ...HEADER, mode: "chat" }, BODY);
+		const additionalPaths = [join(directory, "custom")];
+		const write = vi.spyOn(durableFile, "replaceFileAtomicallySync");
+		expect(migrateLegacySessionModes(directory, additionalPaths).migrated).toBe(2);
+		write.mockClear();
+		expect(migrateLegacySessionModes(directory, additionalPaths)).toEqual({
+			scanned: 0,
+			migrated: 0,
+			failed: [],
+			diagnostics: [],
+		});
+		expect(write).not.toHaveBeenCalled();
+	});
+
+	it("still checks explicit files inside completed directories", () => {
+		const directory = agentDir();
+		const explicit = journal(directory, "sessions/--work--/a.jsonl", { ...HEADER, mode: "code" }, BODY);
 		expect(migrateLegacySessionModes(directory).migrated).toBe(1);
-		expect(migrateLegacySessionModes(directory)).toEqual({ scanned: 1, migrated: 0, failed: [] });
+		writeFileSync(explicit, `${JSON.stringify({ ...HEADER, mode: "chat" })}\n${BODY.join("\n")}\n`);
+
+		expect(migrateLegacySessionModes(directory, [explicit])).toMatchObject({ scanned: 1, migrated: 1, failed: [] });
+		expect(JSON.parse(readFileSync(explicit, "utf8").split("\n")[0]!)).not.toHaveProperty("mode");
 	});
 
 	it("leaves unreadable journals in the failed list instead of throwing", () => {
@@ -77,6 +99,42 @@ describe("migrateLegacySessionModes", () => {
 	});
 
 	it("returns an empty result when the agent directory has no journals", () => {
-		expect(migrateLegacySessionModes(agentDir())).toEqual({ scanned: 0, migrated: 0, failed: [] });
+		expect(migrateLegacySessionModes(agentDir())).toEqual({ scanned: 0, migrated: 0, failed: [], diagnostics: [] });
+	});
+	it("migrates custom directories and explicit files without scanning duplicates", () => {
+		const root = agentDir();
+		const custom = journal(root, "custom/a.jsonl", { ...HEADER, mode: "chat" }, BODY);
+		const explicit = journal(root, "other/b.jsonl", { ...HEADER, mode: "code" }, BODY);
+		expect(migrateLegacySessionModes(root, [join(root, "custom"), custom, explicit])).toMatchObject({
+			scanned: 2,
+			migrated: 2,
+			failed: [],
+		});
+	});
+
+	it("accepts headers larger than the read buffer and retains the body", () => {
+		const root = agentDir();
+		const file = journal(
+			root,
+			"sessions/a.jsonl",
+			{ ...HEADER, parentSession: "x".repeat(70 * 1024), mode: "chat" },
+			BODY,
+		);
+		expect(migrateLegacySessionModes(root).migrated).toBe(1);
+		expect(readFileSync(file, "utf8")).toContain(BODY[0]);
+	});
+
+	it("reports write failures without changing the original and retries later", () => {
+		const root = agentDir();
+		const file = journal(root, "sessions/a.jsonl", { ...HEADER, mode: "chat" }, BODY);
+		const original = readFileSync(file, "utf8");
+		const write = vi.spyOn(durableFile, "replaceFileAtomicallySync").mockImplementationOnce(() => {
+			throw new Error("Disk full");
+		});
+		const result = migrateLegacySessionModes(root);
+		expect(result.diagnostics).toEqual([{ path: file, message: "Disk full" }]);
+		expect(readFileSync(file, "utf8")).toBe(original);
+		write.mockRestore();
+		expect(migrateLegacySessionModes(root).migrated).toBe(1);
 	});
 });

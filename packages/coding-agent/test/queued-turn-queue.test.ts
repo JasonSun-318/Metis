@@ -167,6 +167,55 @@ describe("QueuedTurnQueue", () => {
 		});
 	});
 
+	it("holds an edited head through idle and restores FIFO only after saving", () => {
+		const first = queue.enqueue({ requestId: requestId(1), input: { text: "original" }, state: "enqueued" });
+		queue.enqueue({ requestId: requestId(2), input: { text: "next" }, state: "enqueued" });
+		const paused = queue.update({
+			queueItemId: first.queueItemId,
+			expectedRevision: first.revision,
+			text: "original",
+			paused: true,
+		});
+		expect(queue.firstQueued()).toBeUndefined();
+		const saved = queue.update({
+			queueItemId: first.queueItemId,
+			expectedRevision: paused.revision,
+			text: "edited",
+			paused: false,
+		});
+		expect(queue.firstQueued()?.queueItemId).toBe(first.queueItemId);
+		expect(saved.input.text).toBe("edited");
+	});
+
+	it("adds new selected context without dropping the original references", async () => {
+		const { formatSessionConversationQuotes } = await import("../src/core/session-conversation-quotes.ts");
+		const { splitSessionAttachmentPrompt } = await import("../src/core/session-attachments.ts");
+		const oldQuote = { sourceItemId: "answer-1", sourceRole: "assistant" as const, selectedText: "Original quote" };
+		const newQuote = { ...oldQuote, sourceItemId: "answer-2", selectedText: "New quote" };
+		const selection = {
+			source: "workspace" as const,
+			name: "README.md",
+			path: "/repo/README.md",
+			basis: "source" as const,
+			selectedText: "Selected text",
+		};
+		const first = queue.enqueue({
+			requestId: requestId(1),
+			input: { text: formatSessionConversationQuotes("original", [oldQuote]) },
+			state: "paused",
+		});
+		const saved = queue.update({
+			queueItemId: first.queueItemId,
+			expectedRevision: first.revision,
+			text: formatSessionFileSelections(formatSessionConversationQuotes("edited", [newQuote]), [selection]),
+		});
+		expect(splitSessionAttachmentPrompt(saved.input.text)).toMatchObject({
+			text: "edited",
+			conversationQuotes: [oldQuote, newQuote],
+			fileSelections: [selection],
+		});
+	});
+
 	it("rejects empty edits without attachments", () => {
 		const first = queue.enqueue({ requestId: requestId(1), input: { text: "first" }, state: "enqueued" });
 		expect(() =>

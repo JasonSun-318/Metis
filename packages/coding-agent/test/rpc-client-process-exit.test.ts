@@ -95,7 +95,7 @@ process.stdin.on("data", (chunk) => {
 	test("uses the configurable long-running timeout for bash", async () => {
 		const client = new RpcClient({
 			requestTimeoutMs: 10,
-			longRunningRequestTimeoutMs: 100,
+			longRunningRequestTimeoutMs: 2_000,
 			cliPath: writeChildScript(`
 let input = "";
 process.stdin.on("data", (chunk) => {

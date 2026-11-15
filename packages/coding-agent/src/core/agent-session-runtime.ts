@@ -410,11 +410,13 @@ export class AgentSessionRuntime {
 		queueItemId: string;
 		expectedRevision: string;
 		text: string;
+		paused?: boolean;
 		attachments?: readonly SessionAttachment[];
 	}): QueuedTurnDraft {
 		this.assertPubliclyAccessible();
 		const queuedTurn = this.queuedTurnQueue.update(input);
 		this.emitQueuedTurns();
+		if (input.paused === false) this.scheduleQueuedTurnDrain(this._session);
 		return queuedTurn;
 	}
 

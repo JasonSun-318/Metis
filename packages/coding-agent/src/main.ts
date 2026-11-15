@@ -41,6 +41,7 @@ import {
 } from "./core/session-cwd.ts";
 import { createSessionId } from "./core/session-id.ts";
 import { assertValidSessionId, SessionManager } from "./core/session-manager.ts";
+import { migrateLegacySessionModes } from "./core/session-mode-migration.ts";
 import { removeOwnedManagedWorkspace, resolveNewSessionWorkspace } from "./core/session-workspace.ts";
 import { SettingsManager } from "./core/settings-manager.ts";
 import { buildChildSystemPrompt } from "./core/subagents/prompts.ts";
@@ -707,6 +708,18 @@ export async function main(args: string[], options?: MainOptions) {
 		(parsed.sessionDir ? normalizePath(parsed.sessionDir) : undefined) ??
 		envSessionDir ??
 		startupSettingsManager.getSessionDir();
+	const migration = migrateLegacySessionModes(
+		agentDir,
+		[sessionDir, parsed.session, parsed.fork]
+			.filter((path): path is string => path !== undefined)
+			.map((path) => normalizePath(path)),
+	);
+	for (const failure of migration.diagnostics)
+		console.error(
+			chalk.yellow(
+				`Session migration failed: ${failure.path}: ${failure.message}. The original file was retained; fix the error and restart to retry.`,
+			),
+		);
 	const hasInitialInput = parsed.messages.length > 0 || parsed.fileArgs.length > 0 || stdinContent !== undefined;
 	let sessionManager = await createSessionManager(
 		parsed,
