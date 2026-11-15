@@ -69,4 +69,33 @@ describe("migrateLegacyDesktopPreferences", () => {
 		migrateLegacyDesktopPreferences();
 		expect(localStorage.getItem("metis.projectPreferences.v3")).toBe(first);
 	});
+	it("retains legacy values and reports failed writes, then retries successfully", () => {
+		localStorage.setItem("metis.projectPreferences.v2", JSON.stringify(legacyPreferences));
+		localStorage.setItem("metis.session-grouping.v1", JSON.stringify({ chat: "project", code: "date" }));
+		const storage = {
+			getItem: (key: string) => localStorage.getItem(key),
+			removeItem: (key: string) => localStorage.removeItem(key),
+			setItem: (key: string, value: string) => {
+				if (key === "metis.projectPreferences.v3" || key === "metis.session-grouping.v2")
+					throw new Error("Write failed");
+				localStorage.setItem(key, value);
+			},
+		} as Storage;
+		expect(migrateLegacyDesktopPreferences(storage)).toHaveLength(2);
+		expect(localStorage.getItem("metis.projectPreferences.v2")).toBe(JSON.stringify(legacyPreferences));
+		expect(localStorage.getItem("metis.session-grouping.v1")).not.toBeNull();
+		expect(migrateLegacyDesktopPreferences()).toEqual([]);
+		expect(localStorage.getItem("metis.projectPreferences.v3")).not.toBeNull();
+		expect(localStorage.getItem("metis.session-grouping.v2")).toBe("project");
+	});
+
+	it("does not consume invalid entries or prevent independent migrations", () => {
+		const raw = JSON.stringify({ version: 1, entries: [null, { pinned: true }] });
+		localStorage.setItem("metis.projectPreferences.v2", raw);
+		localStorage.setItem("metis.session-grouping.v1", JSON.stringify({ chat: "status" }));
+		expect(migrateLegacyDesktopPreferences()).toHaveLength(1);
+		expect(localStorage.getItem("metis.projectPreferences.v2")).toBe(raw);
+		expect(localStorage.getItem("metis.projectPreferences.v3")).toBeNull();
+		expect(localStorage.getItem("metis.session-grouping.v2")).toBe("status");
+	});
 });

@@ -17,6 +17,7 @@ import {
 	type MetisDesktopApi,
 } from "../../shared/desktop-api.ts";
 import type { AgentConversationTarget } from "../conversation-target.ts";
+import { useWorkspaceFileEditing } from "../hooks/use-workspace-file-editing.ts";
 import { Books, ClipboardText, ClockCounterClockwise, FileText, Globe, Plus, TerminalWindow, X } from "../icons.tsx";
 import { SESSION_INDICATOR_LABELS, sessionIndicator } from "../session-view-utils.ts";
 import type { AppStore } from "../store/app-store.ts";
@@ -71,7 +72,7 @@ import {
 import { AgentConversation } from "./AgentConversation.tsx";
 import { BrowserPanel } from "./BrowserPanel.tsx";
 import { CodeChangesNavigationContext } from "./CodeChangesNavigationContext.ts";
-import { FilePanel, type WorkspaceFileDraft } from "./FilePanel.tsx";
+import { FilePanel } from "./FilePanel.tsx";
 import { KnowledgePanel } from "./KnowledgePanel.tsx";
 import { PlanPreview } from "./PlanPreview.tsx";
 import { ProcessPanel } from "./ProcessPanel.tsx";
@@ -94,12 +95,6 @@ function revealTabInStrip(tab: HTMLElement, strip: HTMLElement): void {
 	const { left, width } = tabStripLayout(tab, strip);
 	if (left < strip.scrollLeft) strip.scrollLeft = left;
 	else if (left + width > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = left + width - strip.clientWidth;
-}
-
-interface PendingFileClose {
-	readonly sessionId: string;
-	readonly tabId: string;
-	readonly name: string;
 }
 
 interface TabMenuState {
@@ -332,9 +327,28 @@ export function SessionWorkspaceView({
 	const [resizingAxis, setResizingAxis] = useState<"column" | "row" | null>(null);
 	const [toolsResizing, setToolsResizing] = useState(false);
 	const [expandedBySession, setExpandedBySession] = useState<ReadonlyMap<string, readonly string[]>>(new Map());
-	const [fileDrafts, setFileDrafts] = useState<ReadonlyMap<string, WorkspaceFileDraft>>(new Map());
-	const [savingFileTabIds, setSavingFileTabIds] = useState<ReadonlySet<string>>(new Set());
-	const [pendingFileClose, setPendingFileClose] = useState<PendingFileClose | null>(null);
+	const {
+		fileDrafts,
+		setFileDrafts,
+		savingFileTabIds,
+		setSavingFileTabIds,
+		pendingFileClose,
+		setPendingFileClose,
+		pendingCloseCancelRef,
+		loadFileDraft,
+		updateFileDraft,
+		saveFileTab,
+		closeTab,
+		discardPendingFile,
+		saveAndClosePendingFile,
+	} = useWorkspaceFileEditing({
+		api,
+		workspace,
+		expandedBySession,
+		mutateWorkspace: (update) => mutateWorkspace(update),
+		removeTabInternal: (id) => removeTabInternal(id),
+		onError,
+	});
 	const [tabMenu, setTabMenu] = useState<TabMenuState | null>(null);
 	const [dragState, setDragState] = useState<DragState | null>(null);
 	const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
@@ -464,7 +478,6 @@ export function SessionWorkspaceView({
 	});
 	// Titlebar tabs and keyboard focus participate too: tools portal outside the aside.
 	const toolsFocusedRef = useRef(false);
-	const pendingCloseCancelRef = useRef<HTMLButtonElement>(null);
 	const onToolsSidebarOpenChangeRef = useRef(onToolsSidebarOpenChange);
 	onToolsSidebarOpenChangeRef.current = onToolsSidebarOpenChange;
 	const showToolsSidebar = useCallback(() => {
@@ -1094,7 +1107,17 @@ export function SessionWorkspaceView({
 		setSavingFileTabIds((current) => new Set([...current].filter((id) => !removedTabIds.has(id))));
 		setPendingFileClose((current) => (current && removedSessions.has(current.sessionId) ? null : current));
 		onCleanupSessionIdsHandled(cleanupSessionIds);
-	}, [api, cleanupSessionIds, onCleanupSessionIdsHandled, onError, updateWorkspace, workspace]);
+	}, [
+		api,
+		cleanupSessionIds,
+		onCleanupSessionIdsHandled,
+		onError,
+		updateWorkspace,
+		workspace,
+		setFileDrafts,
+		setPendingFileClose,
+		setSavingFileTabIds,
+	]);
 
 	// The menu's own portal handles focus, outside presses and Escape; here it
 	// only closes when split or close actions remove its target tab or pane.
@@ -1107,15 +1130,6 @@ export function SessionWorkspaceView({
 			!workspace.panes.some((pane) => pane.tabs.some((tab) => tab.id === tabMenu.tabId));
 		if (paneGone || tabGone) setTabMenu(null);
 	}, [tabMenu, workspace]);
-
-	useEffect(() => {
-		if (!pendingFileClose) return;
-		const cancel = (event: KeyboardEvent) => {
-			if (event.key === "Escape") setPendingFileClose(null);
-		};
-		document.addEventListener("keydown", cancel);
-		return () => document.removeEventListener("keydown", cancel);
-	}, [pendingFileClose]);
 
 	const openPreviewTab = useCallback(
 		(file: UniversalPreviewTarget) => {
@@ -1449,90 +1463,6 @@ export function SessionWorkspaceView({
 		});
 	};
 
-	const loadFileDraft = (tabId: string, file: WorkspaceFileDraft["file"]) => {
-		setFileDrafts((current) => {
-			const existing = current.get(tabId);
-			if (
-				existing?.file.relativePath === file.relativePath &&
-				(existing.text !== existing.savedText || existing.file.revision === file.revision)
-			)
-				return current;
-			return new Map(current).set(tabId, { file, savedText: file.text, text: file.text });
-		});
-	};
-
-	const updateFileDraft = (ownerSessionId: string, tabId: string, text: string) => {
-		setFileDrafts((current) => {
-			const draft = current.get(tabId);
-			if (!draft) return current;
-			return new Map(current).set(tabId, { ...draft, text });
-		});
-		mutateWorkspace((workspace) => {
-			const fileTab = workspaceTabs(workspace).find(
-				(tab): tab is Extract<WorkspaceTab, { kind: "file" }> => tab.kind === "file" && tab.id === tabId,
-			);
-			if (!fileTab || fileTab.fixed) return workspace;
-			const next = mapTabs(workspace, (tab) => (tab.id === tabId ? { ...fileTab, fixed: true } : tab));
-			saveStoredFiles(
-				ownerSessionId,
-				fileTab.cwd,
-				workspaceTabs(next),
-				expandedBySession.get(ownerSessionId) ?? loadStoredFiles(ownerSessionId, fileTab.cwd).expandedPaths,
-			);
-			return next;
-		});
-	};
-
-	const saveFileTab = async (ownerSessionId: string, tabId: string): Promise<void> => {
-		const tab = workspaceTabs(workspace).find((candidate) => candidate.id === tabId);
-		const draft = fileDrafts.get(tabId);
-		if (
-			!tab ||
-			tab.kind !== "file" ||
-			!tab.relativePath ||
-			!draft ||
-			draft.text === draft.savedText ||
-			savingFileTabIds.has(tabId)
-		)
-			return;
-		const textToSave = draft.text;
-		setSavingFileTabIds((current) => new Set(current).add(tabId));
-		try {
-			const result = await api.writeWorkspaceFile({
-				sessionId: ownerSessionId,
-				relativePath: tab.relativePath,
-				text: textToSave,
-				expectedRevision: draft.file.revision,
-			});
-			setFileDrafts((current) => {
-				const latest = current.get(tabId);
-				if (!latest) return current;
-				return new Map(current).set(tabId, {
-					file: {
-						...latest.file,
-						text: textToSave,
-						revision: result.revision,
-						byteLength: result.byteLength,
-					},
-					savedText: textToSave,
-					text: latest.text,
-				});
-			});
-		} catch (cause) {
-			const message = cause instanceof Error ? cause.message : String(cause);
-			for (const expected of ["Workspace file changed on disk", "Workspace file is too large to save"]) {
-				if (message.includes(expected)) throw new Error(expected);
-			}
-			throw cause;
-		} finally {
-			setSavingFileTabIds((current) => {
-				const next = new Set(current);
-				next.delete(tabId);
-				return next;
-			});
-		}
-	};
-
 	const updateExpandedPaths = (ownerSessionId: string, cwd: string, paths: readonly string[]) => {
 		setExpandedBySession((current) => {
 			const next = new Map(current);
@@ -1689,19 +1619,6 @@ export function SessionWorkspaceView({
 		}
 	};
 
-	const closeTab = (id: string) => {
-		const closing = workspaceTabs(workspace).find((tab) => tab.id === id);
-		if (!closing || savingFileTabIds.has(id)) return;
-		if (closing.kind === "file") {
-			const draft = fileDrafts.get(id);
-			if (draft && draft.text !== draft.savedText) {
-				setPendingFileClose({ sessionId: closing.sessionId, tabId: id, name: closing.title });
-				return;
-			}
-		}
-		removeTabInternal(id);
-	};
-
 	closeTabRef.current = closeTab;
 
 	useEffect(() => {
@@ -1744,27 +1661,6 @@ export function SessionWorkspaceView({
 		document.addEventListener("keydown", cycle, true);
 		return () => document.removeEventListener("keydown", cycle, true);
 	}, [groupOf, mutateWorkspace, sidebarOpen, visible]);
-
-	useEffect(() => {
-		if (pendingFileClose?.tabId) pendingCloseCancelRef.current?.focus();
-	}, [pendingFileClose?.tabId]);
-
-	const discardPendingFile = () => {
-		if (!pendingFileClose) return;
-		removeTabInternal(pendingFileClose.tabId);
-		setPendingFileClose(null);
-	};
-
-	const saveAndClosePendingFile = async () => {
-		if (!pendingFileClose) return;
-		try {
-			await saveFileTab(pendingFileClose.sessionId, pendingFileClose.tabId);
-			removeTabInternal(pendingFileClose.tabId);
-			setPendingFileClose(null);
-		} catch (cause) {
-			onError(cause);
-		}
-	};
 
 	const updateBrowserState = (state: DesktopBrowserState) => {
 		updateWorkspace((workspace) => {
@@ -2883,61 +2779,69 @@ export function SessionWorkspaceView({
 					<div className="tool-sidebar-body">{renderToolPanels()}</div>
 				</aside>
 			</div>
-			{tabMenu &&
-				(() => {
-					const isToolTab = findToolLocation(workspace, tabMenu.tabId) !== null;
-					const otherPanes = workspace.panes.filter((pane) => pane.id !== tabMenu.paneId);
-					const items: WorkspaceTabMenuItem[] = [
-						...(isToolTab
-							? []
-							: (["right", "down"] as const).flatMap((direction): WorkspaceTabMenuItem[] => {
-									// Grid limits and a too-small window get distinct copy.
-									const limit = getSplitLimitReason(workspace, tabMenu.paneId, direction);
-									const reason = limit
-										? t(SPLIT_LIMIT_LABEL[limit])
-										: !fitsSplit(tabMenu.paneId, direction)
-											? t("Not enough room to split")
-											: undefined;
-									return [
-										{
-											key: `split-${direction}`,
-											label: direction === "right" ? t("Split right") : t("Split down"),
-											disabled: reason !== undefined,
-											title: reason,
-											onSelect: () =>
-												mutateWorkspace((ws) => splitTab(ws, tabMenu.tabId, tabMenu.paneId, direction)),
-										},
-									];
-								})),
-						...(isToolTab
-							? []
-							: otherPanes.map(
-									(pane, index): WorkspaceTabMenuItem => ({
-										key: `move-${pane.id}`,
-										label: t("Move to pane {{index}}", { index: index + 1 }),
-										onSelect: () => mutateWorkspace((ws) => moveTab(ws, tabMenu.tabId, pane.id)),
-									}),
-								)),
-						{
-							key: "close",
-							label: t("Close"),
-							onSelect: () => closeTab(tabMenu.tabId),
-						},
-					];
+			{(() => {
+				if (!tabMenu)
 					return (
 						<WorkspaceTabMenu
-							anchor={
-								tabMenu.trigger
-									? { kind: "element", element: tabMenu.trigger }
-									: { kind: "point", x: tabMenu.x, y: tabMenu.y }
-							}
+							anchor={null}
 							ariaLabel={t("Tab actions")}
-							items={items}
+							items={[]}
 							onClose={() => setTabMenu(null)}
-							restoreFocusTo={tabMenu.focusTrigger ?? tabMenu.trigger}
 						/>
 					);
-				})()}
+				const isToolTab = findToolLocation(workspace, tabMenu.tabId) !== null;
+				const otherPanes = workspace.panes.filter((pane) => pane.id !== tabMenu.paneId);
+				const items: WorkspaceTabMenuItem[] = [
+					...(isToolTab
+						? []
+						: (["right", "down"] as const).flatMap((direction): WorkspaceTabMenuItem[] => {
+								// Grid limits and a too-small window get distinct copy.
+								const limit = getSplitLimitReason(workspace, tabMenu.paneId, direction);
+								const reason = limit
+									? t(SPLIT_LIMIT_LABEL[limit])
+									: !fitsSplit(tabMenu.paneId, direction)
+										? t("Not enough room to split")
+										: undefined;
+								return [
+									{
+										key: `split-${direction}`,
+										label: direction === "right" ? t("Split right") : t("Split down"),
+										disabled: reason !== undefined,
+										title: reason,
+										onSelect: () =>
+											mutateWorkspace((ws) => splitTab(ws, tabMenu.tabId, tabMenu.paneId, direction)),
+									},
+								];
+							})),
+					...(isToolTab
+						? []
+						: otherPanes.map(
+								(pane, index): WorkspaceTabMenuItem => ({
+									key: `move-${pane.id}`,
+									label: t("Move to pane {{index}}", { index: index + 1 }),
+									onSelect: () => mutateWorkspace((ws) => moveTab(ws, tabMenu.tabId, pane.id)),
+								}),
+							)),
+					{
+						key: "close",
+						label: t("Close"),
+						onSelect: () => closeTab(tabMenu.tabId),
+					},
+				];
+				return (
+					<WorkspaceTabMenu
+						anchor={
+							tabMenu.trigger
+								? { kind: "element", element: tabMenu.trigger }
+								: { kind: "point", x: tabMenu.x, y: tabMenu.y }
+						}
+						ariaLabel={t("Tab actions")}
+						items={items}
+						onClose={() => setTabMenu(null)}
+						restoreFocusTo={tabMenu.focusTrigger ?? tabMenu.trigger}
+					/>
+				);
+			})()}
 			{pendingFileClose && (
 				<div className="modal-backdrop">
 					<div

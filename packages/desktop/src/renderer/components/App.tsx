@@ -12,17 +12,13 @@ import type {
 } from "@metis/app-protocol";
 import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { DesktopApiEvent, DesktopUpdateState, MetisDesktopApi } from "../../shared/desktop-api.ts";
-import { selectSessionIndexKey } from "../app-shell-selector.ts";
+import type { DesktopApiEvent, MetisDesktopApi } from "../../shared/desktop-api.ts";
+import { sameAppShell, selectAppShell } from "../app-shell-selector.ts";
 import type { ConversationSubmission } from "../composer-submission.ts";
 import type { AgentConversationTarget } from "../conversation-target.ts";
-import {
-	applyGeneralPreferencesToDocument,
-	loadGeneralPreferences,
-	resolveReducedMotion,
-	saveGeneralPreferences,
-} from "../general-preferences.ts";
 import { useAppStore } from "../hooks/use-app-store.ts";
+import { useAppearancePreferences } from "../hooks/use-appearance-preferences.ts";
+import { useDesktopUpdate } from "../hooks/use-desktop-update.ts";
 import { useScheduleStore } from "../hooks/use-schedule-store.ts";
 import { useSessionWorkspace } from "../hooks/use-session-workspace.ts";
 import { ArrowLeft, ArrowRight, SidebarSimple } from "../icons.tsx";
@@ -32,7 +28,6 @@ import { firstInteractionForSession } from "../session-view-utils.ts";
 import { type NewTaskDraft, SessionWorkspaceWorkflow, sessionProjectKey } from "../session-workspace-workflow.ts";
 import type { AppStore, AppStoreSnapshot } from "../store/app-store.ts";
 import { ScheduleStore } from "../store/schedule-store.ts";
-import { type AppTheme, applyThemeToDocument, loadTheme, resolveTheme, saveTheme, watchSystemTheme } from "../theme.ts";
 import { iconSize } from "../ui/icon-size.ts";
 import type { WorkMode } from "../work-mode.ts";
 import { CodeProjectSetup } from "./CodeProjectSetup.tsx";
@@ -63,10 +58,12 @@ import { clampToolsSidebarWidth, SessionWorkspaceView, type WorkspaceProject } f
 import { SettingsDialog } from "./SettingsDialog.tsx";
 import type { SkillCreationTarget } from "./SkillCreationDialog.tsx";
 import type { ComposerSlashCommand } from "./SlashCommandMenu.tsx";
-import { SystemNotice, type SystemNoticeTone, systemErrorNotice } from "./SystemNotice.tsx";
+import { StartupWarnings } from "./StartupWarnings.tsx";
+import { SystemNotice, systemErrorNotice } from "./SystemNotice.tsx";
 import { ThinkingSelector } from "./ThinkingSelector.tsx";
 
 interface AppProps {
+	readonly startupWarnings?: readonly string[];
 	readonly api: MetisDesktopApi;
 	readonly store: AppStore;
 }
@@ -85,12 +82,6 @@ interface CodeProjectSetupRequest {
 	readonly generation: number;
 }
 
-interface TransientSystemNotice {
-	readonly tone: SystemNoticeTone;
-	readonly title: string;
-	readonly message?: string;
-}
-
 export function sessionDisplayTitle(session: Pick<SessionSummary, "cwd" | "cwdOrigin" | "name">): string {
 	return session.name || (session.cwdOrigin === "managed" ? "Chat" : session.cwd) || "Metis";
 }
@@ -99,82 +90,6 @@ const SESSION_SIDEBAR_WIDTH_KEY = "metis.session-sidebar-width.v1";
 const TOOLS_SIDEBAR_WIDTH_KEY = "metis.tools-sidebar-width.v3";
 const TOOLS_SIDEBAR_DEFAULT_WIDTH = 393;
 const selectSidebarRevision = (snapshot: AppStoreSnapshot) => snapshot.sidebarRevision;
-
-interface AppShellState {
-	readonly sessionsById: AppStoreSnapshot["sessionsById"];
-	readonly sessionOrder: AppStoreSnapshot["sessionOrder"];
-	readonly activeSessionId: AppStoreSnapshot["activeSessionId"];
-	readonly activeTurnId: AppStoreSnapshot["activeTurnId"];
-	readonly interactionsById: AppStoreSnapshot["interactionsById"];
-	readonly interactionOrder: AppStoreSnapshot["interactionOrder"];
-	readonly notifications: AppStoreSnapshot["notifications"];
-	readonly latestTurnErrorCode: string | undefined;
-	readonly model: AppStoreSnapshot["model"];
-	readonly availableModels: AppStoreSnapshot["availableModels"];
-	readonly thinkingSelection: AppStoreSnapshot["thinkingSelection"];
-	readonly actualThinkingLevel: AppStoreSnapshot["actualThinkingLevel"];
-	readonly availableThinkingSelections: AppStoreSnapshot["availableThinkingSelections"];
-	readonly permissionPreset: AppStoreSnapshot["permissionPreset"];
-	readonly constrainedByParent: AppStoreSnapshot["constrainedByParent"];
-	readonly sandboxHealth: AppStoreSnapshot["sandboxHealth"];
-	readonly activeReview: AppStoreSnapshot["activeReview"];
-	readonly process: AppStoreSnapshot["process"];
-	readonly sessions: AppStoreSnapshot["sessions"];
-	readonly supervisor: AppStoreSnapshot["supervisor"];
-	// Session projections mutate permission and sandbox health in place. The shell
-	// reads those values off `sessions`, so the key copies them at selection time.
-	readonly sessionShellKey: string;
-	// `sessionsById` is a Map mutated in place, so reference equality misses
-	// summary updates (cwd, title, ...) that the shell renders.
-	readonly sessionIndexKey: string;
-}
-
-function selectLatestTurnErrorCode(snapshot: AppStoreSnapshot): string | undefined {
-	const turnId = snapshot.turnOrder.at(-1);
-	return turnId === undefined ? undefined : snapshot.turnsById.get(turnId)?.error?.name;
-}
-
-function selectSessionShellKey(sessions: AppStoreSnapshot["sessions"]): string {
-	let key = "";
-	for (const [sessionId, session] of sessions) {
-		key += `${sessionId}\0${session.permissionPreset}\0${session.sandboxHealth}\0`;
-	}
-	return key;
-}
-
-function selectAppShell(snapshot: AppStoreSnapshot): AppShellState {
-	return {
-		sessionsById: snapshot.sessionsById,
-		sessionOrder: snapshot.sessionOrder,
-		activeSessionId: snapshot.activeSessionId,
-		activeTurnId: snapshot.activeTurnId,
-		interactionsById: snapshot.interactionsById,
-		interactionOrder: snapshot.interactionOrder,
-		notifications: snapshot.notifications,
-		latestTurnErrorCode: selectLatestTurnErrorCode(snapshot),
-		model: snapshot.model,
-		availableModels: snapshot.availableModels,
-		thinkingSelection: snapshot.thinkingSelection,
-		actualThinkingLevel: snapshot.actualThinkingLevel,
-		availableThinkingSelections: snapshot.availableThinkingSelections,
-		permissionPreset: snapshot.permissionPreset,
-		constrainedByParent: snapshot.constrainedByParent,
-		sandboxHealth: snapshot.sandboxHealth,
-		activeReview: snapshot.activeReview,
-		process: snapshot.process,
-		sessions: snapshot.sessions,
-		supervisor: snapshot.supervisor,
-		sessionShellKey: selectSessionShellKey(snapshot.sessions),
-		sessionIndexKey: selectSessionIndexKey(snapshot.sessionsById),
-	};
-}
-
-function sameAppShell(left: AppShellState, right: AppShellState): boolean {
-	for (const key of Object.keys(left) as (keyof AppShellState)[]) {
-		if (!Object.is(left[key], right[key])) return false;
-	}
-	return true;
-}
 
 function loadSessionSidebarPreferredWidth(): number {
 	try {
@@ -227,7 +142,7 @@ function SessionsSidebarToggle({
 	);
 }
 
-export function App({ api, store }: AppProps) {
+export function App({ api, store, startupWarnings }: AppProps) {
 	const { i18n, t } = useTranslation();
 	const state = useAppStore(store, selectAppShell, sameAppShell);
 	const sidebarRevision = useAppStore(store, selectSidebarRevision);
@@ -323,20 +238,8 @@ export function App({ api, store }: AppProps) {
 		chatFocusNonce.current += 1;
 		setChatFocusRequest({ nonce: chatFocusNonce.current, sessionId });
 	}, []);
-	const [theme, setTheme] = useState<AppTheme>(() => loadTheme(localStorage));
-	const [generalPreferences, setGeneralPreferences] = useState(() => loadGeneralPreferences(localStorage));
-	const [reducedMotion, setReducedMotion] = useState(() =>
-		resolveReducedMotion(
-			generalPreferences.motion,
-			globalThis.matchMedia?.("(prefers-reduced-motion: reduce)") ?? { matches: false },
-		),
-	);
-	const [resolvedTheme, setResolvedTheme] = useState<"dark" | "light">(() =>
-		resolveTheme(
-			loadTheme(localStorage),
-			globalThis.matchMedia?.("(prefers-color-scheme: light)") ?? { matches: false },
-		),
-	);
+	const { theme, setTheme, generalPreferences, setGeneralPreferences, reducedMotion, resolvedTheme } =
+		useAppearancePreferences(api);
 	const [modelSettings, setModelSettings] = useState<ModelSettingsView | null>(null);
 	const [skills, setSkills] = useState<readonly SkillSummaryView[]>([]);
 	const [pluginSection, setPluginSection] = useState<"skills" | "mcp">("skills");
@@ -347,16 +250,12 @@ export function App({ api, store }: AppProps) {
 	const [message, setMessage] = useState("Starting Metis…");
 	const [error, setError] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
-	const [updateNotice, setUpdateNotice] = useState<TransientSystemNotice | null>(null);
 	const [composerControl, setComposerControl] = useState<{
 		readonly id: number;
 		readonly target: "model" | "thinking" | "mcp" | null;
 	}>({ id: 0, target: null });
 	const dirtyToolSessionIds = [...workspaceState.dirtySessionIds];
 	const toolCleanupSessionIds = workspaceState.cleanupSessionIds;
-	const [checkingUpdate, setCheckingUpdate] = useState(false);
-	const updateCheckTask = useRef<Promise<void> | null>(null);
-	const [updateState, setUpdateState] = useState<DesktopUpdateState>({ status: "unavailable" });
 	const [fullscreen, setFullscreen] = useState(false);
 	const currentNavigationLocation = useMemo<WindowsNavigationLocation>(() => {
 		if (settingsOpen) return { view: "settings" };
@@ -417,34 +316,6 @@ export function App({ api, store }: AppProps) {
 		}
 	}, []);
 	useEffect(() => {
-		const media = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
-		const apply = () => {
-			const resolvedMedia = media ?? { matches: false };
-			applyGeneralPreferencesToDocument(generalPreferences, resolvedMedia);
-			setReducedMotion(resolveReducedMotion(generalPreferences.motion, resolvedMedia));
-		};
-		apply();
-		saveGeneralPreferences(localStorage, generalPreferences);
-		if (generalPreferences.motion !== "system" || !media) return undefined;
-		media.addEventListener("change", apply);
-		return () => media.removeEventListener("change", apply);
-	}, [generalPreferences]);
-	useEffect(() => {
-		const apply = () => {
-			applyThemeToDocument(theme);
-			setResolvedTheme(
-				resolveTheme(theme, globalThis.matchMedia?.("(prefers-color-scheme: light)") ?? { matches: false }),
-			);
-		};
-		apply();
-		saveTheme(localStorage, theme);
-		void api.setThemePreference(theme).catch(() => undefined);
-		if (theme === "system") {
-			return watchSystemTheme(apply);
-		}
-		return undefined;
-	}, [api, theme]);
-	useEffect(() => {
 		const resize = () => updateSessionSidebarWidth(sessionSidebarPreferredWidth, false);
 		window.addEventListener("resize", resize);
 		resize();
@@ -459,6 +330,8 @@ export function App({ api, store }: AppProps) {
 	const reportError = useCallback((cause: unknown) => {
 		setError(cause instanceof Error ? cause.message : "Metis could not complete the request.");
 	}, []);
+	const { updateNotice, setUpdateNotice, checkingUpdate, updateState, checkDesktopUpdate, startDesktopUpdate } =
+		useDesktopUpdate(api, reportError);
 	const clearError = useCallback(() => {
 		setError(null);
 		workspaceWorkflow.dismissFailure();
@@ -470,58 +343,6 @@ export function App({ api, store }: AppProps) {
 	const requestComposerControl = useCallback((target: "model" | "thinking" | "mcp" | null) => {
 		setComposerControl((current) => ({ id: current.id + 1, target }));
 	}, []);
-	useEffect(() => {
-		let disposed = false;
-		let receivedEvent = false;
-		const unsubscribe = api.subscribeUpdate((state) => {
-			receivedEvent = true;
-			if (!disposed) setUpdateState(state);
-		});
-		void api
-			.getUpdateState()
-			.then((state) => {
-				if (!disposed && !receivedEvent) setUpdateState(state);
-			})
-			.catch(() => undefined);
-		return () => {
-			disposed = true;
-			unsubscribe();
-		};
-	}, [api]);
-	const checkDesktopUpdate = useCallback(() => {
-		if (updateCheckTask.current) return;
-		setUpdateNotice(null);
-		setCheckingUpdate(true);
-		const task = api
-			.checkForUpdate()
-			.then((next) => {
-				setUpdateState((current) => {
-					if (current.status === "downloading" || current.status === "ready") return current;
-					return next;
-				});
-				if (next.status === "unavailable") setUpdateNotice({ tone: "success", title: "Metis is up to date" });
-			})
-			.catch((error: unknown) => {
-				const message = error instanceof Error ? error.message : String(error);
-				if (message.includes("unavailable in this build") || message.includes("not supported in this build")) {
-					setUpdateNotice({ tone: "info", title: "Update checks are not supported in this build" });
-				} else {
-					setUpdateNotice({
-						tone: "error",
-						title: "Update check failed",
-						message: "Could not check for updates. Check your connection and try again.",
-					});
-				}
-			})
-			.finally(() => {
-				updateCheckTask.current = null;
-				setCheckingUpdate(false);
-			});
-		updateCheckTask.current = task;
-	}, [api]);
-	const startDesktopUpdate = useCallback(() => {
-		void api.startUpdate().catch(reportError);
-	}, [api, reportError]);
 	const handleDirtySessionIdsChange = useCallback(
 		(sessionIds: readonly string[]) => workspaceWorkflow.reportDirtySessionIds(sessionIds),
 		[workspaceWorkflow],
@@ -1951,6 +1772,7 @@ export function App({ api, store }: AppProps) {
 					<main className="workspace">
 						{titlebar}
 						<div className="system-notice-stack">
+							<StartupWarnings local={startupWarnings} server={state.supervisor.startupWarnings} />
 							{state.supervisor.state === "failed" && (
 								<SystemNotice
 									action={{ label: "Retry", onClick: () => void api.retryServer().catch(reportError) }}

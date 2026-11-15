@@ -148,8 +148,8 @@ export class AppStore {
 	applyBatch(batch: ConnectionEventsParams): BatchApplyResult {
 		const previousStatus = derivedSyncStatus(this.state);
 		const result = applyConnectionEvents(this.state, batch);
+		// Summary updates can be applied even when another event forces a resnapshot.
 		if (
-			result === "applied" &&
 			batch.events.some(
 				(event) =>
 					event.type === "session/updated" ||
@@ -181,7 +181,10 @@ export class AppStore {
 	// when the bucket is not ready, so callers fall back to a full snapshot.
 	activateProjection(sessionId: string, summary?: SessionSummary): boolean {
 		const activated = activateProjection(this.state, sessionId, summary);
-		if (activated) this.commit();
+		if (activated) {
+			if (summary) this.sidebarRevision += 1;
+			this.commit();
+		}
 		return activated;
 	}
 

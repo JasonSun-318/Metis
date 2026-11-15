@@ -7,49 +7,49 @@ const LEGACY_SESSION_GROUPING_KEY = "metis.session-grouping.v1";
 const GROUPING_VALUES = ["date", "project", "status", "unread", "none"] as const;
 const MAX_ALIAS_CODE_POINTS = 80;
 
-function parseDocument(raw: string | null): Record<string, unknown>[] | undefined {
-	if (raw === null) return undefined;
-	try {
-		const parsed = JSON.parse(raw) as unknown;
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-		const record = parsed as Record<string, unknown>;
-		if (record.version !== 1 || !Array.isArray(record.entries)) return undefined;
-		return record.entries as Record<string, unknown>[];
-	} catch {
-		return undefined;
+function parseDocument(raw: string): Record<string, unknown>[] {
+	const parsed: unknown = JSON.parse(raw);
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid project preferences");
+	const record = parsed as Record<string, unknown>;
+	if (record.version !== 1 || !Array.isArray(record.entries)) throw new Error("Invalid project preferences version");
+	for (const entry of record.entries) {
+		if (
+			!entry ||
+			typeof entry !== "object" ||
+			Array.isArray(entry) ||
+			typeof entry.cwd !== "string" ||
+			!entry.cwd.trim() ||
+			typeof entry.pinned !== "boolean" ||
+			(entry.alias !== undefined && typeof entry.alias !== "string")
+		)
+			throw new Error("Invalid project preference entry");
 	}
+	return record.entries;
 }
 
-function isValidProjectPreferences(raw: string | null): boolean {
-	return parseDocument(raw) !== undefined;
-}
-
-function migrateProjectPreferences(storage: Storage, workMode: string): boolean {
-	if (isValidProjectPreferences(storage.getItem(PROJECT_PREFERENCES_KEY))) return false;
+function migrateProjectPreferences(storage: Storage, workMode: string): void {
+	const current = storage.getItem(PROJECT_PREFERENCES_KEY);
+	if (current !== null) {
+		parseDocument(current);
+		return;
+	}
 	let legacy: Record<string, unknown>[] | undefined;
-	let legacyKey: string | undefined;
 	for (const key of LEGACY_PROJECT_KEYS) {
-		const entries = parseDocument(storage.getItem(key));
-		if (!entries) continue;
-		legacy = entries;
-		legacyKey = key;
+		const raw = storage.getItem(key);
+		if (raw === null) continue;
+		legacy = parseDocument(raw);
 		break;
 	}
-	if (!legacy || !legacyKey) return false;
+	if (!legacy) return;
 	const merged = new Map<string, Record<string, unknown>>();
 	const ranked = [...legacy].sort((left, right) => Number(right.mode === workMode) - Number(left.mode === workMode));
 	for (const entry of ranked) {
-		const cwd = entry.cwd;
-		if (typeof cwd !== "string" || !cwd.trim() || merged.has(cwd)) continue;
-		if (typeof entry.pinned !== "boolean") continue;
+		const cwd = entry.cwd as string;
+		if (merged.has(cwd)) continue;
 		const alias =
-			typeof entry.alias === "string" && entry.alias.trim()
-				? [...entry.alias.trim()].slice(0, MAX_ALIAS_CODE_POINTS).join("")
-				: undefined;
+			typeof entry.alias === "string" ? [...entry.alias.trim()].slice(0, MAX_ALIAS_CODE_POINTS).join("") : undefined;
 		merged.set(cwd, { cwd, pinned: entry.pinned, ...(alias ? { alias } : {}) });
 	}
-	for (const key of LEGACY_PROJECT_KEYS) storage.removeItem(key);
-	if (merged.size === 0) return false;
 	storage.setItem(
 		PROJECT_PREFERENCES_KEY,
 		JSON.stringify({
@@ -57,49 +57,42 @@ function migrateProjectPreferences(storage: Storage, workMode: string): boolean 
 			entries: [...merged.values()].sort((left, right) => String(left.cwd).localeCompare(String(right.cwd))),
 		}),
 	);
-	return true;
+	for (const key of LEGACY_PROJECT_KEYS) storage.removeItem(key);
 }
 
-function migrateSessionGrouping(storage: Storage, workMode: string): boolean {
+function migrateSessionGrouping(storage: Storage, workMode: string): void {
 	const current = storage.getItem(SESSION_GROUPING_KEY);
-	if (current !== null && GROUPING_VALUES.includes(current as (typeof GROUPING_VALUES)[number])) return false;
-	const legacyRaw = storage.getItem(LEGACY_SESSION_GROUPING_KEY);
-	if (legacyRaw === null) return false;
-	let selected: string = "date";
-	try {
-		const legacy = JSON.parse(legacyRaw) as Record<string, unknown> | null;
-		const candidate = legacy?.[workMode];
-		if (typeof candidate === "string" && GROUPING_VALUES.includes(candidate as (typeof GROUPING_VALUES)[number])) {
-			selected = candidate;
-		}
-	} catch {
-		// Keep daily grouping.
+	if (current !== null && GROUPING_VALUES.includes(current as (typeof GROUPING_VALUES)[number])) return;
+	const raw = storage.getItem(LEGACY_SESSION_GROUPING_KEY);
+	if (raw === null) return;
+	const legacy = JSON.parse(raw) as Record<string, unknown> | null;
+	const selected = legacy?.[workMode];
+	if (typeof selected !== "string" || !GROUPING_VALUES.includes(selected as (typeof GROUPING_VALUES)[number])) {
+		throw new Error("Invalid legacy session grouping");
 	}
-	storage.removeItem(LEGACY_SESSION_GROUPING_KEY);
 	storage.setItem(SESSION_GROUPING_KEY, selected);
-	return true;
+	storage.removeItem(LEGACY_SESSION_GROUPING_KEY);
 }
 
-/**
- * Convert preferences written before the unified session model.
- *
- * Older builds stored project preferences and session grouping per chat/code
- * mode; the unified app keeps one value of each. The UI work mode is preserved,
- * so the user lands on the same lens they last used. Runs once and is a no-op
- * for fresh installs and for already migrated profiles.
- */
-export function migrateLegacyDesktopPreferences(storage: Storage = localStorage): void {
+export function migrateLegacyDesktopPreferences(storage: Storage = localStorage): readonly string[] {
+	const failures: string[] = [];
+	let workMode = "chat";
 	try {
 		const stored = storage.getItem(WORK_MODE_KEY);
-		const workMode = isWorkMode(stored)
-			? stored
-			: storage.getItem("metis.activeSessionId.code") === null
-				? "chat"
-				: "code";
+		workMode = isWorkMode(stored) ? stored : storage.getItem("metis.activeSessionId.code") === null ? "chat" : "code";
 		if (stored !== workMode) storage.setItem(WORK_MODE_KEY, workMode);
-		migrateProjectPreferences(storage, workMode);
-		migrateSessionGrouping(storage, workMode);
-	} catch {
-		// Preferences are best-effort; the app falls back to defaults.
+	} catch (cause) {
+		failures.push(`${WORK_MODE_KEY}: ${String(cause)}`);
 	}
+	for (const [key, migrate] of [
+		[PROJECT_PREFERENCES_KEY, migrateProjectPreferences],
+		[SESSION_GROUPING_KEY, migrateSessionGrouping],
+	] as const) {
+		try {
+			migrate(storage, workMode);
+		} catch (cause) {
+			failures.push(`${key}: ${String(cause)}`);
+		}
+	}
+	return failures;
 }

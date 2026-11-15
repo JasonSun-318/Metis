@@ -543,6 +543,45 @@ describe("renderer projection reducer", () => {
 		expect(store.getSnapshot().syncStatus).toBe("ready");
 	});
 
+	it("invalidates the sidebar when fast activation supplies a fresh summary", () => {
+		const store = new AppStore();
+		store.applySnapshot(snapshot());
+		store.beginSubscription("session-2", { focus: false });
+		store.applySnapshot({ ...snapshot(), session: session("session-2") });
+		const revision = store.getSnapshot().sidebarRevision;
+		const updated = { ...session("session-2"), cwd: "/elsewhere" };
+
+		expect(store.activateProjection("session-2", updated)).toBe(true);
+		expect(store.getSnapshot().sidebarRevision).toBe(revision + 1);
+		expect(store.getSnapshot().sessionsById.get("session-2")?.cwd).toBe("/elsewhere");
+		expect(store.getSnapshot().activeSessionId).toBe("session-2");
+	});
+
+	it("invalidates the sidebar for a summary applied before a resnapshot", () => {
+		const store = new AppStore();
+		store.applySnapshot(snapshot(EPOCH_A, 0));
+		const revision = store.getSnapshot().sidebarRevision;
+
+		expect(
+			store.applyBatch({
+				serverEpoch: EPOCH_A,
+				fromCursor: 1,
+				toCursor: 2,
+				events: [
+					{ type: "session/updated", session: session("session-2") },
+					{
+						type: "item/delta",
+						sessionId: "session-1",
+						itemId: "missing-item",
+						delta: { type: "text", text: "missing" },
+					},
+				],
+			}),
+		).toBe("resnapshot_required");
+		expect(store.getSnapshot().sidebarRevision).toBe(revision + 1);
+		expect(store.getSnapshot().sessionsById.has("session-2")).toBe(true);
+	});
+
 	it("applies a project invalidation to every session in the cwd", () => {
 		const store = new AppStore();
 		const first = { ...session("project-active"), cwd: "/work/project" };

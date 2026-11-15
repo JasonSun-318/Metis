@@ -15,7 +15,7 @@ import "./styles/markdown.css";
 import "./styles/markdown-embeds.css";
 import "katex/dist/katex.min.css";
 
-migrateLegacyDesktopPreferences();
+const preferenceMigrationWarnings = migrateLegacyDesktopPreferences();
 installFocusModality();
 
 // Apply the persisted theme before the first paint to avoid a flash.
@@ -43,7 +43,7 @@ const store = new AppStore();
 createRoot(root).render(
 	<StrictMode>
 		<AppErrorBoundary>
-			<App api={window.metis} store={store} />
+			<App api={window.metis} store={store} startupWarnings={preferenceMigrationWarnings} />
 		</AppErrorBoundary>
 	</StrictMode>,
 );
