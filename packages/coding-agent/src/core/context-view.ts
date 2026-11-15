@@ -210,3 +210,5 @@ export function applyContextRewrites(
 	}
 	return view;
 }
+
+export const CONTEXT_REWRITE_CUSTOM_TYPE = "metis_context_rewrite_v1";

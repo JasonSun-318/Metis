@@ -231,7 +231,9 @@ describe("InteractiveMode.showExtensionCustom", () => {
 			factory: (tui: TUI, theme: unknown, keybindings: unknown, done: (result: T) => void) => Component,
 			options?: { overlay?: boolean },
 		): Promise<T> =>
-			(InteractiveMode as any).prototype.showExtensionCustom.call(fakeThis, factory, options) as Promise<T>;
+			(InteractiveMode as any).prototype.createExtensionUIContext
+				.call(fakeThis)
+				.custom(factory, options) as Promise<T>;
 
 		editorContainer.addChild(editor);
 		ui.addChild(editorContainer);

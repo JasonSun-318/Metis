@@ -1,3 +1,4 @@
+import { prepareSessionTools, type ToolDefinitionEntry, wrapSessionTools } from "./agent-session-tool-registry.ts";
 /**
  * AgentSession - Core abstraction for agent lifecycle and session management.
  *
@@ -14,7 +15,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -51,7 +52,7 @@ import {
 	modelsAreEqual,
 	streamSimple,
 } from "@metis/ai/compat";
-import { getProjectConfigDir, VERSION } from "../config.ts";
+import { getProjectConfigDir } from "../config.ts";
 import { getThemeByName, theme } from "../presentation/theme.ts";
 import { stripFrontmatter } from "../utils/frontmatter.ts";
 import { canonicalizeActionPath, isPathInside, resolvePath } from "../utils/paths.ts";
@@ -76,8 +77,6 @@ import {
 	findLastAssistantMessage,
 	getLastAssistantText,
 	getUserMessageText,
-	normalizePromptGuidelines,
-	normalizePromptSnippet,
 	replaceMessageInPlace,
 } from "./agent-session-messages.ts";
 import {
@@ -127,7 +126,6 @@ import {
 	type ToolDefinition,
 	type ToolInfo,
 	type TreePreparation,
-	wrapRegisteredTools,
 } from "./extensions/index.ts";
 import { emitSessionShutdownEvent } from "./extensions/runner.ts";
 import {
@@ -200,7 +198,6 @@ import { initializeShellAnalysis } from "./permissions/shell-parser.ts";
 import type {
 	ExecutionGrant,
 	PermissionSettings as NormalizedPermissionSettings,
-	ToolProvenance as NormalizedToolProvenance,
 	RiskLevel,
 } from "./permissions/types.ts";
 import { PLAN_MODE_SYSTEM_PROMPT, projectPlanContext } from "./plan-mode.ts";
@@ -241,19 +238,13 @@ import { CURRENT_SESSION_VERSION, getLatestCompactionEntry, type SessionManager 
 import type { SettingsManager } from "./settings-manager.ts";
 import { SKILL_USAGE_CUSTOM_TYPE, type SkillUsageRecord } from "./skills.ts";
 import type { SlashCommandInfo } from "./slash-commands.ts";
-import { createSyntheticSourceInfo, type SourceInfo } from "./source-info.ts";
 import { safePromptJson } from "./subagents/prompts.ts";
 import { queuedAdmissionRequestId } from "./subagents/queued-messages.ts";
 import { utf8Prefix } from "./subagents/trace.ts";
 import { type AgentMailboxEvent, MAX_AGENT_MAILBOX_PENDING_EVENTS } from "./subagents/types.ts";
 import { createSubmitPlanToolDefinition } from "./submit-plan.ts";
 import { type BuildSystemPromptOptions, buildSystemPromptWithParts, type SystemPromptPart } from "./system-prompt.ts";
-import {
-	assertToolPermissionDescriptor,
-	createToolIdentity,
-	describeToolAction,
-	ToolPermissionDescriptionError,
-} from "./tool-permission-adapter.ts";
+import { describeToolAction, ToolPermissionDescriptionError } from "./tool-permission-adapter.ts";
 import { type MicrocompactionTarget, prepareMicrocompaction } from "./tool-result-microcompaction.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
 import { createAllToolDefinitions, getDefaultToolNames } from "./tools/index.ts";
@@ -455,57 +446,6 @@ export interface ModelCycleResult {
 	thinkingLevel: ThinkingLevel;
 	/** Whether cycling through scoped models (--models flag) or all available */
 	isScoped: boolean;
-}
-
-interface ToolDefinitionEntry {
-	definition: ToolDefinition;
-	sourceInfo: SourceInfo;
-	provenance: NormalizedToolProvenance;
-	toolIdentity: string;
-}
-
-function normalizedToolProvenance(source: string): NormalizedToolProvenance {
-	if (source === "builtin") return "builtin";
-	if (source === "sdk") return "sdk";
-	if (source === "host" || source === "trusted") return "host";
-	if (source === "mcp" || source.startsWith("mcp:")) return "mcp";
-	return "extension";
-}
-
-function toolImplementationVersion(definition: ToolDefinition, sourceInfo: SourceInfo): string {
-	const hash = createHash("sha256");
-	hash.update(sourceInfo.implementationVersion ?? VERSION);
-	hash.update("\0");
-	hash.update(JSON.stringify(definition.parameters));
-	hash.update("\0");
-	hash.update(String(definition.permission.version));
-	hash.update("\0");
-	hash.update(Function.prototype.toString.call(definition.permission.describe));
-	hash.update("\0");
-	hash.update(Function.prototype.toString.call(definition.execute));
-	if (definition.prepareArguments) {
-		hash.update("\0");
-		hash.update(Function.prototype.toString.call(definition.prepareArguments));
-	}
-	return hash.digest("hex");
-}
-
-function createToolDefinitionEntry(definition: ToolDefinition, sourceInfo: SourceInfo): ToolDefinitionEntry {
-	assertToolPermissionDescriptor(definition);
-	const provenance = normalizedToolProvenance(sourceInfo.source);
-	const sourceIdentity = sourceInfo.sourceIdentity ?? `${sourceInfo.source}:${sourceInfo.path}`;
-	return {
-		definition,
-		sourceInfo,
-		provenance,
-		toolIdentity: createToolIdentity({
-			provenance,
-			sourceIdentity,
-			toolName: definition.name,
-			implementationVersion: toolImplementationVersion(definition, sourceInfo),
-			descriptorVersion: definition.permission.version,
-		}),
-	};
 }
 
 function estimateMessagesTokens(messages: AgentMessage[]): number {
@@ -6009,186 +5949,33 @@ export class AgentSession {
 		const previousActiveToolNames =
 			options?.activeToolNames ??
 			(this._configuredActiveToolNames.length > 0 ? this._configuredActiveToolNames : this.getActiveToolNames());
+		const prepared = prepareSessionTools({
+			allowedToolNames: this._allowedToolNames,
+			excludedToolNames: this._excludedToolNames,
+			trustedControlTools: this._trustedControlTools,
+			baseToolDefinitions: this._baseToolDefinitions,
+			baseToolDefinitionsOverride: Boolean(this._baseToolDefinitionsOverride),
+			workspaceWritePolicy: this._workspaceWritePolicy,
+			runner: this._extensionRunner,
+			customTools: this._customTools,
+			hostTools: this._hostTools,
+			getMemoryToolDefinitions: () => this._memoryToolDefinitionEntries(),
+			getMcpTools: () =>
+				this._mcpManager ? createMcpToolDefinitions(this._mcpManager, this) : { direct: [], deferred: [] },
+		});
+		const { isAllowedTool, definitionRegistry, deferredMcpNames, memoryToolDefinitions } = prepared;
 		const allowedToolNames = this._allowedToolNames;
-		const excludedToolNames = this._excludedToolNames;
-		const isAllowedTool = (name: string): boolean =>
-			this._trustedControlTools.has(name) ||
-			((!allowedToolNames || allowedToolNames.has(name)) && !excludedToolNames?.has(name));
-		const isProtectedReadOnlyBuiltin = (name: string): boolean =>
-			this._workspaceWritePolicy === "deny" && this._baseToolDefinitions.has(name);
-
-		const registeredTools = this._extensionRunner.getAllRegisteredTools();
-		const baseToolSource = this._baseToolDefinitionsOverride ? "sdk" : "builtin";
-		const memoryToolDefinitions =
-			baseToolSource === "builtin"
-				? this._memoryToolDefinitionEntries().filter((definition) => isAllowedTool(definition.name))
-				: [];
-		const memoryToolSourceInfo = (name: string): SourceInfo =>
-			createSyntheticSourceInfo(`<builtin:${name}>`, {
-				source: "builtin",
-				sourceIdentity: "@metis/coding-agent:builtin",
-				implementationVersion: VERSION,
-			});
-		const allCustomTools = [
-			...registeredTools,
-			...this._customTools.map((definition) => {
-				const hostOwned = this._hostTools.get(definition.name) === definition;
-				const source = hostOwned ? "host" : "sdk";
-				return {
-					definition,
-					sourceInfo: createSyntheticSourceInfo(`<${source}:${definition.name}>`, {
-						source,
-						sourceIdentity: `${source}:${definition.name}`,
-						implementationVersion: VERSION,
-					}),
-				};
-			}),
-		].filter((tool) => isAllowedTool(tool.definition.name) && !isProtectedReadOnlyBuiltin(tool.definition.name));
-		const mcpTools = this._mcpManager
-			? createMcpToolDefinitions(this._mcpManager, this)
-			: { direct: [], deferred: [] };
-		const directMcpTools = mcpTools.direct.filter(
-			({ definition }) => isAllowedTool(definition.name) && !isProtectedReadOnlyBuiltin(definition.name),
-		);
-		const deferredMcpTools = mcpTools.deferred.filter(
-			({ definition }) => isAllowedTool(definition.name) && !isProtectedReadOnlyBuiltin(definition.name),
-		);
-		this._mcpToolNames = new Set([
-			...directMcpTools.map(({ definition }) => definition.name),
-			...deferredMcpTools.map(({ definition }) => definition.name),
-		]);
-		const deferredMcpNames = new Set(deferredMcpTools.map(({ definition }) => definition.name));
-		const definitionRegistry = new Map<string, ToolDefinitionEntry>(
-			Array.from(this._baseToolDefinitions.entries())
-				.filter(([name]) => isAllowedTool(name))
-				.map(([name, definition]) => {
-					const sourceInfo = createSyntheticSourceInfo(`<${baseToolSource}:${name}>`, {
-						source: baseToolSource,
-						sourceIdentity: `@metis/coding-agent:${baseToolSource}`,
-						implementationVersion: VERSION,
-					});
-					return [name, createToolDefinitionEntry(definition, sourceInfo)];
-				}),
-		);
-		for (const tool of allCustomTools) {
-			definitionRegistry.set(tool.definition.name, createToolDefinitionEntry(tool.definition, tool.sourceInfo));
-		}
-		for (const definition of memoryToolDefinitions) {
-			definitionRegistry.set(
-				definition.name,
-				createToolDefinitionEntry(definition, memoryToolSourceInfo(definition.name)),
-			);
-		}
-		for (const { definition, sourceIdentity, implementationVersion } of directMcpTools) {
-			const sourceInfo = createSyntheticSourceInfo(`<mcp:${definition.name}>`, {
-				source: "mcp",
-				sourceIdentity,
-				implementationVersion,
-			});
-			definitionRegistry.set(definition.name, createToolDefinitionEntry(definition as ToolDefinition, sourceInfo));
-		}
-		for (const { definition, serverName, sourceIdentity, implementationVersion } of deferredMcpTools) {
-			const sourceInfo = createSyntheticSourceInfo(`<mcp:${serverName}:${definition.name}>`, {
-				source: `mcp:${serverName}`,
-				sourceIdentity,
-				implementationVersion,
-			});
-			definitionRegistry.set(definition.name, createToolDefinitionEntry(definition as ToolDefinition, sourceInfo));
-		}
+		this._mcpToolNames = prepared.mcpToolNames;
 		this._toolDefinitions = definitionRegistry;
-		this._toolPromptSnippets = new Map(
-			Array.from(definitionRegistry.values())
-				.map(({ definition }) => {
-					const snippet = normalizePromptSnippet(definition.promptSnippet);
-					return snippet ? ([definition.name, snippet] as const) : undefined;
-				})
-				.filter((entry): entry is readonly [string, string] => entry !== undefined),
+		this._toolPromptSnippets = prepared.toolPromptSnippets;
+		this._toolPromptGuidelines = prepared.toolPromptGuidelines;
+		const { toolRegistry, wrappedExtensionTools, wrappedDirectMcpTools } = wrapSessionTools(
+			prepared,
+			this._extensionRunner,
+			this._baseToolDefinitions,
+			this._trustedControlTools,
+			(tool, entry) => this._authorizeTool(tool, entry),
 		);
-		this._toolPromptGuidelines = new Map(
-			Array.from(definitionRegistry.values())
-				.map(({ definition }) => {
-					const guidelines = normalizePromptGuidelines(definition.promptGuidelines);
-					return guidelines.length > 0 ? ([definition.name, guidelines] as const) : undefined;
-				})
-				.filter((entry): entry is readonly [string, string[]] => entry !== undefined),
-		);
-		const runner = this._extensionRunner;
-		const wrappedExtensionTools = wrapRegisteredTools(allCustomTools, runner);
-		const wrappedBuiltInTools = wrapRegisteredTools(
-			Array.from(this._baseToolDefinitions.values())
-				.filter((definition) => isAllowedTool(definition.name))
-				.map((definition) => ({
-					definition,
-					sourceInfo: createSyntheticSourceInfo(`<${baseToolSource}:${definition.name}>`, {
-						source: baseToolSource,
-					}),
-				})),
-			runner,
-		);
-		const wrappedDirectMcpTools = wrapRegisteredTools(
-			directMcpTools.map(({ definition, sourceIdentity, implementationVersion }) => ({
-				definition: definition as ToolDefinition,
-				sourceInfo: createSyntheticSourceInfo(`<mcp:${definition.name}>`, {
-					source: "mcp",
-					sourceIdentity,
-					implementationVersion,
-				}),
-			})),
-			runner,
-		);
-		const wrappedDeferredMcpTools = wrapRegisteredTools(
-			deferredMcpTools.map(({ definition, serverName, sourceIdentity, implementationVersion }) => ({
-				definition: definition as ToolDefinition,
-				sourceInfo: createSyntheticSourceInfo(`<mcp:${serverName}:${definition.name}>`, {
-					source: `mcp:${serverName}`,
-					sourceIdentity,
-					implementationVersion,
-				}),
-			})),
-			runner,
-		);
-
-		const toolRegistry = new Map(
-			wrappedBuiltInTools.map((tool) => {
-				const entry = definitionRegistry.get(tool.name);
-				if (!entry) throw new Error(`Tool definition is unavailable: ${tool.name}`);
-				const guarded = this._authorizeTool(tool, entry);
-				return [guarded.name, guarded] as const;
-			}),
-		);
-		for (const tool of wrappedExtensionTools as AgentTool[]) {
-			const entry = definitionRegistry.get(tool.name);
-			if (!entry) throw new Error(`Tool definition is unavailable: ${tool.name}`);
-			const guarded = this._authorizeTool(tool, entry);
-			toolRegistry.set(guarded.name, guarded);
-		}
-		const wrappedMemoryTools = wrapRegisteredTools(
-			memoryToolDefinitions.map((definition) => ({
-				definition,
-				sourceInfo: memoryToolSourceInfo(definition.name),
-			})),
-			runner,
-		);
-		for (const tool of wrappedMemoryTools as AgentTool[]) {
-			const entry = definitionRegistry.get(tool.name);
-			if (!entry) throw new Error(`Tool definition is unavailable: ${tool.name}`);
-			toolRegistry.set(tool.name, this._authorizeTool(tool, entry));
-		}
-		for (const tool of [...wrappedDirectMcpTools, ...wrappedDeferredMcpTools]) {
-			const entry = definitionRegistry.get(tool.name);
-			if (!entry) throw new Error(`Tool definition is unavailable: ${tool.name}`);
-			const guarded = this._authorizeTool(tool, entry);
-			toolRegistry.set(guarded.name, guarded);
-		}
-		for (const trustedName of ["ask_user", "submit_plan"] as const) {
-			const definition = this._trustedControlTools.get(trustedName);
-			if (!definition) continue;
-			const sourceInfo = createSyntheticSourceInfo(`<trusted:${trustedName}>`, { source: "trusted" });
-			const entry = createToolDefinitionEntry(definition, sourceInfo);
-			definitionRegistry.set(trustedName, entry);
-			const wrapped = wrapRegisteredTools([{ definition, sourceInfo }], runner)[0] as AgentTool;
-			toolRegistry.set(trustedName, this._authorizeTool(wrapped, entry));
-		}
 		const registryChanged =
 			previousDefinitions.size > 0 &&
 			(previousDefinitions.size !== definitionRegistry.size ||
