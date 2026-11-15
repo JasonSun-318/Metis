@@ -3,13 +3,9 @@ import type {
 	ClientResult,
 	DeclarativeHookView,
 	HookEventNameView,
-	McpCatalogEntryView,
-	McpCatalogItemDetailView,
-	McpCatalogItemKindView,
 	McpScopeView,
 	McpServerDetailView,
 	McpServerSummaryView,
-	McpStateView,
 	SkillDetailView,
 	SkillSourceView,
 	SkillSummaryView,
@@ -38,7 +34,6 @@ import {
 	CaretRight,
 	CheckCircle,
 	FolderOpen,
-	Key,
 	Lightning,
 	MagnifyingGlass,
 	PencilSimple,
@@ -52,18 +47,21 @@ import {
 import type { AppStoreSnapshot } from "../store/app-store.ts";
 import type { ProjectPreferenceMap } from "../store/project-preferences.ts";
 import { iconSize } from "../ui/icon-size.ts";
+import { AnimatedMenu } from "./AnimatedMenu.tsx";
 import { DelayedPlaceholder } from "./DelayedPlaceholder.tsx";
-import { DialogFrame } from "./DialogFrame.tsx";
 import { type HookDraft, HookEditorDialog } from "./HookEditorDialog.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { McpCreationDialog, type McpCreationTarget } from "./McpCreationDialog.tsx";
+import { McpDetail } from "./McpServerDetail.tsx";
 import {
 	McpServerDialog as EditMcpServerDialog,
 	McpCredentialDialog,
 	type McpServerDraft,
 } from "./McpServerDialog.tsx";
 import { MenuSelect } from "./MenuSelect.tsx";
+import { stateLabel } from "./mcp-state-label.ts";
 import { PluginMarketplacePanel } from "./PluginMarketplacePanel.tsx";
+import { RemoveHookDialog, RemoveMcpDialog, RemoveSkillDialog } from "./PluginRemovalDialogs.tsx";
 import { SkillCreationDialog, type SkillCreationTarget } from "./SkillCreationDialog.tsx";
 import { SkillEditorDialog } from "./SkillEditorDialog.tsx";
 
@@ -261,60 +259,6 @@ function eventTimingKey(event: HookEventNameView, protocol?: string): string {
 	}
 }
 
-function RemoveHookDialog({
-	error,
-	hook,
-	onCancel,
-	onRemove,
-	pending,
-}: {
-	readonly error: string | null;
-	readonly hook: DeclarativeHookView;
-	readonly onCancel: () => void;
-	readonly onRemove: () => void;
-	readonly pending: boolean;
-}) {
-	const { t } = useTranslation();
-	const cancel = useRef<HTMLButtonElement>(null);
-	return (
-		<DialogFrame
-			cancellable={!pending}
-			className="mcp-dialog hook-remove-dialog"
-			descriptionId="hook-remove-description"
-			initialFocus={cancel}
-			onCancel={onCancel}
-			titleId="hook-remove-title"
-		>
-			<button
-				aria-label={t("Close")}
-				className="mcp-dialog-close"
-				disabled={pending}
-				onClick={onCancel}
-				type="button"
-			>
-				<X aria-hidden="true" size={iconSize.xl} />
-			</button>
-			<h2 id="hook-remove-title">{t("Remove Hook?")}</h2>
-			<p id="hook-remove-description">
-				{t("Remove {{name}}? This will stop it from running automatically.", { name: hook.name })}
-			</p>
-			{error && (
-				<p className="mcp-dialog-error" role="alert">
-					{error}
-				</p>
-			)}
-			<div className="mcp-dialog-actions">
-				<button className="button-secondary" disabled={pending} onClick={onCancel} ref={cancel} type="button">
-					{t("Cancel")}
-				</button>
-				<button className="mcp-danger" disabled={pending} onClick={onRemove} type="button">
-					{t(pending ? "Removing…" : "Remove")}
-				</button>
-			</div>
-		</DialogFrame>
-	);
-}
-
 const noop = () => undefined;
 
 function message(cause: unknown): string {
@@ -323,22 +267,6 @@ function message(cause: unknown): string {
 
 function isConflict(cause: unknown): boolean {
 	return typeof cause === "object" && cause !== null && "code" in cause && cause.code === -32014;
-}
-
-function stateLabel(state: McpStateView): string {
-	return (
-		{
-			inactive: "Inactive",
-			disabled: "Disabled",
-			connecting: "Connecting",
-			connected: "Connected",
-			auth_required: "Authentication required",
-			reconnecting: "Reconnecting",
-			error: "Error",
-			closed: "Closed",
-			shadowed: "Shadowed",
-		} satisfies Record<McpStateView, string>
-	)[state];
 }
 
 function sourceLabel(source: SkillSourceView): "System" | "User" | "Project" | "Plugin" {
@@ -353,117 +281,6 @@ function mcpProtocolTarget(
 		return { sessionId: active.sessionId } as const;
 	}
 	return { cwd: target.cwd } as const;
-}
-
-function RemoveMcpDialog({
-	error,
-	onCancel,
-	onRemove,
-	pending,
-	server,
-}: {
-	readonly error: string | null;
-	readonly onCancel: () => void;
-	readonly onRemove: () => void;
-	readonly pending: boolean;
-	readonly server: McpServerSummaryView;
-}) {
-	const { t } = useTranslation();
-	const cancel = useRef<HTMLButtonElement>(null);
-	return (
-		<DialogFrame
-			cancellable={!pending}
-			className="mcp-dialog mcp-remove-dialog"
-			descriptionId="mcp-remove-description"
-			initialFocus={cancel}
-			onCancel={onCancel}
-			titleId="mcp-remove-title"
-		>
-			<button
-				aria-label={t("Close")}
-				className="mcp-dialog-close"
-				disabled={pending}
-				onClick={onCancel}
-				type="button"
-			>
-				<X aria-hidden="true" size={iconSize.xl} />
-			</button>
-			<h2 id="mcp-remove-title">{t("Remove MCP server?")}</h2>
-			<p id="mcp-remove-description">
-				{t("Remove {{name}} from the {{scope}} scope?", {
-					name: server.name,
-					scope: t(server.scope === "user" ? "User" : "Project"),
-				})}
-			</p>
-			{error && (
-				<p className="mcp-dialog-error" role="alert">
-					{error}
-				</p>
-			)}
-			<div className="mcp-dialog-actions">
-				<button className="button-secondary" disabled={pending} onClick={onCancel} ref={cancel} type="button">
-					{t("Cancel")}
-				</button>
-				<button className="mcp-danger" disabled={pending} onClick={onRemove} type="button">
-					{t(pending ? "Removing…" : "Remove")}
-				</button>
-			</div>
-		</DialogFrame>
-	);
-}
-
-function RemoveSkillDialog({
-	error,
-	onCancel,
-	onRemove,
-	pending,
-	skill,
-}: {
-	readonly error: string | null;
-	readonly onCancel: () => void;
-	readonly onRemove: () => void;
-	readonly pending: boolean;
-	readonly skill: SkillDetailView;
-}) {
-	const { t } = useTranslation();
-	const cancel = useRef<HTMLButtonElement>(null);
-	return (
-		<DialogFrame
-			cancellable={!pending}
-			className="mcp-dialog skill-remove-dialog"
-			descriptionId="skill-remove-description"
-			initialFocus={cancel}
-			onCancel={onCancel}
-			titleId="skill-remove-title"
-		>
-			<button
-				aria-label={t("Close")}
-				className="mcp-dialog-close"
-				disabled={pending}
-				onClick={onCancel}
-				type="button"
-			>
-				<X aria-hidden="true" size={iconSize.xl} />
-			</button>
-			<h2 id="skill-remove-title">{t("Move Skill to Trash?")}</h2>
-			<p id="skill-remove-description">
-				{t("Move {{name}} to Trash? You can recover it from the Skill trash folder.", { name: skill.name })}
-			</p>
-			{error && (
-				<p className="mcp-dialog-error" role="alert">
-					{error}
-				</p>
-			)}
-			<div className="mcp-dialog-actions">
-				<button className="button-secondary" disabled={pending} onClick={onCancel} ref={cancel} type="button">
-					{t("Cancel")}
-				</button>
-				<button className="mcp-danger" disabled={pending} onClick={onRemove} type="button">
-					{t(pending ? "Moving…" : "Move to Trash")}
-				</button>
-			</div>
-		</DialogFrame>
-	);
 }
 
 function NewPluginMenu({
@@ -535,49 +352,47 @@ function NewPluginMenu({
 				<span>{label}</span>
 				<CaretDown aria-hidden="true" size={iconSize.md} />
 			</button>
-			{open &&
-				createPortal(
-					<div
-						aria-label={label}
-						className="plugins-new-menu"
-						onKeyDown={(event) => {
-							if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-							event.preventDefault();
-							const items = [
-								...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
-							];
-							const current = items.indexOf(document.activeElement as HTMLButtonElement);
-							const next =
-								event.key === "Home"
-									? 0
-									: event.key === "End"
-										? items.length - 1
-										: event.key === "ArrowDown"
-											? (current + 1) % items.length
-											: (current <= 0 ? items.length : current) - 1;
-							items[next]?.focus();
-						}}
-						ref={menu}
-						role="menu"
-						style={position}
-					>
-						{(["user", "project"] as const).map((scope) => (
-							<button
-								key={scope}
-								onClick={() => {
-									const restore = trigger.current;
-									close();
-									if (restore) onSelect(scope, restore);
-								}}
-								role="menuitem"
-								type="button"
-							>
-								{t(scope === "user" ? "User" : "Project")}
-							</button>
-						))}
-					</div>,
-					document.body,
-				)}
+			{createPortal(
+				<AnimatedMenu
+					open={open}
+					aria-label={label}
+					className="plugins-new-menu"
+					onKeyDown={(event) => {
+						if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+						event.preventDefault();
+						const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+						const current = items.indexOf(document.activeElement as HTMLButtonElement);
+						const next =
+							event.key === "Home"
+								? 0
+								: event.key === "End"
+									? items.length - 1
+									: event.key === "ArrowDown"
+										? (current + 1) % items.length
+										: (current <= 0 ? items.length : current) - 1;
+						items[next]?.focus();
+					}}
+					ref={menu}
+					role="menu"
+					style={position}
+				>
+					{(["user", "project"] as const).map((scope) => (
+						<button
+							key={scope}
+							onClick={() => {
+								const restore = trigger.current;
+								close();
+								if (restore) onSelect(scope, restore);
+							}}
+							role="menuitem"
+							type="button"
+						>
+							{t(scope === "user" ? "User" : "Project")}
+						</button>
+					))}
+				</AnimatedMenu>,
+				document.body,
+			)}
 		</div>
 	);
 }
@@ -675,237 +490,6 @@ function PluginBackButton({ label, onBack }: { readonly label: string; readonly 
 				{label}
 			</button>
 		</div>
-	);
-}
-
-function prettyJson(value: string): string {
-	try {
-		return JSON.stringify(JSON.parse(value), null, 2);
-	} catch {
-		return value;
-	}
-}
-
-function CatalogItemDetail({ item }: { readonly item: McpCatalogItemDetailView }) {
-	const { t } = useTranslation();
-	return (
-		<div className="mcp-catalog-item-detail">
-			{item.description && <p>{item.description}</p>}
-			{item.kind === "tool" && (
-				<>
-					<h4>{t("Input schema")}</h4>
-					<pre>
-						<code>{prettyJson(item.inputSchema)}</code>
-					</pre>
-					{item.outputSchema && (
-						<>
-							<h4>{t("Output schema")}</h4>
-							<pre>
-								<code>{prettyJson(item.outputSchema)}</code>
-							</pre>
-						</>
-					)}
-					{item.annotations && (
-						<>
-							<h4>{t("Annotations")}</h4>
-							<pre>
-								<code>{prettyJson(item.annotations)}</code>
-							</pre>
-						</>
-					)}
-				</>
-			)}
-			{item.kind === "prompt" &&
-				(item.arguments.length === 0 ? (
-					<p>{t("No arguments")}</p>
-				) : (
-					<dl>
-						{item.arguments.map((argument) => (
-							<div key={argument.name}>
-								<dt>{argument.name}</dt>
-								<dd>{argument.description ?? t(argument.required ? "Required" : "Optional")}</dd>
-							</div>
-						))}
-					</dl>
-				))}
-			{item.kind === "resource" && (
-				<dl>
-					<div>
-						<dt>{t("URI")}</dt>
-						<dd>
-							<code>{item.uri}</code>
-						</dd>
-					</div>
-					{item.mimeType && (
-						<div>
-							<dt>{t("MIME type")}</dt>
-							<dd>{item.mimeType}</dd>
-						</div>
-					)}
-					{item.size !== undefined && (
-						<div>
-							<dt>{t("Size")}</dt>
-							<dd>{item.size}</dd>
-						</div>
-					)}
-				</dl>
-			)}
-			{item.kind === "resourceTemplate" && (
-				<dl>
-					<div>
-						<dt>{t("URI template")}</dt>
-						<dd>
-							<code>{item.uriTemplate}</code>
-						</dd>
-					</div>
-					{item.mimeType && (
-						<div>
-							<dt>{t("MIME type")}</dt>
-							<dd>{item.mimeType}</dd>
-						</div>
-					)}
-				</dl>
-			)}
-		</div>
-	);
-}
-
-function DetailList({
-	active,
-	busy,
-	kind,
-	label,
-	onSelect,
-	values,
-}: {
-	readonly active: McpCatalogItemDetailView | null;
-	readonly busy: boolean;
-	readonly kind: McpCatalogItemKindView;
-	readonly label: string;
-	readonly onSelect: (kind: McpCatalogItemKindView, id: string) => void;
-	readonly values: readonly McpCatalogEntryView[];
-}) {
-	if (values.length === 0) return null;
-	return (
-		<section className="plugins-detail-list">
-			<h3>{label}</h3>
-			<ul>
-				{values.map((value) => {
-					const selected = active?.kind === kind && active.id === value.id;
-					return (
-						<li key={value.id}>
-							<button
-								aria-expanded={selected}
-								aria-label={value.name}
-								disabled={busy}
-								onClick={() => onSelect(kind, value.id)}
-								type="button"
-							>
-								<span>
-									<strong>{value.name}</strong>
-									{value.description && <small>{value.description}</small>}
-								</span>
-								<CaretRight aria-hidden="true" size={iconSize.md} />
-							</button>
-							{selected && <CatalogItemDetail item={active} />}
-						</li>
-					);
-				})}
-			</ul>
-		</section>
-	);
-}
-
-function McpConfiguration({ server }: { readonly server: McpServerSummaryView }) {
-	const { t } = useTranslation();
-	const headers = Object.entries(server.envHttpHeaders ?? {}).map(([header, variable]) => `${header}=${variable}`);
-	return (
-		<dl className="plugins-detail-fields">
-			<dt>{t("Transport")}</dt>
-			<dd>{t(server.transport === "stdio" ? "Local command" : "Remote HTTP")}</dd>
-			{server.command && (
-				<>
-					<dt>{t("Command")}</dt>
-					<dd>
-						<code>{server.command}</code>
-					</dd>
-				</>
-			)}
-			{server.args?.length ? (
-				<>
-					<dt>{t("Arguments")}</dt>
-					<dd>{server.args.join(" · ")}</dd>
-				</>
-			) : null}
-			{server.envVars?.length ? (
-				<>
-					<dt>{t("Forwarded variables")}</dt>
-					<dd>{server.envVars.join(", ")}</dd>
-				</>
-			) : null}
-			{server.inlineEnvKeys?.length ? (
-				<>
-					<dt>{t("Configured legacy variables")}</dt>
-					<dd>{server.inlineEnvKeys.join(", ")}</dd>
-				</>
-			) : null}
-			{server.cwd && (
-				<>
-					<dt>{t("Working directory")}</dt>
-					<dd>
-						<code>{server.cwd}</code>
-					</dd>
-				</>
-			)}
-			{server.url && (
-				<>
-					<dt>{t("URL")}</dt>
-					<dd>
-						<code>{server.url}</code>
-					</dd>
-				</>
-			)}
-			{server.bearerTokenEnvVar && (
-				<>
-					<dt>{t("Bearer token environment variable")}</dt>
-					<dd>{server.bearerTokenEnvVar}</dd>
-				</>
-			)}
-			{headers.length ? (
-				<>
-					<dt>{t("HTTP headers")}</dt>
-					<dd>{headers.join(", ")}</dd>
-				</>
-			) : null}
-			{server.startupTimeoutSec !== undefined && (
-				<>
-					<dt>{t("Startup timeout (seconds)")}</dt>
-					<dd>{server.startupTimeoutSec}</dd>
-				</>
-			)}
-			{server.toolTimeoutSec !== undefined && (
-				<>
-					<dt>{t("Tool timeout (seconds)")}</dt>
-					<dd>{server.toolTimeoutSec}</dd>
-				</>
-			)}
-			{server.enabledTools?.length ? (
-				<>
-					<dt>{t("Enabled tools")}</dt>
-					<dd>{server.enabledTools.join(", ")}</dd>
-				</>
-			) : null}
-			{server.disabledTools.length ? (
-				<>
-					<dt>{t("Disabled tools")}</dt>
-					<dd>{server.disabledTools.join(", ")}</dd>
-				</>
-			) : null}
-			<dt>{t("Enabled")}</dt>
-			<dd>{t(server.enabled ? "Yes" : "No")}</dd>
-			<dt>{t("Required")}</dt>
-			<dd>{t(server.required ? "Yes" : "No")}</dd>
-		</dl>
 	);
 }
 
@@ -2445,264 +2029,5 @@ export function PluginsPanel({
 				/>
 			)}
 		</section>
-	);
-}
-
-function McpDetail({
-	actionsEnabled,
-	detail,
-	detailError,
-	headingRef,
-	onCatalogItem,
-	onClear,
-	onCredential,
-	onEdit,
-	onManagePlugin,
-	onRemove,
-	onRestart,
-	pendingAction,
-	refreshedAt,
-}: {
-	readonly actionsEnabled: boolean;
-	readonly detail: McpServerDetailView;
-	readonly detailError: string | null;
-	readonly headingRef: RefObject<HTMLHeadingElement | null>;
-	readonly onCatalogItem: (kind: McpCatalogItemKindView, id: string) => Promise<McpCatalogItemDetailView>;
-	readonly onClear: (server: McpServerSummaryView) => void;
-	readonly onCredential: (server: McpServerSummaryView, trigger: HTMLButtonElement) => void;
-	readonly onEdit: (server: McpServerSummaryView, trigger: HTMLButtonElement) => void;
-	readonly onManagePlugin?: (pluginId: string) => void;
-	readonly onRemove: (server: McpServerSummaryView, trigger: HTMLButtonElement) => void;
-	readonly onRestart: (server: McpServerSummaryView) => void;
-	readonly pendingAction: string | null;
-	readonly refreshedAt: string | null;
-}) {
-	const { t } = useTranslation();
-	const server = detail.server;
-	const busy = pendingAction !== null;
-	const [catalogItem, setCatalogItem] = useState<McpCatalogItemDetailView | null>(null);
-	const [catalogBusy, setCatalogBusy] = useState(false);
-	const [catalogError, setCatalogError] = useState<string | null>(null);
-	const catalogGeneration = useRef(0);
-	// biome-ignore lint/correctness/useExhaustiveDependencies(server.revision): Server configuration changes invalidate the selected catalog item.
-	// biome-ignore lint/correctness/useExhaustiveDependencies(server.name): Switching MCP servers invalidates the selected catalog item.
-	useEffect(() => {
-		catalogGeneration.current += 1;
-		setCatalogItem(null);
-		setCatalogBusy(false);
-		setCatalogError(null);
-		return () => {
-			catalogGeneration.current += 1;
-		};
-	}, [server.name, server.revision]);
-	const loadCatalogItem = async (kind: McpCatalogItemKindView, id: string) => {
-		if (catalogBusy) return;
-		if (catalogItem?.kind === kind && catalogItem.id === id) {
-			catalogGeneration.current += 1;
-			setCatalogItem(null);
-			setCatalogError(null);
-			return;
-		}
-		setCatalogBusy(true);
-		setCatalogError(null);
-		const generation = ++catalogGeneration.current;
-		try {
-			const item = await onCatalogItem(kind, id);
-			if (generation === catalogGeneration.current) setCatalogItem(item);
-		} catch (cause) {
-			if (generation === catalogGeneration.current) {
-				setCatalogItem(null);
-				setCatalogError(message(cause));
-			}
-		} finally {
-			if (generation === catalogGeneration.current) setCatalogBusy(false);
-		}
-	};
-	return (
-		<>
-			<header className="plugins-detail-header">
-				<div>
-					<h1 id="plugins-title" ref={headingRef} tabIndex={-1}>
-						{server.name}
-					</h1>
-					<p>{server.transport === "http" ? server.url : server.command}</p>
-					<span>
-						{t(server.scope === "plugin" ? "Plugin" : server.scope === "user" ? "User" : "Project")} ·{" "}
-						{t(stateLabel(server.state))}
-					</span>
-				</div>
-				<div className="plugins-detail-actions">
-					{server.pluginOwner ? (
-						<>
-							{onManagePlugin && (
-								<button onClick={() => onManagePlugin(server.pluginOwner!.pluginId)} type="button">
-									{t("Manage Plugin")}
-								</button>
-							)}
-							{actionsEnabled && server.effective && (
-								<>
-									<button disabled={busy} onClick={() => onRestart(server)} type="button">
-										<ArrowsClockwise aria-hidden="true" size={iconSize.xl} />
-										{t(pendingAction === "restart" ? "Restarting…" : "Restart")}
-									</button>
-									<button
-										disabled={busy}
-										onClick={(event) => onCredential(server, event.currentTarget)}
-										type="button"
-									>
-										<Key aria-hidden="true" size={iconSize.xl} />
-										{t("Authentication")}
-									</button>
-									{server.credentialConfigured && (
-										<button disabled={busy} onClick={() => onClear(server)} type="button">
-											{t(pendingAction === "clear" ? "Clearing…" : "Clear authentication")}
-										</button>
-									)}
-								</>
-							)}
-						</>
-					) : (
-						<>
-							<button
-								aria-label={t("Edit MCP server")}
-								disabled={busy}
-								onClick={(event) => onEdit(server, event.currentTarget)}
-								type="button"
-							>
-								<PencilSimple aria-hidden="true" size={iconSize.xl} />
-								{t("Edit")}
-							</button>
-							{actionsEnabled && server.effective && (
-								<>
-									<button disabled={busy} onClick={() => onRestart(server)} type="button">
-										<ArrowsClockwise aria-hidden="true" size={iconSize.xl} />
-										{t(pendingAction === "restart" ? "Restarting…" : "Restart")}
-									</button>
-									<button
-										disabled={busy}
-										onClick={(event) => onCredential(server, event.currentTarget)}
-										type="button"
-									>
-										<Key aria-hidden="true" size={iconSize.xl} />
-										{t("Authentication")}
-									</button>
-									{server.credentialConfigured && (
-										<button disabled={busy} onClick={() => onClear(server)} type="button">
-											{t(pendingAction === "clear" ? "Clearing…" : "Clear authentication")}
-										</button>
-									)}
-								</>
-							)}
-							<button
-								className="plugins-danger-action"
-								disabled={busy}
-								onClick={(event) => onRemove(server, event.currentTarget)}
-								type="button"
-							>
-								<Trash aria-hidden="true" size={iconSize.xl} />
-								{t("Delete")}
-							</button>
-						</>
-					)}
-				</div>
-			</header>
-			{!actionsEnabled && (
-				<p className="plugins-detail-note">
-					{t("Open a task in this project to view live status, restart, or change authentication.")}
-				</p>
-			)}
-			{detailError && (
-				<p className="plugins-detail-error" role="alert">
-					{detailError}
-				</p>
-			)}
-			{server.lastError && (
-				<p className="plugins-detail-error" role="alert">
-					{server.lastError}
-				</p>
-			)}
-			<div className="plugins-detail-grid">
-				<article className="plugins-detail-document">
-					<h2>{t("Connection configuration")}</h2>
-					<McpConfiguration server={server} />
-					{catalogError && (
-						<p className="mcp-catalog-item-error" role="alert">
-							{catalogError}
-						</p>
-					)}
-					<DetailList
-						active={catalogItem}
-						busy={catalogBusy}
-						kind="tool"
-						label={t("Tools")}
-						onSelect={(kind, id) => void loadCatalogItem(kind, id)}
-						values={detail.tools}
-					/>
-					<DetailList
-						active={catalogItem}
-						busy={catalogBusy}
-						kind="prompt"
-						label={t("Prompts")}
-						onSelect={(kind, id) => void loadCatalogItem(kind, id)}
-						values={detail.prompts}
-					/>
-					{(detail.resources.length > 0 || detail.resourceTemplates.length > 0) && (
-						<h2 className="plugins-secondary-heading">{t("Additional information")}</h2>
-					)}
-					<DetailList
-						active={catalogItem}
-						busy={catalogBusy}
-						kind="resource"
-						label={t("Resources")}
-						onSelect={(kind, id) => void loadCatalogItem(kind, id)}
-						values={detail.resources}
-					/>
-					<DetailList
-						active={catalogItem}
-						busy={catalogBusy}
-						kind="resourceTemplate"
-						label={t("Resource templates")}
-						onSelect={(kind, id) => void loadCatalogItem(kind, id)}
-						values={detail.resourceTemplates}
-					/>
-				</article>
-				<aside className="plugins-detail-meta">
-					<dl>
-						<dt>{t("Scope")}</dt>
-						<dd>{t(server.scope === "plugin" ? "Plugin" : server.scope === "user" ? "User" : "Project")}</dd>
-						{server.pluginOwner && (
-							<>
-								<dt>{t("Plugin")}</dt>
-								<dd>
-									{onManagePlugin ? (
-										<button
-											className="plugins-link-btn"
-											onClick={() => onManagePlugin(server.pluginOwner!.pluginId)}
-											type="button"
-										>
-											{server.pluginOwner.displayName}
-										</button>
-									) : (
-										server.pluginOwner.displayName
-									)}
-								</dd>
-							</>
-						)}
-						<dt>{t("Status")}</dt>
-						<dd>{t(stateLabel(server.state))}</dd>
-						<dt>{t("Authentication")}</dt>
-						<dd>{t(server.credentialConfigured ? "Configured" : "Not configured")}</dd>
-						<dt>{t("Tools")}</dt>
-						<dd>{server.toolCount}</dd>
-						<dt>{t("Prompts")}</dt>
-						<dd>{server.promptCount}</dd>
-						<dt>{t("Resources")}</dt>
-						<dd>{server.resourceCount}</dd>
-						<dt>{t("Last refreshed")}</dt>
-						<dd>{refreshedAt ? new Date(refreshedAt).toLocaleString(localeForIntl()) : "—"}</dd>
-					</dl>
-				</aside>
-			</div>
-		</>
 	);
 }

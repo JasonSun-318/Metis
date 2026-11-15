@@ -501,17 +501,25 @@ describe("SettingsDialog", () => {
 		await act(async () => button(container, "减少动效").click());
 		expect(onGeneralPreferencesChange).toHaveBeenCalledWith({ ...generalPreferences, motion: "reduced" });
 		await act(async () => button(container, "日常工作回复字体").click());
-		await act(async () => container.querySelector<HTMLButtonElement>('[role="option"]:last-of-type')!.click());
+		await act(async () =>
+			container
+				.querySelector<HTMLButtonElement>('[role="listbox"][data-menu-state="open"] [role="option"]:last-of-type')!
+				.click(),
+		);
 		expect(onGeneralPreferencesChange).toHaveBeenCalledWith({ ...generalPreferences, chatFont: "system-sans" });
 		await act(async () => button(container, "代码开发回复字体").click());
-		await act(async () => container.querySelectorAll<HTMLButtonElement>('[role="option"]')[1]!.click());
+		await act(async () =>
+			container
+				.querySelectorAll<HTMLButtonElement>('[role="listbox"][data-menu-state="open"] [role="option"]')[1]!
+				.click(),
+		);
 		expect(onGeneralPreferencesChange).toHaveBeenCalledWith({ ...generalPreferences, codeFont: "system-serif" });
 		const contentFontSize = button(container, "内容字号");
 		expect(contentFontSize.closest(".settings-section")?.querySelector("h3")?.textContent).toBe("排版与字体");
 		await act(async () => contentFontSize.click());
-		const twentyPixels = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(
-			(option) => option.textContent?.trim() === "20 px",
-		)!;
+		const twentyPixels = [
+			...container.querySelectorAll<HTMLButtonElement>('[role="listbox"][data-menu-state="open"] [role="option"]'),
+		].find((option) => option.textContent?.trim() === "20 px")!;
 		await act(async () => twentyPixels.click());
 		expect(onGeneralPreferencesChange).toHaveBeenCalledWith({ ...generalPreferences, contentFontSize: "20px" });
 		await act(async () => root.unmount());

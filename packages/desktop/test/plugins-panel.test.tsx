@@ -14,6 +14,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PluginsPanel } from "../src/renderer/components/PluginsPanel.tsx";
 import { AppStore } from "../src/renderer/store/app-store.ts";
 
+document.documentElement.dataset.motion = "reduced";
+
 function session(
 	sessionId: string,
 	cwd: string,

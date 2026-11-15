@@ -1281,7 +1281,10 @@ describe("PluginMarketplacePanel and Plugins 4th tab", () => {
 		expect(pagination()).toContain("Page 2 of 3");
 		expect(rows()[0]?.textContent).toContain("Plugin 20");
 
-		await selectMenu(container, "Go to page", "Page 3 of 3");
+		await act(async () => button(container, "Go to page").click());
+		const pageMenu = document.body.querySelector<HTMLElement>('.menu-select-popover[aria-label="Go to page"]');
+		expect(pageMenu?.style.width).toBe("156px");
+		await act(async () => button(pageMenu!, "Page 3 of 3").click());
 		expect(rows()).toHaveLength(5);
 		expect(rows()[0]?.textContent).toContain("Plugin 40");
 		expect(button(container, "Next page").disabled).toBe(true);

@@ -2,169 +2,38 @@ import type { ModelSettingsProviderView, ModelSettingsView, ThinkingSelectionVie
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MetisDesktopApi } from "../../shared/desktop-api.ts";
-import { CaretLeft, CaretRight, CheckCircle, Key, MagnifyingGlass, Plus, Trash, X, XCircle } from "../icons.tsx";
+import { CaretLeft, CaretRight, MagnifyingGlass, Plus, X, XCircle } from "../icons.tsx";
 import { cachedSettingsView, rememberSettingsView } from "../settings-async.ts";
 import { iconSize } from "../ui/icon-size.ts";
+import { BuiltinProviderEditor } from "./BuiltinProviderEditor.tsx";
+import { CustomProviderEditor } from "./CustomProviderEditor.tsx";
 import { trapDialogTab } from "./dialog-focus.ts";
 import { ImageGenerationSettingsPanel } from "./ImageGenerationSettingsPanel.tsx";
-import { MenuSelect } from "./MenuSelect.tsx";
-import { ModelCatalog } from "./ModelCatalog.tsx";
-import { type DiscoveredModel, ModelDiscovery } from "./ModelDiscovery.tsx";
-import {
-	ModelReasoningEditor,
-	type ReasoningRow,
-	reasoningError,
-	reasoningMutation,
-	reasoningRows,
-} from "./ModelReasoningEditor.tsx";
+import type { DiscoveredModel } from "./ModelDiscovery.tsx";
+import { reasoningError, reasoningMutation } from "./ModelReasoningEditor.tsx";
 import { ModelSettingsCard } from "./ModelSettingsCard.tsx";
+import {
+	type CustomModelDraft,
+	type CustomProviderDraft,
+	clampTokenCount,
+	customProviderDraft,
+	DEFAULT_CONTEXT_WINDOW,
+	DEFAULT_MAX_OUTPUT_TOKENS,
+	draftThinkingLevels,
+	type EditorBaseline,
+	newCustomModelDraft,
+	PROVIDER_CATALOG_PAGE_SIZE,
+	PROVIDER_SECTIONS,
+	type ProviderDraft,
+	type ProviderSection,
+	providerDraft,
+	THINKING_LEVELS,
+	thinkingLevelLabel,
+} from "./model-provider-draft.ts";
 import { ReviewerModelSettingsPanel } from "./ReviewerModelSettingsPanel.tsx";
 import { FloatingSystemNotice, type SystemNoticeProps } from "./SystemNotice.tsx";
 
 const MODEL_SETTINGS_CACHE_KEY = "model";
-
-interface ProviderDraft {
-	readonly provider: string;
-	readonly name: string;
-	readonly apiKey: string;
-	readonly testModelId: string;
-}
-
-type CustomProviderApi = "openai-responses" | "openai-completions" | "anthropic-messages";
-
-interface CustomModelDraft {
-	readonly key: string;
-	readonly modelId: string;
-	readonly name: string;
-	readonly contextWindow: number;
-	readonly maxOutputTokens: number;
-	/** 推理能力来源：自动匹配内置目录、关闭，或按通用 low/medium/high 处理。 */
-	readonly reasoningMode: "auto" | "off" | "generic" | "manual";
-	readonly reasoningRows: readonly ReasoningRow[];
-	/** 服务端解析结果；未保存的新模型为 null。 */
-	readonly reasoningSource: "catalog" | "generic" | "off" | "unrecognized" | "manual" | null;
-	/** 当前模型可用的思考等级；未保存的草稿按所选模式预览。 */
-	readonly thinkingLevels: readonly ThinkingSelectionView[];
-	/** 模型是否支持图片输入；保存时映射为 input: ["text", "image"]。 */
-	readonly imageInput: boolean;
-}
-
-interface CustomProviderDraft {
-	readonly provider: string;
-	readonly name: string;
-	readonly baseUrl: string;
-	readonly api: CustomProviderApi;
-	readonly apiKey: string;
-	readonly testModelId: string;
-	readonly models: CustomModelDraft[];
-}
-
-interface EditorBaseline {
-	readonly provider: ProviderDraft | null;
-	readonly custom: CustomProviderDraft | null;
-	readonly thinking: ThinkingSelectionView;
-}
-
-const DEFAULT_CONTEXT_WINDOW = 128_000;
-const DEFAULT_MAX_OUTPUT_TOKENS = 16_384;
-const PROVIDER_CATALOG_PAGE_SIZE = 8;
-const PROVIDER_SECTIONS = [
-	{ value: "connection", label: "Connection" },
-	{ value: "models", label: "Models" },
-	{ value: "defaults", label: "New task defaults" },
-] as const;
-type ProviderSection = (typeof PROVIDER_SECTIONS)[number]["value"];
-const API_FORMATS: readonly { readonly value: CustomProviderApi; readonly label: string }[] = [
-	{ value: "openai-responses", label: "OpenAI Responses" },
-	{ value: "openai-completions", label: "OpenAI Completions" },
-	{ value: "anthropic-messages", label: "Anthropic Messages" },
-];
-
-function customProviderDraft(
-	provider: ModelSettingsProviderView | undefined,
-	defaultModel: ModelSettingsView["defaultModel"],
-): CustomProviderDraft {
-	if (provider) {
-		return {
-			provider: provider.provider,
-			name: provider.name,
-			baseUrl: provider.baseUrl ?? "",
-			api:
-				provider.api === "anthropic-messages" || provider.api === "openai-completions"
-					? provider.api
-					: "openai-responses",
-			apiKey: "",
-			testModelId:
-				defaultModel?.provider === provider.provider ? defaultModel.modelId : (provider.models[0]?.modelId ?? ""),
-			models: provider.models.map((model) => ({
-				key: crypto.randomUUID(),
-				modelId: model.modelId,
-				name: model.name,
-				contextWindow: model.contextWindow,
-				maxOutputTokens: model.maxOutputTokens,
-				reasoningMode: model.reasoningMode ?? "auto",
-				reasoningRows: reasoningRows(model.thinkingLevelMap),
-				reasoningSource: model.reasoningSource,
-				thinkingLevels: model.thinkingLevels,
-				imageInput: model.imageInput,
-			})),
-		};
-	}
-	return {
-		provider: "",
-		name: "",
-		baseUrl: "",
-		api: "openai-responses",
-		apiKey: "",
-		testModelId: "",
-		models: [newCustomModelDraft()],
-	};
-}
-
-function newCustomModelDraft(discovered?: DiscoveredModel): CustomModelDraft {
-	return {
-		key: crypto.randomUUID(),
-		modelId: discovered?.modelId ?? "",
-		name: discovered?.name ?? "",
-		contextWindow: discovered?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
-		maxOutputTokens: discovered?.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
-		reasoningMode: "off",
-		reasoningRows: [],
-		reasoningSource: null,
-		thinkingLevels: ["off"],
-		imageInput: discovered?.imageInput ?? false,
-	};
-}
-
-function draftThinkingLevels(model: CustomModelDraft | undefined): readonly ThinkingSelectionView[] {
-	if (!model || model.reasoningMode === "off") return ["off"];
-	if (model.reasoningMode !== "manual") return model.thinkingLevels;
-	return model.reasoningRows.filter((row) => row.value.trim()).map((row) => row.level);
-}
-
-function clampTokenCount(value: number, fallback: number): number {
-	if (!Number.isFinite(value) || value <= 0) return fallback;
-	return Math.min(10_000_000, Math.max(1, Math.trunc(value)));
-}
-
-function providerDraft(
-	provider: ModelSettingsProviderView,
-	defaultModel: ModelSettingsView["defaultModel"],
-): ProviderDraft {
-	return {
-		provider: provider.provider,
-		name: provider.name,
-		apiKey: "",
-		testModelId:
-			defaultModel?.provider === provider.provider ? defaultModel.modelId : (provider.models[0]?.modelId ?? ""),
-	};
-}
-
-const THINKING_LEVELS: readonly ThinkingSelectionView[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-
-function thinkingLevelLabel(level: ThinkingSelectionView): string {
-	return level === "off" ? "Off" : level === "xhigh" ? "XHigh" : `${level.charAt(0).toUpperCase()}${level.slice(1)}`;
-}
 
 export function ModelSettingsPanel({
 	api,
@@ -1158,733 +1027,70 @@ export function ModelSettingsPanel({
 				</dialog>
 			) : null}
 			{draft ? (
-				/* biome-ignore lint/a11y/useKeyWithClickEvents: Only a native dialog backdrop click dismisses here; Escape is handled by onCancel. */
-				<dialog
-					aria-label={t("Configure {{provider}}", { provider: draft.name })}
-					className="model-provider-dialog model-built-in-provider-dialog"
-					onCancel={(event) => {
-						event.preventDefault();
-						requestCloseEditor();
-					}}
-					onClick={(event) => {
-						if (event.target === event.currentTarget) requestCloseEditor();
-					}}
-					ref={providerDialogRef}
-				>
-					<div className="model-provider-dialog-content">
-						<form
-							className="model-provider-editor"
-							onSubmit={(event) => {
-								event.preventDefault();
-								void saveProvider();
-							}}
-						>
-							<header className="model-provider-editor-header">
-								<div>
-									<h2>{draft.name}</h2>
-									<p>
-										{t(
-											"Add the provider API key. Endpoint, protocol, and model catalog are already configured.",
-										)}
-									</p>
-								</div>
-								<div className="model-provider-dialog-heading-actions">
-									{selectedProvider ? (
-										<span className={selectedProvider.auth.configured ? "configured" : ""}>
-											{selectedProvider.auth.configured ? (
-												<CheckCircle aria-hidden="true" size={iconSize.md} />
-											) : (
-												<Key aria-hidden="true" size={iconSize.md} />
-											)}
-											{selectedProvider.auth.configured ? t("Configured") : t("Not configured")}
-										</span>
-									) : null}
-									<button
-										aria-label={t("Close provider settings")}
-										className="model-provider-dialog-close"
-										disabled={busy}
-										onClick={requestCloseEditor}
-										type="button"
-									>
-										<X aria-hidden="true" size={iconSize.xl} />
-									</button>
-								</div>
-							</header>
-
-							{providerNavigation}
-							<div className="model-provider-editor-body">
-								<div
-									className="model-provider-section"
-									role="tabpanel"
-									id={`${fieldId}-connection-panel`}
-									aria-labelledby={`${fieldId}-connection-tab`}
-									hidden={providerSection !== "connection"}
-									inert={providerSection !== "connection"}
-									aria-hidden={providerSection !== "connection"}
-								>
-									{selectedProvider?.auth.configured ? (
-										<div className="model-saved-credential">
-											<span>{t("Saved API key")}</span>
-											<code>••••••••••••</code>
-										</div>
-									) : null}
-									<label className="model-api-key-field">
-										<span>{t("API key")}</span>
-										<input
-											aria-describedby="model-auth-source"
-											autoComplete="off"
-											onChange={(event) => setDraft({ ...draft, apiKey: event.target.value })}
-											placeholder={
-												selectedProvider?.auth.configured
-													? t("Enter a new key to replace the saved credential")
-													: "sk-…"
-											}
-											type="password"
-											value={draft.apiKey}
-										/>
-									</label>
-									<p className="model-auth-source" id="model-auth-source">
-										{selectedProvider?.auth.configured
-											? selectedProvider.auth.source === "environment"
-												? t("Configured by environment: {{source}}", {
-														source: selectedProvider.auth.label ?? t("environment"),
-													})
-												: t("Credential is stored locally by Metis.")
-											: t("This provider is unavailable until credentials are configured.")}
-									</p>
-
-									{selectedProvider?.models.length ? (
-										<label htmlFor={`${fieldId}-test-model`}>
-											<span>{t("Test model")}</span>
-											<MenuSelect
-												id={`${fieldId}-test-model`}
-												ariaLabel={t("Test model")}
-												value={connectionTestModelId}
-												disabled={busy}
-												options={selectedProvider.models.map((model) => ({
-													value: model.modelId,
-													label: model.name,
-												}))}
-												onChange={setConnectionTestModelId}
-											/>
-										</label>
-									) : null}
-									<p className="model-provider-test-hint">
-										{t("Tests use the saved configuration and the model's lowest available reasoning level.")}
-									</p>
-								</div>
-								<div
-									className="model-provider-section"
-									role="tabpanel"
-									id={`${fieldId}-defaults-panel`}
-									aria-labelledby={`${fieldId}-defaults-tab`}
-									hidden={providerSection !== "defaults"}
-									inert={providerSection !== "defaults"}
-									aria-hidden={providerSection !== "defaults"}
-								>
-									{!selectedProvider?.auth.configured ? (
-										<p>{t("Save this provider before choosing a default model.")}</p>
-									) : null}
-
-									{selectedProvider?.auth.configured && selectedProvider.models.length > 0 ? (
-										<div className="model-use-section">
-											<div>
-												<h2>{t("Default model")}</h2>
-												<p>{t("Choose the model and reasoning effort used for new tasks.")}</p>
-											</div>
-											<div className="model-use-row">
-												<label htmlFor={`${fieldId}-select-0`}>
-													<span>{t("Model")}</span>
-													<MenuSelect
-														id={`${fieldId}-select-0`}
-														ariaLabel={t("Default model")}
-														disabled={busy}
-														onChange={(testModelId) => setDraft({ ...draft, testModelId })}
-														options={selectedProvider.models.map((model) => ({
-															value: model.modelId,
-															label: model.name,
-														}))}
-														value={draft.testModelId}
-													/>
-												</label>
-												<label htmlFor={`${fieldId}-select-1`}>
-													<span>{t("Default reasoning")}</span>
-													<MenuSelect
-														id={`${fieldId}-select-1`}
-														ariaLabel={t("Default reasoning")}
-														disabled={busy}
-														onChange={setDefaultThinking}
-														options={defaultThinkingOptions}
-														value={providerDefaultThinking}
-													/>
-												</label>
-												<button
-													className="settings-primary-button"
-													disabled={busy || !draft.testModelId}
-													onClick={saveDefaults}
-													type="button"
-												>
-													{operation === "defaults" ? t("Saving…") : t("Set as default for new tasks")}
-												</button>
-											</div>
-											<div className="general-setting-row">
-												<div className="general-setting-copy">
-													<span>{t("Generate session titles with the model")}</span>
-													<p>
-														{t(
-															"Use the default model to title new sessions. Turning this off uses the first message as the title.",
-														)}
-													</p>
-												</div>
-												<div className="general-setting-control">
-													<label className="web-search-toggle">
-														<span className="sr-only">{t("Generate session titles with the model")}</span>
-														<input
-															aria-checked={settings?.autoSessionTitle ?? true}
-															aria-label={t("Generate session titles with the model")}
-															checked={settings?.autoSessionTitle ?? true}
-															disabled={busy || settings === null}
-															onChange={(event) =>
-																void runUpdate(
-																	{ type: "set_auto_session_title", enabled: event.target.checked },
-																	t("Session title preference saved"),
-																	"defaults",
-																)
-															}
-															role="switch"
-															type="checkbox"
-														/>
-														<span aria-hidden="true" className="web-search-toggle-track" />
-													</label>
-												</div>
-											</div>
-										</div>
-									) : null}
-								</div>
-								<div
-									className="model-provider-section"
-									role="tabpanel"
-									id={`${fieldId}-models-panel`}
-									aria-labelledby={`${fieldId}-models-tab`}
-									hidden={providerSection !== "models"}
-									inert={providerSection !== "models"}
-									aria-hidden={providerSection !== "models"}
-								>
-									{selectedProvider ? (
-										<ModelCatalog key={selectedProvider.provider} models={selectedProvider.models} />
-									) : null}
-								</div>
-							</div>
-							<footer className="model-provider-editor-footer">
-								<div className="settings-form-actions">
-									{selectedProvider?.auth.source === "stored" || selectedProvider?.auth.source === "oauth" ? (
-										<button
-											className="settings-danger-button"
-											disabled={busy}
-											onClick={() => setConfirmRemoval("credentials")}
-											type="button"
-										>
-											{t("Clear credentials")}
-										</button>
-									) : null}
-									{selectedProvider?.auth.configured && selectedProvider.models.length > 0 ? (
-										<button
-											className="settings-secondary-button"
-											disabled={busy || Boolean(draft.apiKey.trim())}
-											onClick={() => void testConnection()}
-											title={t(
-												"Tests the saved key and selected model. Model calls may incur usage charges.",
-											)}
-											type="button"
-										>
-											{operation === "test" ? t("Testing…") : t("Test connection")}
-										</button>
-									) : null}
-									<button
-										className="settings-primary-button"
-										disabled={busy || !serverReady || !draft.apiKey.trim()}
-										type="submit"
-									>
-										{operation === "save" ? t("Saving…") : t("Save API key")}
-									</button>
-								</div>
-								{confirmRemoval === "credentials" ? (
-									<div className="model-removal-confirm" role="alert">
-										<p>{t("Clear the saved key for this provider?")}</p>
-										<button
-											className="settings-secondary-button"
-											type="button"
-											disabled={busy}
-											onClick={() => setConfirmRemoval(null)}
-										>
-											{t("Cancel")}
-										</button>
-										<button
-											className="settings-danger-button"
-											type="button"
-											disabled={busy}
-											onClick={() => {
-												setConfirmRemoval(null);
-												void saveProvider("remove");
-											}}
-										>
-											{t("Confirm clear credentials")}
-										</button>
-									</div>
-								) : null}
-								{draft.apiKey.trim() ? <p>{t("Save the new key before testing the connection.")}</p> : null}
-								{error ? (
-									<p className="settings-action-message error" role="alert">
-										<XCircle aria-hidden="true" size={iconSize.lg} />
-										{error}
-									</p>
-								) : null}
-								{notice ? (
-									<output className="status-paragraph settings-action-message">
-										<CheckCircle aria-hidden="true" size={iconSize.lg} />
-										{notice}
-									</output>
-								) : null}
-							</footer>
-							{testNotice}
-						</form>
-					</div>
-				</dialog>
+				<BuiltinProviderEditor
+					draft={draft}
+					requestCloseEditor={requestCloseEditor}
+					providerDialogRef={providerDialogRef}
+					saveProvider={saveProvider}
+					selectedProvider={selectedProvider}
+					busy={busy}
+					providerNavigation={providerNavigation}
+					fieldId={fieldId}
+					providerSection={providerSection}
+					setDraft={setDraft}
+					connectionTestModelId={connectionTestModelId}
+					setConnectionTestModelId={setConnectionTestModelId}
+					setDefaultThinking={setDefaultThinking}
+					defaultThinkingOptions={defaultThinkingOptions}
+					providerDefaultThinking={providerDefaultThinking}
+					saveDefaults={saveDefaults}
+					operation={operation}
+					settings={settings}
+					runUpdate={runUpdate}
+					setConfirmRemoval={setConfirmRemoval}
+					testConnection={testConnection}
+					serverReady={serverReady}
+					confirmRemoval={confirmRemoval}
+					error={error}
+					notice={notice}
+					testNotice={testNotice}
+				/>
 			) : null}
 			{customDraft ? (
-				/* biome-ignore lint/a11y/useKeyWithClickEvents: Only a native dialog backdrop click dismisses here; Escape is handled by onCancel. */
-				<dialog
-					aria-label={t("Custom provider")}
-					className="model-provider-dialog model-custom-provider-dialog"
-					onCancel={(event) => {
-						event.preventDefault();
-						requestCloseEditor();
-					}}
-					onClick={(event) => {
-						if (event.target === event.currentTarget) requestCloseEditor();
-					}}
-					ref={customDialogRef}
-				>
-					<div className="model-provider-dialog-content">
-						<form
-							className="model-provider-editor"
-							onSubmit={(event) => {
-								event.preventDefault();
-								void saveCustomProvider();
-							}}
-						>
-							<header className="model-provider-editor-header">
-								<div>
-									<h2>{customDraft.provider ? customDraft.name : t("Custom provider")}</h2>
-									<p>{t("Configure the connection, then manage models and defaults.")}</p>
-								</div>
-								<div className="model-provider-dialog-heading-actions">
-									<button
-										aria-label={t("Close provider settings")}
-										className="model-provider-dialog-close"
-										disabled={busy}
-										onClick={requestCloseEditor}
-										type="button"
-									>
-										<X aria-hidden="true" size={iconSize.xl} />
-									</button>
-								</div>
-							</header>
-							{providerNavigation}
-							<div className="model-provider-editor-body">
-								<div
-									className="model-provider-section"
-									role="tabpanel"
-									id={`${fieldId}-connection-panel`}
-									aria-labelledby={`${fieldId}-connection-tab`}
-									hidden={providerSection !== "connection"}
-									inert={providerSection !== "connection"}
-									aria-hidden={providerSection !== "connection"}
-								>
-									<div className="model-custom-provider-fields">
-										<label className="model-api-key-field">
-											<span>{t("Provider name")}</span>
-											<input
-												autoComplete="off"
-												disabled={busy}
-												onChange={(event) => setCustomDraft({ ...customDraft, name: event.target.value })}
-												placeholder="my-provider"
-												type="text"
-												value={customDraft.name}
-											/>
-										</label>
-										<label className="model-api-key-field">
-											<span>{t("Base URL")}</span>
-											<input
-												autoComplete="off"
-												disabled={busy}
-												onChange={(event) =>
-													setCustomDraft({ ...customDraft, baseUrl: event.target.value })
-												}
-												placeholder="https://api.example.com/v1"
-												type="text"
-												value={customDraft.baseUrl}
-											/>
-										</label>
-										<label htmlFor={`${fieldId}-select-2`} className="model-api-key-field">
-											<span>{t("API format")}</span>
-											<MenuSelect
-												id={`${fieldId}-select-2`}
-												ariaLabel={t("API format")}
-												disabled={busy}
-												onChange={(api) => setCustomDraft({ ...customDraft, api })}
-												options={API_FORMATS.map((format) => ({
-													value: format.value,
-													label: t(format.label),
-												}))}
-												value={customDraft.api}
-											/>
-										</label>
-										<label className="model-api-key-field">
-											<span>{t("API key")}</span>
-											<input
-												autoComplete="off"
-												disabled={busy}
-												onChange={(event) => setCustomDraft({ ...customDraft, apiKey: event.target.value })}
-												placeholder="sk-…"
-												type="password"
-												value={customDraft.apiKey}
-											/>
-										</label>
-									</div>
-
-									{customDraft.provider && customDraft.models.length > 0 ? (
-										<label htmlFor={`${fieldId}-test-model`}>
-											<span>{t("Test model")}</span>
-											<MenuSelect
-												id={`${fieldId}-test-model`}
-												ariaLabel={t("Test model")}
-												value={connectionTestModelId}
-												disabled={busy}
-												options={customDraft.models
-													.filter((model) => model.modelId.trim())
-													.map((model) => ({ value: model.modelId, label: model.name || model.modelId }))}
-												onChange={setConnectionTestModelId}
-											/>
-										</label>
-									) : null}
-									<p className="model-provider-test-hint">
-										{t("Tests use the saved configuration and the model's lowest available reasoning level.")}
-									</p>
-								</div>
-								<div
-									className="model-provider-section"
-									role="tabpanel"
-									id={`${fieldId}-models-panel`}
-									aria-labelledby={`${fieldId}-models-tab`}
-									hidden={providerSection !== "models"}
-									inert={providerSection !== "models"}
-									aria-hidden={providerSection !== "models"}
-								>
-									<ModelDiscovery
-										api={api}
-										connection={{
-											...(customDraft.provider ? { provider: customDraft.provider } : {}),
-											baseUrl: customDraft.baseUrl,
-											api: customDraft.api,
-											...(customDraft.apiKey.trim() ? { apiKey: customDraft.apiKey.trim() } : {}),
-										}}
-										configured={Boolean(savedCustom?.auth.configured)}
-										existingIds={customDraft.models.map((model) => model.modelId.trim())}
-										disabled={busy}
-										onAdd={addDiscovered}
-									/>
-									<div className="model-custom-models">
-										<div className="model-custom-models-heading">
-											<span>{t("Models")}</span>
-											<button
-												className="settings-secondary-button"
-												disabled={busy}
-												onClick={() => {
-													const model = newCustomModelDraft();
-													setCustomDraft({ ...customDraft, models: [...customDraft.models, model] });
-													setExpandedModelKey(model.key);
-												}}
-												type="button"
-											>
-												<Plus aria-hidden="true" size={iconSize.md} />
-												{t("Add model")}
-											</button>
-										</div>
-										{customDraft.models.map((model, index) => (
-											<details
-												className="model-custom-model-row"
-												key={model.key}
-												open={expandedModelKey === model.key}
-											>
-												{/* biome-ignore lint/a11y/noStaticElementInteractions: Native summary supports keyboard activation; state limits expansion to one model. */}
-												<summary
-													className="model-custom-model-summary"
-													onClick={(event) => {
-														event.preventDefault();
-														setExpandedModelKey(expandedModelKey === model.key ? null : model.key);
-													}}
-												>
-													<div>
-														<strong>{model.name || model.modelId || t("New model")}</strong>
-														<span>{model.modelId || t("Enter a model ID to get started.")}</span>
-													</div>
-													<CaretRight aria-hidden="true" size={iconSize.md} />
-												</summary>
-												<div className="model-custom-model-detail">
-													<button
-														aria-label={t("Remove model")}
-														className="model-custom-model-remove"
-														disabled={busy || customDraft.models.length === 1}
-														onClick={() => removeCustomModel(index)}
-														type="button"
-													>
-														<Trash aria-hidden="true" size={iconSize.lg} />
-													</button>
-													<div className="model-custom-model-fields model-custom-model-identity">
-														<label>
-															<span>{t("Model ID")}</span>
-															<input
-																autoComplete="off"
-																disabled={busy}
-																onChange={(event) =>
-																	updateCustomModel(index, { ...model, modelId: event.target.value })
-																}
-																placeholder="gpt-5"
-																type="text"
-																value={model.modelId}
-															/>
-														</label>
-														<label>
-															<span>{t("Display name")}</span>
-															<input
-																autoComplete="off"
-																disabled={busy}
-																onChange={(event) =>
-																	updateCustomModel(index, { ...model, name: event.target.value })
-																}
-																placeholder={model.modelId || t("Model name")}
-																type="text"
-																value={model.name}
-															/>
-														</label>
-													</div>
-													<details className="model-advanced-settings">
-														<summary>{t("Advanced model settings")}</summary>
-														<div className="model-custom-model-fields model-custom-model-limits">
-															<label>
-																<span>{t("Context window")}</span>
-																<input
-																	disabled={busy}
-																	min={1}
-																	onChange={(event) =>
-																		updateCustomModel(index, {
-																			...model,
-																			contextWindow: Number(event.target.value),
-																		})
-																	}
-																	type="number"
-																	value={
-																		Number.isFinite(model.contextWindow) ? model.contextWindow : ""
-																	}
-																/>
-															</label>
-															<label>
-																<span>{t("Max output tokens")}</span>
-																<input
-																	disabled={busy}
-																	min={1}
-																	onChange={(event) =>
-																		updateCustomModel(index, {
-																			...model,
-																			maxOutputTokens: Number(event.target.value),
-																		})
-																	}
-																	type="number"
-																	value={
-																		Number.isFinite(model.maxOutputTokens)
-																			? model.maxOutputTokens
-																			: ""
-																	}
-																/>
-															</label>
-														</div>
-														<div className="model-custom-model-options">
-															<label className="model-custom-model-capability">
-																<input
-																	aria-label={t("Image input")}
-																	checked={model.imageInput}
-																	disabled={busy}
-																	onChange={(event) =>
-																		updateCustomModel(index, {
-																			...model,
-																			imageInput: event.target.checked,
-																		})
-																	}
-																	type="checkbox"
-																/>
-																<span>{t("Image input")}</span>
-															</label>
-														</div>
-													</details>
-													<ModelReasoningEditor
-														id={`${fieldId}-reasoning-${model.key}`}
-														model={model}
-														api={customDraft.api}
-														disabled={busy}
-														onChange={(patch) => updateCustomModel(index, { ...model, ...patch })}
-													/>
-												</div>
-											</details>
-										))}
-									</div>
-								</div>
-								<div
-									className="model-provider-section"
-									role="tabpanel"
-									id={`${fieldId}-defaults-panel`}
-									aria-labelledby={`${fieldId}-defaults-tab`}
-									hidden={providerSection !== "defaults"}
-									inert={providerSection !== "defaults"}
-									aria-hidden={providerSection !== "defaults"}
-								>
-									{!customDraft.provider ? (
-										<p>{t("Save this provider before choosing a default model.")}</p>
-									) : null}
-
-									{customDraft.provider && customDirty ? (
-										<p>{t("Save your changes before testing or changing defaults.")}</p>
-									) : null}
-									{customDraft.provider && customDraft.models.length > 0 ? (
-										<div className="model-use-section">
-											<div>
-												<h2>{t("Default model")}</h2>
-												<p>{t("Choose the model and reasoning effort used for new tasks.")}</p>
-											</div>
-											<div className="model-use-row">
-												<label htmlFor={`${fieldId}-select-4`}>
-													<span>{t("Model")}</span>
-													<MenuSelect
-														id={`${fieldId}-select-4`}
-														ariaLabel={t("Default model")}
-														disabled={busy}
-														onChange={(testModelId) => setCustomDraft({ ...customDraft, testModelId })}
-														options={customDraft.models
-															.filter((model) => model.modelId.trim() !== "")
-															.map((model) => ({
-																value: model.modelId,
-																label: model.name || model.modelId,
-															}))}
-														value={customDraft.testModelId || customDraft.models[0]?.modelId}
-													/>
-												</label>
-												<label htmlFor={`${fieldId}-select-5`}>
-													<span>{t("Default reasoning")}</span>
-													<MenuSelect
-														id={`${fieldId}-select-5`}
-														ariaLabel={t("Default reasoning")}
-														disabled={busy}
-														onChange={setDefaultThinking}
-														options={customThinkingOptions}
-														value={customDefaultThinking}
-													/>
-												</label>
-												<button
-													className="settings-primary-button"
-													disabled={busy || customDirty || !customDraft.testModelId}
-													onClick={saveCustomDefaults}
-													type="button"
-												>
-													{operation === "defaults" ? t("Saving…") : t("Set as default for new tasks")}
-												</button>
-											</div>
-										</div>
-									) : null}
-								</div>
-							</div>
-							<footer className="model-provider-editor-footer">
-								{error ? (
-									<p className="settings-action-message error" role="alert">
-										<XCircle aria-hidden="true" size={iconSize.lg} />
-										{error}
-									</p>
-								) : null}
-								{notice ? (
-									<output className="status-paragraph settings-action-message">
-										<CheckCircle aria-hidden="true" size={iconSize.lg} />
-										{notice}
-									</output>
-								) : null}
-								{confirmRemoval === "provider" ? (
-									<div className="model-removal-confirm" role="alert">
-										<p>{t("Remove this custom provider and its model configuration?")}</p>
-										<button
-											className="settings-secondary-button"
-											type="button"
-											disabled={busy}
-											onClick={() => setConfirmRemoval(null)}
-										>
-											{t("Cancel")}
-										</button>
-										<button
-											className="settings-danger-button"
-											type="button"
-											disabled={busy}
-											onClick={() => {
-												setConfirmRemoval(null);
-												void removeCustomProvider();
-											}}
-										>
-											{t("Confirm remove provider")}
-										</button>
-									</div>
-								) : null}
-								<div className="settings-form-actions">
-									{customDraft.provider && providerSection === "connection" ? (
-										<button
-											className="settings-danger-button"
-											disabled={busy}
-											onClick={() => setConfirmRemoval("provider")}
-											type="button"
-										>
-											{t("Remove provider")}
-										</button>
-									) : null}
-									{providerSection === "connection" && customDraft.provider && connectionTestModelId ? (
-										<button
-											className="settings-secondary-button"
-											disabled={busy || customDirty}
-											onClick={() => void testCustomConnection()}
-											title={t("Tests the saved configuration. Model calls may incur usage charges.")}
-											type="button"
-										>
-											{operation === "test" ? t("Testing…") : t("Test connection")}
-										</button>
-									) : null}
-									{providerSection === "defaults" && !customDirty ? (
-										<button
-											className="settings-secondary-button"
-											type="button"
-											disabled={busy}
-											onClick={requestCloseEditor}
-										>
-											{t("Close")}
-										</button>
-									) : (
-										<button
-											className="settings-primary-button"
-											disabled={busy || !serverReady || !customDirty}
-											type="submit"
-										>
-											{operation === "save" ? t("Saving…") : t("Save provider")}
-										</button>
-									)}
-								</div>
-							</footer>
-							{testNotice}
-						</form>
-					</div>
-				</dialog>
+				<CustomProviderEditor
+					requestCloseEditor={requestCloseEditor}
+					customDialogRef={customDialogRef}
+					saveCustomProvider={saveCustomProvider}
+					customDraft={customDraft}
+					busy={busy}
+					providerNavigation={providerNavigation}
+					fieldId={fieldId}
+					providerSection={providerSection}
+					setCustomDraft={setCustomDraft}
+					connectionTestModelId={connectionTestModelId}
+					setConnectionTestModelId={setConnectionTestModelId}
+					api={api}
+					savedCustom={savedCustom}
+					addDiscovered={addDiscovered}
+					setExpandedModelKey={setExpandedModelKey}
+					expandedModelKey={expandedModelKey}
+					removeCustomModel={removeCustomModel}
+					updateCustomModel={updateCustomModel}
+					customDirty={customDirty}
+					setDefaultThinking={setDefaultThinking}
+					customThinkingOptions={customThinkingOptions}
+					customDefaultThinking={customDefaultThinking}
+					saveCustomDefaults={saveCustomDefaults}
+					operation={operation}
+					error={error}
+					notice={notice}
+					confirmRemoval={confirmRemoval}
+					setConfirmRemoval={setConfirmRemoval}
+					removeCustomProvider={removeCustomProvider}
+					testCustomConnection={testCustomConnection}
+					serverReady={serverReady}
+					testNotice={testNotice}
+				/>
 			) : null}
 			{error && !draft && !customDraft ? (
 				<p className="settings-action-message error" role="alert">

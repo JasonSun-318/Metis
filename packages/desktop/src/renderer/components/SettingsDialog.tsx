@@ -270,6 +270,7 @@ export function SettingsDialog({
 								<button
 									aria-current={isActive ? "page" : undefined}
 									className={`settings-nav-item ${isActive ? "active" : ""}`}
+									data-settings-page={id}
 									key={id}
 									onClick={() => {
 										navigate(id);
