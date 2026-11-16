@@ -29,8 +29,8 @@ const BIOME_FILE = /\.(?:[cm]?ts|tsx|mjs)$/i;
 const BIOME_EXCLUDED_FILE = /(?:\.generated\.[cm]?ts|\.models\.[cm]?ts|(?:^|\/)test-sessions\.ts)$/;
 const TSCONFIG_FILE = /^tsconfig.*\.json$/i;
 const ROOT_MANIFEST_FILES = new Set(["package.json", "package-lock.json"]);
-const DESKTOP_PREFIXES = ["packages/desktop/", "packages/app-protocol/"];
-const BROWSER_SMOKE_PREFIXES = ["packages/ai/", "packages/agent/"];
+const DESKTOP_PREFIXES = ["packages/desktop/", "packages/app-protocol/", "packages/bot/"];
+const BROWSER_SMOKE_PREFIXES = ["packages/ai/", "packages/agent/", "packages/bot/"];
 
 /**
  * Files whose change can invalidate one of the fast-lane checks. Anything else

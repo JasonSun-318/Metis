@@ -613,3 +613,21 @@ describe("Composer context usage ring", () => {
 		await act(async () => root.unmount());
 	});
 });
+
+describe("Composer bot interaction", () => {
+	it("reports focused, typing, and inactive states from the real editor", async () => {
+		const onInteractionChange = vi.fn();
+		const { root, editor } = await mountComposer({ onInteractionChange });
+		expect(onInteractionChange).toHaveBeenLastCalledWith("inactive");
+
+		await act(async () => editor.focus());
+		expect(onInteractionChange).toHaveBeenLastCalledWith("focused");
+		await act(async () => type(editor, "hello"));
+		expect(onInteractionChange).toHaveBeenLastCalledWith("typing");
+		await act(async () => type(editor, ""));
+		expect(onInteractionChange).toHaveBeenLastCalledWith("focused");
+		await act(async () => editor.blur());
+		expect(onInteractionChange).toHaveBeenLastCalledWith("inactive");
+		await act(async () => root.unmount());
+	});
+});

@@ -25,6 +25,7 @@ export const BUILD_TASKS = [
 	{ name: "@metis/tui", dependencies: [] },
 	{ name: "@metis/ai", dependencies: [], offlineScript: "build:offline" },
 	{ name: "@metis/app-protocol", dependencies: [] },
+	{ name: "@metis/bot", dependencies: [] },
 	{ name: "@metis/agent-core", dependencies: ["@metis/ai"] },
 	{ name: "@metis/coding-agent", dependencies: ["@metis/tui", "@metis/ai", "@metis/agent-core"] },
 	{ name: "@metis/app-server", dependencies: ["@metis/app-protocol", "@metis/coding-agent"] },

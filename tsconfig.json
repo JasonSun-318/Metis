@@ -18,6 +18,8 @@
 			"@metis/app-protocol/*": ["./packages/app-protocol/src/*"],
 			"@metis/app-server": ["./packages/app-server/src/index.ts"],
 			"@metis/app-server/*": ["./packages/app-server/src/*"],
+			"@metis/bot": ["./packages/bot/src/index.ts"],
+			"@metis/bot/*": ["./packages/bot/src/*"],
 			"@metis/coding-agent": ["./packages/coding-agent/src/index.ts"],
 			"@metis/coding-agent/host": ["./packages/coding-agent/src/host.ts"],
 			"@metis/coding-agent/hooks": ["./packages/coding-agent/src/core/hooks/index.ts"],
@@ -28,5 +30,11 @@
 		}
 	},
 	"include": ["packages/*/src/**/*", "packages/*/test/**/*", "packages/coding-agent/examples/**/*", "scripts/bench-prompt-cache.ts", "scripts/inspect-prompt-cache.ts"],
-	"exclude": ["**/dist/**", "packages/desktop/**", "packages/coding-agent/examples/extensions/gondolin/**"]
+	"exclude": [
+		"**/dist/**",
+		"packages/desktop/**",
+		"packages/bot/src/svg.ts",
+		"packages/bot/test/svg.test.ts",
+		"packages/coding-agent/examples/extensions/gondolin/**"
+	]
 }

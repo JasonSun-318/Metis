@@ -10,13 +10,15 @@ Metis is an extensible general-purpose agent foundation for terminal and applica
 - `@metis/tui`: terminal UI components
 - `@metis/app-protocol`: runtime-independent request, response, and event contracts
 - `@metis/app-server`: recoverable multi-session application server
+- `@metis/bot`: runtime-independent bot activity direction and SVG presentation
 - `@metis/desktop`: Electron shell and React application
 
 ## Architecture and code conventions
 
 The runtime builds upward through `ai → agent-core → coding-agent → app-server`,
 with `tui` providing terminal components to `coding-agent`. Application clients share
-`app-protocol` contracts. The app-server integrates through the public
+`app-protocol` contracts. The shared `@metis/bot` package owns activity direction independently of any UI runtime.
+The app-server integrates through the public
 `@metis/coding-agent/host` entry point; desktop communicates with the app-server
 through its transport and protocol rather than importing runtime implementation.
 

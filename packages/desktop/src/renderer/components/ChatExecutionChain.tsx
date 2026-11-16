@@ -5,7 +5,6 @@ import { CaretRight, CheckCircle, CircleNotch, ClockCounterClockwise, TerminalWi
 import { iconSize } from "../ui/icon-size.ts";
 import { PermissionReceipt } from "./ConversationInteractionCards.tsx";
 import { Markdown } from "./Markdown.tsx";
-import { TurnRuntimeStatus } from "./TurnRuntimeStatus.tsx";
 import {
 	actionSummary,
 	commandText,
@@ -82,8 +81,6 @@ export function ChatExecutionChain({
 	items,
 	results,
 	running,
-	startedAt,
-	runId,
 	waitingForAnswer,
 	retry,
 	replyVisible,
@@ -92,8 +89,6 @@ export function ChatExecutionChain({
 	readonly items: readonly ItemView[];
 	readonly results: ReadonlyMap<string, ToolResultBlock>;
 	readonly running: boolean;
-	readonly startedAt?: string;
-	readonly runId?: string;
 	readonly waitingForAnswer: boolean;
 	readonly retry?: TranscriptTurnProps["retry"];
 	readonly replyVisible?: boolean;
@@ -184,17 +179,6 @@ export function ChatExecutionChain({
 						</div>
 					</div>
 				</details>
-			)}
-			{running && (
-				<TurnRuntimeStatus
-					items={items}
-					running
-					retry={retry}
-					startedAt={startedAt}
-					runId={runId}
-					waitingForAnswer={waitingForAnswer}
-					replyVisible={replyVisible}
-				/>
 			)}
 		</>
 	);

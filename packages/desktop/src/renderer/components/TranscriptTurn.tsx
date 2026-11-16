@@ -18,6 +18,7 @@ import { MessageAnnotations } from "./MessageAnnotations.tsx";
 import { MessageAttachments } from "./MessageAttachments.tsx";
 import { MessageFileSelections } from "./MessageFileSelections.tsx";
 import { MessageOrigin } from "./MessageOrigin.tsx";
+import { SessionBotPresence } from "./SessionBotPresence.tsx";
 import { TurnRuntimeStatus } from "./TurnRuntimeStatus.tsx";
 import { buildTurnPresentation, messageText, type ToolCallBlock } from "./transcript-turn-model.ts";
 import { sameTurnProps, type TranscriptTurnProps } from "./transcript-turn-props.ts";
@@ -82,6 +83,10 @@ export const TranscriptTurn = memo(function TranscriptTurn({
 	retry,
 	startedAt,
 	runId,
+	botActive = false,
+	answerActionsVisible = false,
+	composerInteraction = "inactive",
+	turn,
 	onFork,
 	onCopy,
 	onJumpToQuote,
@@ -215,8 +220,6 @@ export const TranscriptTurn = memo(function TranscriptTurn({
 							items={items}
 							results={results}
 							running={index === activeActivityIndex}
-							startedAt={startedAt}
-							runId={runId}
 							retry={retry}
 							waitingForAnswer={waitingForAnswer}
 							replyVisible={final?.state === "streaming"}
@@ -233,7 +236,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
 				/>
 			) : null}
 			{final && final.state === "completed" && (onFork || (onCopy && finalCopyText.trim() !== "")) && (
-				<div className="turn-actions">
+				<div className={`turn-actions turn-answer-actions${answerActionsVisible ? " is-latest" : ""}`}>
 					{onFork && (
 						<button
 							aria-label={t("Fork conversation")}
@@ -248,7 +251,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
 					{onCopy && finalCopyText.trim() !== "" && <TurnCopyButton onCopy={onCopy} text={finalCopyText} />}
 				</div>
 			)}
-			{runtimeRunning && activeActivityIndex < 0 && (
+			{runtimeRunning && !botActive && (
 				<TurnRuntimeStatus
 					items={items}
 					running
@@ -258,6 +261,9 @@ export const TranscriptTurn = memo(function TranscriptTurn({
 					waitingForAnswer={waitingForAnswer}
 					replyVisible={final?.state === "streaming"}
 				/>
+			)}
+			{botActive && (
+				<SessionBotPresence items={items} running={runtimeRunning} interaction={composerInteraction} turn={turn} />
 			)}
 		</>
 	);

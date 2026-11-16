@@ -12,7 +12,7 @@ const importScript = fileURLToPath(new URL("../check-ts-relative-imports.mjs", i
 function check(t, script, file, source) {
 	const root = mkdtempSync(join(tmpdir(), "metis-architecture-test-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
-	for (const pkg of ["ai", "agent", "tui", "app-protocol", "coding-agent", "app-server", "desktop"]) {
+	for (const pkg of ["ai", "agent", "tui", "app-protocol", "bot", "coding-agent", "app-server", "desktop"]) {
 		mkdirSync(join(root, "packages", pkg, "src"), { recursive: true });
 		mkdirSync(join(root, "packages", pkg, "test"));
 		if (pkg === "desktop") mkdirSync(join(root, "packages", pkg, "e2e"));
@@ -23,11 +23,13 @@ function check(t, script, file, source) {
 				exports:
 					pkg === "ai"
 						? { ".": "./dist/index.js", "./compat": "./dist/compat.js", "./providers/*": "./dist/providers/*.js" }
-						: pkg === "coding-agent"
-							? { ".": "./dist/index.js", "./host": "./dist/host.js" }
-							: pkg === "agent"
-								? { ".": "./dist/index.js", "./harness": "./dist/harness.js" }
-								: { ".": "./dist/index.js" },
+						: pkg === "bot"
+							? { ".": "./dist/index.js", "./svg": "./dist/svg.js", "./engine/*": "./dist/engine/*" }
+							: pkg === "coding-agent"
+								? { ".": "./dist/index.js", "./host": "./dist/host.js" }
+								: pkg === "agent"
+									? { ".": "./dist/index.js", "./harness": "./dist/harness.js" }
+									: { ".": "./dist/index.js" },
 			}),
 		);
 	}
@@ -54,6 +56,7 @@ const forbiddenImports = [
 	["packages/desktop/src/shared/example.ts", 'export { state } from "../renderer/store.ts";'],
 	["packages/app-protocol/src/example.ts", 'import type { Stats } from "node:fs";'],
 	["packages/app-server/src/example.ts", 'import { internal } from "@metis/coding-agent/host/internal";'],
+	["packages/bot/src/example.ts", 'import { AppServer } from "@metis/app-server";'],
 	["packages/ai/src/example.ts", 'import { agent } from "../../agent/src/index.ts";'],
 	["packages/desktop/test/example.tsx", 'type Server = import("@metis/app-server").Server;'],
 	["packages/desktop/e2e/example.spec.ts", 'import { server } from "@metis/app-server";'],
@@ -81,7 +84,10 @@ const allowedImports = [
 	["packages/agent/test/public-api-types.test.ts", 'import type { Harness } from "@metis/agent-core/harness";'],
 	["packages/ai/src/example.ts", 'import { local } from "../..hidden/local.ts";'],
 	["packages/app-server/src/example.ts", 'import { createRuntime } from "@metis/coding-agent/host";'],
+	["packages/bot/src/svg.ts", 'import { STATE_IDS } from "@metis/bot/engine/catalog.js";'],
 	["packages/desktop/src/renderer/example.tsx", 'import type { ClientResult } from "@metis/app-protocol";'],
+	["packages/desktop/src/renderer/example.tsx", 'import { BotDirector } from "@metis/bot";'],
+	["packages/desktop/src/renderer/example.tsx", 'import "@metis/bot/svg";'],
 	["packages/desktop/src/main/example.ts", 'import { readFile } from "node:fs/promises";'],
 	["packages/desktop/src/shared/example.ts", 'import { api } from "./";'],
 	["packages/app-protocol/src/example.ts", 'import { Type } from "typebox";'],

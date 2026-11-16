@@ -1,4 +1,5 @@
 import type { ClientParams, McpServerSummaryView, SkillSummaryView } from "@metis/app-protocol";
+import type { BotComposerInteraction } from "@metis/bot";
 import {
 	type FormEvent,
 	type KeyboardEvent as ReactKeyboardEvent,
@@ -72,6 +73,7 @@ interface ComposerProps {
 	readonly editingQueued?: boolean;
 	readonly onCancelQueuedEdit?: () => void;
 	readonly onDraftChange?: (hasDraft: boolean) => void;
+	readonly onInteractionChange?: (interaction: BotComposerInteraction) => void;
 	readonly commandPanel?: ReactNode;
 	readonly commandPanelClosing?: boolean;
 	readonly commandRequest?: { readonly id: number; readonly open: boolean };
@@ -119,6 +121,7 @@ export function Composer({
 	editingQueued = false,
 	onCancelQueuedEdit,
 	onDraftChange,
+	onInteractionChange,
 	commandPanel,
 	commandPanelClosing,
 	commandRequest,
@@ -161,6 +164,7 @@ export function Composer({
 	const fileSelections = useFileSelections();
 	const conversationQuotes = useConversationQuotes();
 	const [hasInput, setHasInput] = useState(false);
+	const [inputFocused, setInputFocused] = useState(false);
 	const {
 		attachments,
 		attachmentsRef,
@@ -216,9 +220,13 @@ export function Composer({
 	const quoteDraftCount = (conversationQuotes?.drafts ?? []).filter(
 		(item) => item.sessionId === selectionSessionId,
 	).length;
+	const hasDraft = hasInput || attachments.length > 0 || selectedDraftCount > 0 || quoteDraftCount > 0;
 	useEffect(() => {
-		onDraftChange?.(hasInput || attachments.length > 0 || selectedDraftCount > 0 || quoteDraftCount > 0);
-	}, [attachments.length, hasInput, onDraftChange, quoteDraftCount, selectedDraftCount]);
+		onDraftChange?.(hasDraft);
+	}, [hasDraft, onDraftChange]);
+	useEffect(() => {
+		onInteractionChange?.(hasDraft ? "typing" : inputFocused ? "focused" : "inactive");
+	}, [hasDraft, inputFocused, onInteractionChange]);
 
 	const consumedPrefillId = useRef<number | null>(null);
 	const untouchedPrefillText = useRef<string | null>(null);
@@ -516,6 +524,12 @@ export function Composer({
 				<form
 					className={`composer composer-${appearance}${awaitingAnswer ? " is-awaiting-answer" : ""}${inputBlocked ? " is-awaiting-interaction" : ""}`}
 					ref={formRef}
+					onFocusCapture={() => setInputFocused(true)}
+					onBlurCapture={(event) => {
+						const nextTarget = event.relatedTarget;
+						if (!(nextTarget instanceof Node) || !event.currentTarget.contains(nextTarget))
+							setInputFocused(false);
+					}}
 					onDragOver={(event) => event.preventDefault()}
 					onDrop={handleDrop}
 					onPaste={handlePaste}

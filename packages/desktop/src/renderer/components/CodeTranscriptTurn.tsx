@@ -26,6 +26,7 @@ import { MessageAnnotations } from "./MessageAnnotations.tsx";
 import { MessageAttachments } from "./MessageAttachments.tsx";
 import { MessageFileSelections } from "./MessageFileSelections.tsx";
 import { MessageOrigin } from "./MessageOrigin.tsx";
+import { SessionBotPresence } from "./SessionBotPresence.tsx";
 import { CodeChangeCounts, codeStepCounts, ToolCodeChanges } from "./ToolCodeChanges.tsx";
 import { TurnCopyButton } from "./TranscriptTurn.tsx";
 import { TurnRuntimeStatus } from "./TurnRuntimeStatus.tsx";
@@ -310,6 +311,10 @@ export const CodeTranscriptTurn = memo(function CodeTranscriptTurn({
 	retry,
 	startedAt,
 	runId,
+	botActive = false,
+	answerActionsVisible = false,
+	composerInteraction = "inactive",
+	turn,
 	onFork,
 	onCopy,
 	onJumpToQuote,
@@ -453,7 +458,7 @@ export const CodeTranscriptTurn = memo(function CodeTranscriptTurn({
 				/>
 			) : null}
 			{final && final.state === "completed" && (onFork || (onCopy && finalCopyText.trim() !== "")) && (
-				<div className="turn-actions">
+				<div className={`turn-actions turn-answer-actions${answerActionsVisible ? " is-latest" : ""}`}>
 					{onFork && (
 						<button
 							aria-label={t("Fork conversation")}
@@ -468,7 +473,7 @@ export const CodeTranscriptTurn = memo(function CodeTranscriptTurn({
 					{onCopy && finalCopyText.trim() !== "" && <TurnCopyButton onCopy={onCopy} text={finalCopyText} />}
 				</div>
 			)}
-			{running && (
+			{running && !botActive && (
 				<TurnRuntimeStatus
 					items={items}
 					running
@@ -478,6 +483,9 @@ export const CodeTranscriptTurn = memo(function CodeTranscriptTurn({
 					waitingForAnswer={waitingForAnswer}
 					replyVisible={final?.state === "streaming"}
 				/>
+			)}
+			{botActive && (
+				<SessionBotPresence items={items} running={running} interaction={composerInteraction} turn={turn} />
 			)}
 		</>
 	);

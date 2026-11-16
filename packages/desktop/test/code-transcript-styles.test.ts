@@ -89,10 +89,17 @@ describe("Code transcript visual contract", () => {
 		expect(preview.overflow).toBe("auto");
 	});
 
-	it("hides fork and copy actions until the message is hovered", () => {
+	it("keeps only the latest answer actions visible before hover", () => {
 		expect(rule(".turn-actions").opacity).toBe("0");
+		expect(rule(".turn-answer-actions").position).toBe("static");
+		expect(rule(".turn-answer-actions.is-latest").opacity).toBe("1");
+		expect(rule(".turn-answer-actions.is-latest").pointerEvents).toBe("auto");
 		expect(css).toContain(".turn-user:hover .turn-actions, .code-turn-user:hover .turn-actions");
 		expect(css).toContain("[data-transcript-answer]:hover ~ .turn-actions");
+		expect(css).toContain(".transcript-turn:hover .turn-answer-actions");
+		expect(css).toContain(".code-transcript-turn:hover .turn-answer-actions");
+		expect(css).toContain(".transcript-turn:focus-within .turn-answer-actions");
+		expect(css).toContain(".code-transcript-turn:focus-within .turn-answer-actions");
 		expect(css).toContain(".turn-actions:focus-within");
 	});
 

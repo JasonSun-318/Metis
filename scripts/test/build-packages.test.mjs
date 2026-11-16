@@ -5,7 +5,7 @@ import { BUILD_TASKS, buildScriptFor, buildTiers } from "../build-packages.mjs";
 test("build tiers respect every declared dependency", () => {
 	const tiers = buildTiers();
 	assert.equal(tiers.length, 4);
-	assert.deepEqual([...tiers[0]].sort(), ["@metis/ai", "@metis/app-protocol", "@metis/tui"]);
+	assert.deepEqual([...tiers[0]].sort(), ["@metis/ai", "@metis/app-protocol", "@metis/bot", "@metis/tui"]);
 	assert.deepEqual(tiers[1], ["@metis/agent-core"]);
 	assert.deepEqual(tiers[2], ["@metis/coding-agent"]);
 	assert.deepEqual(tiers[3], ["@metis/app-server"]);

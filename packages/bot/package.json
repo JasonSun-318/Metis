@@ -1,0 +1,31 @@
+{
+	"name": "@metis/bot",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Runtime-independent activity direction and SVG presentation for the Metis bot",
+	"type": "module",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"import": "./dist/index.js"
+		},
+		"./svg": {
+			"types": "./dist/svg.d.ts",
+			"import": "./dist/svg.js"
+		},
+		"./engine/*": "./dist/engine/*"
+	},
+	"scripts": {
+		"clean": "shx rm -rf dist",
+		"build": "npm run clean && tsgo -p tsconfig.build.json && shx cp -r src/engine dist/",
+		"test": "vitest --run"
+	},
+	"devDependencies": {
+		"@types/node": "22.19.19",
+		"shx": "0.4.0",
+		"vitest": "4.1.9"
+	},
+	"engines": {
+		"node": ">=22.19.0"
+	}
+}

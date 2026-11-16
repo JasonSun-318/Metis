@@ -1,4 +1,5 @@
-import type { ItemView, PlanView, RetryStatusView, SessionDeliveredFileView } from "@metis/app-protocol";
+import type { ItemView, PlanView, RetryStatusView, SessionDeliveredFileView, TurnView } from "@metis/app-protocol";
+import type { BotComposerInteraction } from "@metis/bot";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -16,10 +17,10 @@ import {
 } from "./ConversationInteractionCards.tsx";
 import { ConversationNavigation, type ConversationNavigationEntry } from "./ConversationNavigation.tsx";
 import { PlanCard } from "./PlanCard.tsx";
+import { SessionBotPresence } from "./SessionBotPresence.tsx";
 import { TranscriptQuoteSelection } from "./TranscriptQuoteSelection.tsx";
 import { TranscriptTurn } from "./TranscriptTurn.tsx";
-import { TurnRuntimeStatus } from "./TurnRuntimeStatus.tsx";
-import { isInternalAgentCoordinationItem, messageText } from "./transcript-turn-model.ts";
+import { buildTurnPresentation, isInternalAgentCoordinationItem, messageText } from "./transcript-turn-model.ts";
 
 interface TranscriptProps {
 	readonly interactions?: ConversationInteractions;
@@ -28,8 +29,10 @@ interface TranscriptProps {
 	readonly submittedTurnId?: string;
 	readonly submittedMessageId?: string;
 	readonly waitingForAnswer?: boolean;
+	readonly composerInteraction?: BotComposerInteraction;
 	readonly retry?: RetryStatusView;
 	readonly activeTurnId?: string | null;
+	readonly turnsById?: ReadonlyMap<string, TurnView>;
 	readonly activeRunId?: string;
 	readonly activeTurnStartedAt?: string;
 	readonly appearance: WorkMode;
@@ -116,8 +119,10 @@ export function Transcript({
 	submittedTurnId,
 	submittedMessageId,
 	waitingForAnswer = false,
+	composerInteraction = "inactive",
 	retry,
 	activeTurnId,
+	turnsById,
 	activeRunId,
 	activeTurnStartedAt,
 	appearance,
@@ -204,7 +209,7 @@ export function Transcript({
 	const scrollIntent = useRef(0);
 	const consumedSubmission = useRef<string | undefined>(undefined);
 	const previousSessionId = useRef<string | undefined>(undefined);
-	const [hasNewItems, setHasNewItems] = useState(false);
+	const [showLatestButton, setShowLatestButton] = useState(false);
 	const [activeNavigationIndex, setActiveNavigationIndex] = useState(0);
 	const [pendingJump, setPendingJump] = useState<string | null>(null);
 	const beginManualScroll = useCallback(() => {
@@ -226,6 +231,44 @@ export function Transcript({
 			rows.push({ key: "pending-interactions", itemIds: [] });
 		return rows;
 	}, [appearance, itemIds, itemsById, boundInteractions]);
+	const latestAnswerActionsTurnKey = useMemo(() => {
+		for (let index = transcript.length - 1; index >= 0; index -= 1) {
+			const row = transcript[index]!;
+			if (row.itemIds.length === 0) continue;
+			const items = row.itemIds.flatMap((id) => {
+				const item = itemsById.get(id);
+				return item ? [item] : [];
+			});
+			if (buildTurnPresentation(items).final?.state === "completed") return row.key;
+		}
+		return undefined;
+	}, [itemsById, transcript]);
+	const activeTurnHasRow =
+		activeTurnId != null &&
+		transcript.some((row) => row.itemIds.some((id) => itemsById.get(id)?.turnId === activeTurnId));
+	const virtualRows = useMemo(
+		() =>
+			activeTurnId != null && !activeTurnHasRow
+				? [...transcript, { key: "session-bot-presence", itemIds: [] }]
+				: transcript,
+		[activeTurnHasRow, activeTurnId, transcript],
+	);
+	const botHostKey = [...transcript].reverse().find((row) => row.itemIds.length > 0)?.key;
+	const botItems = useMemo(() => {
+		for (let index = transcript.length - 1; index >= 0; index -= 1) {
+			const row = transcript[index]!;
+			if (row.itemIds.length === 0) continue;
+			return row.itemIds.flatMap((id) => {
+				const item = itemsById.get(id);
+				return item ? [item] : [];
+			});
+		}
+		return [];
+	}, [itemsById, transcript]);
+	const botTurnId = botItems.find((item) => item.turnId)?.turnId ?? activeTurnId ?? undefined;
+	const botTurn = botTurnId ? turnsById?.get(botTurnId) : undefined;
+	const botRunning =
+		activeTurnId != null && (botItems.length === 0 || botItems.some((item) => item.turnId === activeTurnId));
 	const pendingRows = transcript.flatMap((row, index) => {
 		const calls = new Set(
 			row.itemIds.flatMap(
@@ -239,9 +282,6 @@ export function Transcript({
 			? [index]
 			: [];
 	});
-	const activeTurnHasRow =
-		activeTurnId != null &&
-		transcript.some((row) => row.itemIds.some((id) => itemsById.get(id)?.turnId === activeTurnId));
 	const navigation = useMemo<ConversationNavigationEntry[]>(
 		() =>
 			!showNavigation
@@ -269,11 +309,12 @@ export function Transcript({
 		[showNavigation, transcript, itemsById],
 	);
 	const virtualizer = useVirtualizer({
-		count: transcript.length,
-		// Keep active forms mounted while reading history so focus, drafts and in-flight submissions survive virtualization.
-		rangeExtractor: (range) => [...new Set([...defaultRangeExtractor(range), ...pendingRows])].sort((a, b) => a - b),
+		count: virtualRows.length,
+		// Keep active forms and the session bot mounted while reading history.
+		rangeExtractor: (range) =>
+			[...new Set([...defaultRangeExtractor(range), ...pendingRows, virtualRows.length - 1])].sort((a, b) => a - b),
 		getScrollElement: () => scrollRef.current,
-		getItemKey: (index) => transcript[index]!.key,
+		getItemKey: (index) => virtualRows[index]!.key,
 		estimateSize: () => 128,
 		overscan: 8,
 		initialRect: { width: 760, height: 640 },
@@ -283,7 +324,7 @@ export function Transcript({
 	const jumpToMessage = (entry: ConversationNavigationEntry) => {
 		scrollIntent.current += 1;
 		followLatest.current = false;
-		setHasNewItems(false);
+		setShowLatestButton(false);
 		setPendingJump(entry.itemId);
 		setActiveNavigationIndex(navigation.findIndex((candidate) => candidate.itemId === entry.itemId));
 		virtualizer.scrollToIndex(entry.rowIndex, { align: "start" });
@@ -350,7 +391,7 @@ export function Transcript({
 			previousSessionId.current = lastItem?.sessionId;
 			previousScrollTop.current = 0;
 			followLatest.current = true;
-			setHasNewItems(false);
+			setShowLatestButton(false);
 			setActiveNavigationIndex(0);
 			setPendingJump(null);
 			setQuoteJump(null);
@@ -362,34 +403,27 @@ export function Transcript({
 			consumedSubmission.current = submittedIdentity;
 			scrollIntent.current += 1;
 			followLatest.current = true;
-			setHasNewItems(false);
+			setShowLatestButton(false);
 			setPendingJump(null);
 			setQuoteJump(null);
 		}
 		const scroll = scrollRef.current;
 		if (!scroll || !lastItem || transcript.length === 0) return;
 		if (!followLatest.current || railDragging.current) {
-			if (activeTurnId != null || boundInteractions?.requests.length) setHasNewItems(true);
+			setShowLatestButton(true);
 			return;
 		}
 		const frame = requestAnimationFrame(() => {
 			if (followLatest.current && !railDragging.current)
-				virtualizer.scrollToIndex(transcript.length - 1, { align: "end" });
+				virtualizer.scrollToIndex(virtualRows.length - 1, { align: "end" });
 		});
 		return () => cancelAnimationFrame(frame);
-	}, [
-		lastItem,
-		activeTurnId,
-		transcript.length,
-		virtualizer,
-		boundInteractions?.requests,
-		submittedUser,
-		submittedIdentity,
-	]);
+	}, [lastItem, virtualRows.length, virtualizer, submittedUser, submittedIdentity, transcript.length]);
 	useLayoutEffect(() => {
 		const scroll = scrollRef.current;
 		if (!scroll) return;
 		const observer = new ResizeObserver(() => {
+			const restoringHiddenPosition = hiddenScrollTop.current !== null;
 			if (scroll.clientHeight === 0 && scroll.scrollHeight === 0) {
 				// A hidden workspace clears the browser's scroll geometry without a user scroll.
 				hiddenScrollTop.current ??= previousScrollTop.current;
@@ -401,6 +435,15 @@ export function Transcript({
 				if (!followLatest.current && !railDragging.current) scroll.scrollTop = top;
 			}
 			if (followLatest.current && !railDragging.current) scroll.scrollTop = scroll.scrollHeight;
+			if (
+				!restoringHiddenPosition &&
+				!railDragging.current &&
+				shouldFollowTranscript(scroll.scrollHeight, scroll.scrollTop, scroll.clientHeight)
+			) {
+				followLatest.current = true;
+				previousScrollTop.current = scroll.scrollTop;
+				setShowLatestButton(false);
+			}
 		});
 		observer.observe(scroll);
 		if (scrollContentRef.current) observer.observe(scrollContentRef.current);
@@ -410,10 +453,10 @@ export function Transcript({
 	const scrollToLatest = () => {
 		scrollIntent.current += 1;
 		followLatest.current = true;
-		setHasNewItems(false);
+		setShowLatestButton(false);
 		setPendingJump(null);
 		setQuoteJump(null);
-		virtualizer.scrollToIndex(transcript.length - 1, { align: "end" });
+		virtualizer.scrollToIndex(virtualRows.length - 1, { align: "end" });
 	};
 	const loadOlderAtTop = useCallback(
 		async (scroll: HTMLDivElement, requested = false) => {
@@ -491,7 +534,7 @@ export function Transcript({
 			virtualizer.scrollToOffset(Math.max(0, Math.min(scroll.scrollHeight - scroll.clientHeight, offset)));
 			if (!railDragging.current) {
 				followLatest.current = shouldFollowTranscript(scroll.scrollHeight, scroll.scrollTop, scroll.clientHeight);
-				if (followLatest.current) setHasNewItems(false);
+				if (followLatest.current) setShowLatestButton(false);
 				if (scroll.scrollTop <= 48) void loadOlderAtTop(scroll);
 			}
 		},
@@ -509,7 +552,7 @@ export function Transcript({
 			const scroll = scrollRef.current;
 			if (!wasDragging || !scroll) return;
 			followLatest.current = shouldFollowTranscript(scroll.scrollHeight, scroll.scrollTop, scroll.clientHeight);
-			if (followLatest.current) setHasNewItems(false);
+			if (followLatest.current) setShowLatestButton(false);
 			if (scroll.scrollTop <= 48) void loadOlderAtTop(scroll);
 		},
 		[beginManualScroll, lastItem?.sessionId, loadOlderAtTop],
@@ -518,7 +561,7 @@ export function Transcript({
 	const jumpToQuote = useCallback((itemId: string, liveItemId?: string) => {
 		scrollIntent.current += 1;
 		followLatest.current = false;
-		setHasNewItems(false);
+		setShowLatestButton(false);
 		setQuoteNotice("");
 		quoteRequestedCount.current = null;
 		setQuoteJump(liveItemId && liveItemId !== itemId ? [itemId, liveItemId] : [itemId]);
@@ -559,9 +602,9 @@ export function Transcript({
 	const rows =
 		measuredRows.length > 0
 			? measuredRows
-			: Array.from({ length: Math.min(transcript.length, 8) }, (_, index) => ({
+			: Array.from({ length: Math.min(virtualRows.length, 8) }, (_, index) => ({
 					index,
-					key: transcript[index]!.key,
+					key: virtualRows[index]!.key,
 					start: index * 128,
 					size: 128,
 					end: (index + 1) * 128,
@@ -667,15 +710,14 @@ export function Transcript({
 							}
 							setActiveNavigationIndex(Math.max(0, index));
 						}
-						if (followLatest.current) setHasNewItems(false);
-						else if (activeTurnId != null || pendingRows.length > 0) setHasNewItems(true);
+						setShowLatestButton(!followLatest.current);
 						if (!pendingJump && !railDragging.current && scroll.scrollTop <= 48) void loadOlderAtTop(scroll);
 					}}
 					ref={scrollRef}
 				>
 					<div className="transcript-space" ref={scrollContentRef} style={{ height: `${contentHeight}px` }}>
 						{rows.map((row) => {
-							const transcriptRow = transcript[row.index];
+							const transcriptRow = virtualRows[row.index];
 							if (!transcriptRow) return null;
 							const items = transcriptRow.itemIds.flatMap((itemId) => {
 								const item = itemsById.get(itemId);
@@ -713,6 +755,28 @@ export function Transcript({
 									</article>
 								);
 							}
+							if (transcriptRow.key === "session-bot-presence") {
+								return (
+									<article
+										className="session-bot-row"
+										data-index={row.index}
+										key={row.key}
+										ref={virtualizer.measureElement}
+										style={{ transform: `translateY(${row.start}px)` }}
+									>
+										<SessionBotPresence
+											items={botItems}
+											running={botRunning}
+											interaction={composerInteraction}
+											retry={botRunning ? retry : undefined}
+											startedAt={activeTurnStartedAt}
+											runId={activeRunId ?? activeTurnId ?? undefined}
+											turn={botTurn}
+											waitingForAnswer={botRunning && waitingForAnswer}
+										/>
+									</article>
+								);
+							}
 							if (items.length === 0) return null;
 							const planBlock = items
 								.flatMap((item) => item.content)
@@ -747,6 +811,8 @@ export function Transcript({
 								activeTurnId !== null &&
 								activeTurnId !== undefined &&
 								items.some((item) => item.turnId === activeTurnId);
+							const turnId = items.find((item) => item.turnId)?.turnId;
+							const turn = turnId ? turnsById?.get(turnId) : undefined;
 							return (
 								<article
 									className={
@@ -782,6 +848,10 @@ export function Transcript({
 											waitingForAnswer={running && waitingForAnswer}
 											startedAt={activeTurnStartedAt}
 											runId={activeRunId ?? activeTurnId ?? undefined}
+											botActive={transcriptRow.key === botHostKey}
+											answerActionsVisible={transcriptRow.key === latestAnswerActionsTurnKey}
+											composerInteraction={composerInteraction}
+											turn={turn}
 										/>
 									) : (
 										<CodeTranscriptTurn
@@ -796,6 +866,10 @@ export function Transcript({
 											waitingForAnswer={running && waitingForAnswer}
 											startedAt={activeTurnStartedAt}
 											runId={activeRunId ?? activeTurnId ?? undefined}
+											botActive={transcriptRow.key === botHostKey}
+											answerActionsVisible={transcriptRow.key === latestAnswerActionsTurnKey}
+											composerInteraction={composerInteraction}
+											turn={turn}
 										/>
 									)}
 								</article>
@@ -803,16 +877,6 @@ export function Transcript({
 						})}
 					</div>
 				</div>
-				{activeTurnId != null && !activeTurnHasRow && (
-					<TurnRuntimeStatus
-						items={[]}
-						running
-						retry={retry}
-						startedAt={activeTurnStartedAt}
-						runId={activeRunId ?? activeTurnId ?? undefined}
-						waitingForAnswer={waitingForAnswer}
-					/>
-				)}
 				<TranscriptQuoteSelection
 					key={`quote-selection:${quoteSessionId ?? "readonly"}`}
 					root={rootRef}
@@ -827,7 +891,7 @@ export function Transcript({
 						{quoteJump ? t("Finding original message…") : quoteNotice}
 					</output>
 				)}
-				{pendingRows.length > 0 && hasNewItems ? (
+				{pendingRows.length > 0 && showLatestButton ? (
 					<button
 						className="transcript-latest"
 						type="button"
@@ -836,15 +900,14 @@ export function Transcript({
 							const card = scrollRef.current?.querySelector<HTMLElement>("[data-interaction-id]");
 							if (card) card.scrollIntoView({ block: "center", behavior: "instant" });
 							else virtualizer.scrollToIndex(pendingRows[0]!, { align: "center" });
-							setHasNewItems(false);
+							setShowLatestButton(false);
 						}}
 					>
 						<ArrowDown aria-hidden="true" size={iconSize.md} />
 						{t("View pending request")}
 					</button>
 				) : (
-					activeTurnId != null &&
-					hasNewItems && (
+					showLatestButton && (
 						<button className="transcript-latest" onClick={scrollToLatest} type="button">
 							<ArrowDown aria-hidden="true" size={iconSize.md} />
 							{t("Scroll to bottom")}

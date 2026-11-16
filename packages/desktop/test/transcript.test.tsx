@@ -844,6 +844,52 @@ describe("Transcript", () => {
 	);
 
 	it.each(["chat", "code"] as const)(
+		"keeps only the latest completed %s answer actions visible",
+		async (appearance) => {
+			const container = document.createElement("div");
+			document.body.append(container);
+			const root = createRoot(container);
+			const entries = [
+				{ ...item("latest-user-one", "user", [{ type: "text", text: "First" }]), turnId: "turn-1" },
+				{ ...item("latest-answer-one", "assistant", [{ type: "text", text: "First answer" }]), turnId: "turn-1" },
+				{ ...item("latest-user-two", "user", [{ type: "text", text: "Second" }]), turnId: "turn-2" },
+				{ ...item("latest-answer-two", "assistant", [{ type: "text", text: "Second answer" }]), turnId: "turn-2" },
+			];
+			const render = (latestState: ItemView["state"]) => {
+				const current = entries.map((entry) =>
+					entry.itemId === "latest-answer-two" ? { ...entry, state: latestState } : entry,
+				);
+				return root.render(
+					<Transcript
+						appearance={appearance}
+						hasOlder={false}
+						itemIds={current.map((entry) => entry.itemId)}
+						itemsById={new Map(current.map((entry) => [entry.itemId, entry]))}
+						loadingOlder={false}
+						onCopy={vi.fn()}
+						onFork={vi.fn()}
+						onLoadOlder={async () => undefined}
+					/>,
+				);
+			};
+			try {
+				await act(async () => render("streaming"));
+				let actions = [...container.querySelectorAll(".turn-answer-actions")];
+				expect(actions).toHaveLength(1);
+				expect(actions[0]?.classList.contains("is-latest")).toBe(true);
+
+				await act(async () => render("completed"));
+				actions = [...container.querySelectorAll(".turn-answer-actions")];
+				expect(actions).toHaveLength(2);
+				expect(actions[0]?.classList.contains("is-latest")).toBe(false);
+				expect(actions[1]?.classList.contains("is-latest")).toBe(true);
+			} finally {
+				await act(async () => root.unmount());
+			}
+		},
+	);
+
+	it.each(["chat", "code"] as const)(
 		"does not join %s legacy chains across system or session boundaries",
 		async (appearance) => {
 			const container = document.createElement("div");
@@ -1124,6 +1170,85 @@ describe("Transcript", () => {
 			await act(async () => root.unmount());
 			Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: defaultResizeObserver });
 			TriggerResizeObserver.instances.length = 0;
+		}
+	});
+
+	it("clears the scroll-to-bottom button when resizing leaves the reader at the bottom", async () => {
+		const defaultResizeObserver = globalThis.ResizeObserver;
+		Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: TriggerResizeObserver });
+		const container = document.createElement("div");
+		document.body.append(container);
+		const root = createRoot(container);
+		try {
+			await act(async () =>
+				root.render(
+					<Transcript
+						activeTurnId={TURN_ID}
+						appearance="chat"
+						hasOlder={false}
+						itemIds={turnItems.map((entry) => entry.itemId)}
+						itemsById={new Map(turnItems.map((entry) => [entry.itemId, entry]))}
+						loadingOlder={false}
+						onLoadOlder={async () => undefined}
+					/>,
+				),
+			);
+			const scroll = container.querySelector<HTMLDivElement>(".transcript-scroll")!;
+			Object.defineProperties(scroll, {
+				clientHeight: { configurable: true, value: 600 },
+				scrollHeight: { configurable: true, value: 1_000 },
+			});
+			scroll.scrollTop = 400;
+			await act(async () => scroll.dispatchEvent(new Event("scroll", { bubbles: true })));
+			scroll.scrollTop = 100;
+			await act(async () => scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: -20, bubbles: true })));
+			await act(async () => scroll.dispatchEvent(new Event("scroll", { bubbles: true })));
+			expect(container.querySelector(".transcript-latest")).not.toBeNull();
+
+			scroll.scrollTop = 400;
+			await act(async () => TriggerResizeObserver.trigger(container.querySelector(".transcript-space")!));
+			expect(container.querySelector(".transcript-latest")).toBeNull();
+		} finally {
+			await act(async () => root.unmount());
+			Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: defaultResizeObserver });
+			TriggerResizeObserver.instances.length = 0;
+		}
+	});
+
+	it("shows scroll-to-bottom while reading history without an active turn", async () => {
+		const container = document.createElement("div");
+		document.body.append(container);
+		const root = createRoot(container);
+		try {
+			await act(async () =>
+				root.render(
+					<Transcript
+						appearance="chat"
+						hasOlder={false}
+						itemIds={turnItems.map((entry) => entry.itemId)}
+						itemsById={new Map(turnItems.map((entry) => [entry.itemId, entry]))}
+						loadingOlder={false}
+						onLoadOlder={async () => undefined}
+					/>,
+				),
+			);
+			const scroll = container.querySelector<HTMLDivElement>(".transcript-scroll")!;
+			Object.defineProperties(scroll, {
+				clientHeight: { configurable: true, value: 600 },
+				scrollHeight: { configurable: true, value: 1_000 },
+			});
+			scroll.scrollTop = 400;
+			await act(async () => scroll.dispatchEvent(new Event("scroll", { bubbles: true })));
+			scroll.scrollTop = 100;
+			await act(async () => scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: -20, bubbles: true })));
+			await act(async () => scroll.dispatchEvent(new Event("scroll", { bubbles: true })));
+			expect(container.querySelector(".transcript-latest")).not.toBeNull();
+
+			scroll.scrollTop = 400;
+			await act(async () => scroll.dispatchEvent(new Event("scroll", { bubbles: true })));
+			expect(container.querySelector(".transcript-latest")).toBeNull();
+		} finally {
+			await act(async () => root.unmount());
 		}
 	});
 
@@ -2052,6 +2177,134 @@ describe("tool summary presentation", () => {
 			} finally {
 				await act(async () => root.unmount());
 			}
+		},
+	);
+});
+
+describe("Session bot transcript placement", () => {
+	it.each(["chat", "code"] as const)(
+		"places one bot after the final actions in a completed %s turn",
+		async (appearance) => {
+			const user = item("bot-user", "user", [{ type: "text", text: "Hello" }]);
+			const answer = item("bot-answer", "assistant", [{ type: "text", text: "Done" }]);
+			const container = document.createElement("div");
+			document.body.append(container);
+			const root = createRoot(container);
+			await act(async () =>
+				root.render(
+					<Transcript
+						appearance={appearance}
+						hasOlder={false}
+						itemIds={[user.itemId, answer.itemId]}
+						itemsById={
+							new Map([
+								[user.itemId, user],
+								[answer.itemId, answer],
+							])
+						}
+						loadingOlder={false}
+						onCopy={vi.fn()}
+						onFork={vi.fn()}
+						onLoadOlder={async () => undefined}
+					/>,
+				),
+			);
+			const articles = container.querySelectorAll("article");
+			expect(articles[articles.length - 1]?.hasAttribute("data-transcript-turn")).toBe(true);
+			expect(container.querySelectorAll(".session-bot-row")).toHaveLength(0);
+			expect(container.querySelectorAll(".session-bot-presence")).toHaveLength(1);
+			const actions = container.querySelector(".turn-answer-actions")!;
+			expect(actions.nextElementSibling?.classList.contains("session-bot-presence")).toBe(true);
+			expect(container.querySelector(".session-bot-presence")?.getAttribute("data-bot-state")).toBe("idle");
+			await act(async () => root.unmount());
+		},
+	);
+
+	it.each(["chat", "code"] as const)("wakes and listens in a completed historical %s turn", async (appearance) => {
+		const user = item("bot-history-user", "user", [{ type: "text", text: "Hello" }]);
+		const answer = item("bot-history-answer", "assistant", [{ type: "text", text: "Done" }]);
+		const container = document.createElement("div");
+		document.body.append(container);
+		const root = createRoot(container);
+		const render = (composerInteraction: "inactive" | "focused" | "typing") =>
+			root.render(
+				<Transcript
+					appearance={appearance}
+					composerInteraction={composerInteraction}
+					hasOlder={false}
+					itemIds={[user.itemId, answer.itemId]}
+					itemsById={
+						new Map([
+							[user.itemId, user],
+							[answer.itemId, answer],
+						])
+					}
+					loadingOlder={false}
+					onLoadOlder={async () => undefined}
+				/>,
+			);
+		vi.useFakeTimers();
+		try {
+			await act(async () => render("inactive"));
+			await act(async () => render("focused"));
+			expect(container.querySelector(".session-bot-presence")?.getAttribute("data-bot-state")).toBe("waking");
+			await act(async () => vi.advanceTimersByTimeAsync(0));
+			expect(container.querySelector(".session-bot-presence")?.getAttribute("data-bot-state")).toBe("waking");
+			await act(async () => render("typing"));
+			expect(container.querySelector(".session-bot-presence")?.getAttribute("data-bot-state")).toBe("waking");
+			await act(async () => vi.advanceTimersByTimeAsync(3300));
+			await act(async () => vi.advanceTimersByTimeAsync(0));
+			expect(container.querySelector(".session-bot-presence")?.getAttribute("data-bot-state")).toBe("listening");
+		} finally {
+			await act(async () => root.unmount());
+			vi.useRealTimers();
+		}
+	});
+
+	it.each(["chat", "code"] as const)(
+		"places the bot after the user and before execution in a running %s turn",
+		async (appearance) => {
+			const user = { ...item("bot-running-user", "user", [{ type: "text", text: "Hello" }]), turnId: TURN_ID };
+			const answer = {
+				...item("bot-running-answer", "assistant", [{ type: "thinking", text: "Working" }], "streaming"),
+				turnId: TURN_ID,
+			};
+			const container = document.createElement("div");
+			document.body.append(container);
+			const root = createRoot(container);
+			await act(async () =>
+				root.render(
+					<Transcript
+						appearance={appearance}
+						activeTurnId={TURN_ID}
+						hasOlder={false}
+						itemIds={[user.itemId, answer.itemId]}
+						itemsById={
+							new Map([
+								[user.itemId, user],
+								[answer.itemId, answer],
+							])
+						}
+						loadingOlder={false}
+						onLoadOlder={async () => undefined}
+					/>,
+				),
+			);
+			const bot = container.querySelector(".session-bot-presence")!;
+			expect(getComputedStyle(bot).order).toBe("0");
+			expect(
+				container
+					.querySelector(".session-bot-avatar")
+					?.nextElementSibling?.classList.contains("turn-runtime-status"),
+			).toBe(true);
+			expect(
+				container.querySelector(
+					".transcript-turn > .turn-runtime-status, .code-transcript-turn > .turn-runtime-status",
+				),
+			).toBeNull();
+			expect(container.querySelectorAll(".session-bot-presence")).toHaveLength(1);
+			expect(bot.getAttribute("data-bot-state")).toBe("thinking");
+			await act(async () => root.unmount());
 		},
 	);
 });

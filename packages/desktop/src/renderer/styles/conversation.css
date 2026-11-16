@@ -53,12 +53,18 @@
 .copy-feedback-icon > svg:last-child, .copy-feedback-icon[data-copied="true"] > svg:first-child { opacity: 0; transform: scale(.75); }
 .copy-feedback-icon[data-copied="true"] > svg:last-child { opacity: 1; transform: scale(1); }
 .turn-actions { position: absolute; bottom: 0; left: 0; display: inline-flex; height: 32px; align-items: center; gap: var(--space-8); padding-block: var(--space-4); opacity: 0; pointer-events: none; transition: opacity var(--motion-duration-fast) ease; }
+.turn-answer-actions { position: static; }
+.turn-answer-actions.is-latest { opacity: 1; pointer-events: auto; }
 .turn-user .turn-actions, .code-turn-user .turn-actions { top: 100%; right: 0; bottom: auto; left: auto; height: 24px; padding: 0; }
 /* The action hit area fills the gutter so moving from prose to its buttons stays hoverable. */
 .transcript-code .code-turn-answer { padding-bottom: 0; }
 .turn-user:hover .turn-actions, .code-turn-user:hover .turn-actions,
 .turn-user:focus-within .turn-actions, .code-turn-user:focus-within .turn-actions,
 [data-transcript-answer]:hover ~ .turn-actions,
+.transcript-turn:hover .turn-answer-actions,
+.code-transcript-turn:hover .turn-answer-actions,
+.transcript-turn:focus-within .turn-answer-actions,
+.code-transcript-turn:focus-within .turn-answer-actions,
 .turn-actions:hover,
 .turn-actions:focus-within { opacity: 1; pointer-events: auto; }
 .turn-answer > :first-child { margin-top: 0; }
@@ -207,12 +213,17 @@ details:has(> .transcript-drawer)::details-content { display: block; content-vis
 .transcript-code .code-diff-notice { margin: 0; padding: var(--space-8) var(--space-12); color: var(--text-14); font-size: var(--code-meta-size); }
 .turn-runtime-status { display: flex; min-height: 24px; align-items: center; gap: var(--space-12); margin-top: var(--space-12); color: var(--text-muted); font-size: var(--chat-meta-size); line-height: 1.4; }
 .conversation-column > .turn-runtime-status { flex: none; margin: 0; padding: 0 max(24px, calc((100% - var(--conversation-width)) / 2)) var(--space-8); }
+.transcript-turn, .code-transcript-turn { display: flex; flex-direction: column; }
+.turn-user, .code-turn-user { order: -2; }
+.session-bot-presence { order: 0; }
 .turn-runtime-activity { display: inline-flex; min-width: 0; align-items: center; gap: var(--space-8); }
-.turn-runtime-spinner { display: block; width: 13px; height: 13px; flex: none; border: 1.5px solid color-mix(in srgb, currentColor 20%, transparent); border-top-color: currentColor; border-radius: 50%; animation: turn-runtime-spin 900ms linear infinite; }
+.session-bot-presence { display: flex; min-height: 32px; align-items: center; gap: var(--space-12); margin-top: var(--space-12); }
+.session-bot-avatar { display: inline-flex; width: 28px; height: 28px; flex: none; }
+.session-bot-presence .turn-runtime-status { flex: 1; margin-top: 0; }
+.turn-runtime-bot { display: inline-grid; width: 28px; height: 28px; place-items: center; }
 .turn-runtime-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; animation: turn-runtime-label-in 180ms ease-out; }
 .turn-runtime-elapsed, .turn-runtime-usage { flex: none; color: color-mix(in srgb, var(--text-muted) 65%, transparent); font-size: calc(var(--chat-meta-size) - 1px); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .turn-runtime-elapsed { animation: turn-runtime-label-in 180ms ease-out; }
-@keyframes turn-runtime-spin { to { transform: rotate(360deg); } }
 @keyframes turn-runtime-label-in { from { opacity: 0; } to { opacity: 1; } }
 .transcript-code :is(.code-turn-answer, .code-turn-status) { color: var(--text-25); font-family: var(--code-prose-font); font-size: var(--code-body-size); font-weight: var(--font-weight-regular); line-height: 1.55; }
 .transcript-code :is(.code-turn-answer, .code-turn-status) > :first-child { margin-top: 0; }

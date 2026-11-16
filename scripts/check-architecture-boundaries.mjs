@@ -121,6 +121,9 @@ function violates(file, specifier) {
 	if (path.startsWith("packages/app-protocol/")) {
 		return hasForbiddenMetisImport(["app-protocol"]);
 	}
+	if (path.startsWith("packages/bot/")) {
+		return hasForbiddenMetisImport(["bot"]);
+	}
 	if (path.startsWith("packages/coding-agent/src/")) {
 		return ["app-protocol", "app-server", "desktop"].some((name) => isMetisSpecifier(specifier, name));
 	}
@@ -147,6 +150,7 @@ for (const directory of [
 	"packages/agent",
 	"packages/tui",
 	"packages/app-protocol",
+	"packages/bot",
 	"packages/coding-agent/src",
 	"packages/app-server",
 	"packages/desktop/src",

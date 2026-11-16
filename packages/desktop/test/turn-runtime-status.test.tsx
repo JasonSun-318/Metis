@@ -25,10 +25,16 @@ function assistant(itemId: string, content: ItemContentBlockView[], usage?: Item
 
 beforeEach(() => {
 	(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+	vi.stubGlobal(
+		"requestAnimationFrame",
+		vi.fn(() => 1),
+	);
+	vi.stubGlobal("cancelAnimationFrame", vi.fn());
 });
 
 afterEach(() => {
 	vi.useRealTimers();
+	vi.unstubAllGlobals();
 	document.body.replaceChildren();
 });
 
@@ -41,7 +47,7 @@ describe("TurnRuntimeStatus", () => {
 			root.render(<TurnRuntimeStatus items={[]} running retry={{ attempt: 1, maxAttempts: 5, delayMs: 2000 }} />),
 		);
 		expect(container.querySelector("output")?.getAttribute("aria-label")).toBe("Retrying (1/5)");
-		expect(container.querySelectorAll(".turn-runtime-spinner")).toHaveLength(1);
+		expect(container.querySelectorAll(".turn-runtime-label")).toHaveLength(1);
 		await act(async () =>
 			root.render(<TurnRuntimeStatus items={[]} running retry={{ attempt: 5, maxAttempts: 5, delayMs: 30_000 }} />),
 		);
@@ -215,7 +221,6 @@ describe("TurnRuntimeStatus", () => {
 		await act(async () => root.render(<TurnRuntimeStatus items={items} running runId="run-b" />));
 		expect(container.querySelector(".turn-runtime-elapsed")).toBeNull();
 		expect(container.querySelector("details")).toBeNull();
-		expect(vi.getTimerCount()).toBe(1);
 		await act(async () => root.unmount());
 	});
 
@@ -226,7 +231,9 @@ describe("TurnRuntimeStatus", () => {
 		const root = createRoot(container);
 		await act(async () => root.render(<TurnRuntimeStatus items={[]} running waitingForAnswer />));
 		expect(container.textContent).toContain("Waiting for your answer");
-		expect(vi.getTimerCount()).toBe(0);
+		await act(async () => vi.advanceTimersByTimeAsync(5000));
+		expect(container.querySelector(".turn-runtime-elapsed")).toBeNull();
+		expect(container.textContent).toContain("Waiting for your answer");
 		await act(async () => root.unmount());
 	});
 

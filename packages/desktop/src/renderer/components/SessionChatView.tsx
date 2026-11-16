@@ -10,6 +10,7 @@ import type {
 	SkillSummaryView,
 	ThinkingSelectionView,
 } from "@metis/app-protocol";
+import type { BotComposerInteraction } from "@metis/bot";
 import { memo, type RefObject, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { DesktopAttachmentSelection, MetisDesktopApi } from "../../shared/desktop-api.ts";
@@ -136,6 +137,7 @@ export const SessionChatView = memo(function SessionChatView({
 	const [mcpServers, setMcpServers] = useState<readonly McpServerSummaryView[]>([]);
 	const [prefillRequest, setPrefillRequest] = useState<ComposerPrefillRequest>();
 	const [hasComposerDraft, setHasComposerDraft] = useState(false);
+	const [composerInteraction, setComposerInteraction] = useState<BotComposerInteraction>("inactive");
 	const prefill = useCallback((request: Omit<ComposerPrefillRequest, "id">) => {
 		setPrefillRequest((current) => ({ ...request, id: (current?.id ?? 0) + 1 }));
 	}, []);
@@ -746,6 +748,8 @@ export const SessionChatView = memo(function SessionChatView({
 						showNavigation
 						submittedTurnId={submittedTurnId}
 						activeTurnId={projection.activeTurnId}
+						composerInteraction={composerInteraction}
+						turnsById={projection.turnsById}
 						retry={projection.retry}
 						waitingForAnswer={waitingForAnswer}
 						activeTurnStartedAt={
@@ -835,6 +839,7 @@ export const SessionChatView = memo(function SessionChatView({
 						onSlashCommand={handleSlashCommand}
 						onSubmit={queuedEdit.submitComposer}
 						onDraftChange={setHasComposerDraft}
+						onInteractionChange={setComposerInteraction}
 						editingQueued={queuedEdit.editing}
 						onCancelQueuedEdit={() => void queuedEdit.cancel().catch(() => undefined)}
 						permissionControl={permissionControl}

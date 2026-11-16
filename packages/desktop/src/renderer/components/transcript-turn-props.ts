@@ -1,4 +1,5 @@
-import type { ItemView, RetryStatusView, SessionDeliveredFileView } from "@metis/app-protocol";
+import type { ItemView, RetryStatusView, SessionDeliveredFileView, TurnView } from "@metis/app-protocol";
+import type { BotComposerInteraction } from "@metis/bot";
 
 export interface TranscriptTurnProps {
 	readonly items: readonly ItemView[];
@@ -7,6 +8,10 @@ export interface TranscriptTurnProps {
 	readonly waitingForAnswer?: boolean;
 	readonly startedAt?: string;
 	readonly runId?: string;
+	readonly botActive?: boolean;
+	readonly answerActionsVisible?: boolean;
+	readonly composerInteraction?: BotComposerInteraction;
+	readonly turn?: TurnView;
 	readonly onFork?: (entryId: string) => void;
 	readonly onCopy?: (text: string) => void;
 	readonly onJumpToQuote?: (itemId: string, liveItemId?: string) => void;
@@ -21,6 +26,10 @@ export function sameTurnProps(left: TranscriptTurnProps, right: TranscriptTurnPr
 		left.waitingForAnswer === right.waitingForAnswer &&
 		left.startedAt === right.startedAt &&
 		left.runId === right.runId &&
+		left.botActive === right.botActive &&
+		left.answerActionsVisible === right.answerActionsVisible &&
+		left.composerInteraction === right.composerInteraction &&
+		left.turn === right.turn &&
 		left.onFork === right.onFork &&
 		left.onCopy === right.onCopy &&
 		left.onJumpToQuote === right.onJumpToQuote &&

@@ -2,7 +2,8 @@ import type { ItemView, RetryStatusView } from "@metis/app-protocol";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatElapsed } from "../format-elapsed.ts";
-import { actionSummary, type ToolCallBlock } from "./transcript-turn-model.ts";
+import { actionSummary } from "./transcript-turn-model.ts";
+import { activeTurnTools } from "./turn-bot-activity.ts";
 
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 
@@ -61,20 +62,8 @@ export function TurnRuntimeStatus({
 }) {
 	const { t } = useTranslation();
 	const target = useMemo(() => turnTokenTarget(items), [items]);
+	const tools = useMemo(() => activeTurnTools(items), [items]);
 	const activity = useMemo(() => {
-		const completedTools = new Set(
-			items.flatMap((item) =>
-				item.content.flatMap((block) => (block.type === "tool_result" ? [block.toolCallId] : [])),
-			),
-		);
-		const tools = items.flatMap((item) =>
-			item.content.filter(
-				(block): block is ToolCallBlock =>
-					block.type === "tool_call" &&
-					(block.state === "running" || block.state === "pending") &&
-					!completedTools.has(block.toolCallId),
-			),
-		);
 		if (tools.length > 0)
 			return tools.every((tool) => tool.name === "read") ? t("Reading files…") : actionSummary(tools, t);
 		const assistant = [...items].reverse().find((item) => item.role === "assistant");
@@ -84,7 +73,7 @@ export function TurnRuntimeStatus({
 				!assistant.content.some((block) => block.type === "thinking" || block.type === "tool_call"))
 			? t("Writing reply…")
 			: t("Thinking…");
-	}, [items, replyVisible, t]);
+	}, [items, replyVisible, t, tools]);
 	const parsedStartedAt = useMemo(() => {
 		const parsed = startedAt === undefined ? Number.NaN : Date.parse(startedAt);
 		return Number.isFinite(parsed) ? parsed : undefined;
@@ -114,13 +103,12 @@ export function TurnRuntimeStatus({
 	}, [running, waitingForAnswer]);
 
 	if (!running) return null;
-	if (waitingForAnswer)
-		return <output className="status-block turn-runtime-status is-waiting">{t("Waiting for your answer")}</output>;
 	const elapsedMs = Math.max(0, now - startedAtMs);
 	const elapsed = formatElapsed(elapsedMs);
 	const waitingForOutput = target.tokens === 0 && !replyVisible && elapsedMs >= 20_000 && activity === t("Thinking…");
-	const label =
-		variant === "compaction"
+	const label = waitingForAnswer
+		? t("Waiting for your answer")
+		: variant === "compaction"
 			? t("Compacting conversation…")
 			: retry
 				? t("Retrying ({{attempt}}/{{maxAttempts}})", retry)
@@ -133,14 +121,11 @@ export function TurnRuntimeStatus({
 			data-runtime-tokens={variant === "turn" ? target.tokens : undefined}
 		>
 			<output aria-label={label} className="turn-runtime-activity">
-				<span aria-hidden="true" className="turn-runtime-spinner">
-					<span />
-				</span>
 				<span aria-hidden="true" className="turn-runtime-label" key={label}>
 					{label}
 				</span>
 			</output>
-			{variant === "turn" && target.tokens > 0 && (
+			{!waitingForAnswer && variant === "turn" && target.tokens > 0 && (
 				<span
 					className="turn-runtime-usage"
 					title={t(target.exact ? "Generated tokens" : "Estimated generated tokens")}
@@ -149,7 +134,7 @@ export function TurnRuntimeStatus({
 					{t("{{count}} tokens", { count: target.tokens.toLocaleString() })}
 				</span>
 			)}
-			{elapsedMs >= 3000 && (
+			{!waitingForAnswer && elapsedMs >= 3000 && (
 				<span aria-hidden="true" className="turn-runtime-elapsed">
 					{elapsed}
 				</span>
