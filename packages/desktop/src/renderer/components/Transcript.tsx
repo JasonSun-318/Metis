@@ -410,7 +410,7 @@ export function Transcript({
 		const scroll = scrollRef.current;
 		if (!scroll || !lastItem || transcript.length === 0) return;
 		if (!followLatest.current || railDragging.current) {
-			setShowLatestButton(true);
+			setShowLatestButton(!shouldFollowTranscript(scroll.scrollHeight, scroll.scrollTop, scroll.clientHeight));
 			return;
 		}
 		const frame = requestAnimationFrame(() => {
@@ -687,12 +687,8 @@ export function Transcript({
 						const scroll = event.currentTarget;
 						// Zero-size hidden panels must not turn a history position into bottom-follow.
 						if (scroll.clientHeight === 0 && scroll.scrollHeight === 0) return;
+						const atBottom = shouldFollowTranscript(scroll.scrollHeight, scroll.scrollTop, scroll.clientHeight);
 						if (!pendingJump && !railDragging.current) {
-							const atBottom = shouldFollowTranscript(
-								scroll.scrollHeight,
-								scroll.scrollTop,
-								scroll.clientHeight,
-							);
 							// Resizing can emit scroll without reader movement. Preserve bottom-follow
 							// intent unless the reader moves, and only follow after downward movement.
 							if (atBottom && scroll.scrollTop > previousScrollTop.current + 1) followLatest.current = true;
@@ -710,7 +706,7 @@ export function Transcript({
 							}
 							setActiveNavigationIndex(Math.max(0, index));
 						}
-						setShowLatestButton(!followLatest.current);
+						setShowLatestButton(!atBottom);
 						if (!pendingJump && !railDragging.current && scroll.scrollTop <= 48) void loadOlderAtTop(scroll);
 					}}
 					ref={scrollRef}

@@ -930,7 +930,7 @@ describe("Transcript", () => {
 	);
 
 	it.each(["chat", "code"] as const)(
-		"does not allocate %s virtual rows or new-message notices for internal mailbox events",
+		"does not allocate %s virtual rows or change scroll position for internal mailbox events",
 		async (appearance) => {
 			const container = document.createElement("div");
 			document.body.append(container);
@@ -972,8 +972,10 @@ describe("Transcript", () => {
 				});
 				scroll.scrollTop = 100;
 				await act(async () => scroll.dispatchEvent(new Event("scroll", { bubbles: true })));
+				expect(container.querySelector(".transcript-latest")).not.toBeNull();
 				await act(async () => render([...internal, ...turnItems, { ...internal[0]!, itemId: "new-event" }]));
-				expect(container.querySelector(".transcript-latest")).toBeNull();
+				expect(scroll.scrollTop).toBe(100);
+				expect(container.querySelector(".transcript-latest")).not.toBeNull();
 				expect(container.querySelectorAll("[data-transcript-turn]")).toHaveLength(1);
 			} finally {
 				await act(async () => root.unmount());
@@ -1212,6 +1214,38 @@ describe("Transcript", () => {
 			await act(async () => root.unmount());
 			Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: defaultResizeObserver });
 			TriggerResizeObserver.instances.length = 0;
+		}
+	});
+
+	it("keeps scroll-to-bottom hidden when manual interaction emits a scroll at the bottom", async () => {
+		const container = document.createElement("div");
+		document.body.append(container);
+		const root = createRoot(container);
+		try {
+			await act(async () =>
+				root.render(
+					<Transcript
+						appearance="chat"
+						hasOlder={false}
+						itemIds={turnItems.map((entry) => entry.itemId)}
+						itemsById={new Map(turnItems.map((entry) => [entry.itemId, entry]))}
+						loadingOlder={false}
+						onLoadOlder={async () => undefined}
+					/>,
+				),
+			);
+			const scroll = container.querySelector<HTMLDivElement>(".transcript-scroll")!;
+			Object.defineProperties(scroll, {
+				clientHeight: { configurable: true, value: 600 },
+				scrollHeight: { configurable: true, value: 1_000 },
+			});
+			scroll.scrollTop = 400;
+			await act(async () => scroll.dispatchEvent(new Event("scroll", { bubbles: true })));
+			await act(async () => container.querySelector<HTMLElement>(".execution-chain > summary")!.click());
+			await act(async () => scroll.dispatchEvent(new Event("scroll", { bubbles: true })));
+			expect(container.querySelector(".transcript-latest")).toBeNull();
+		} finally {
+			await act(async () => root.unmount());
 		}
 	});
 
