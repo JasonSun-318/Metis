@@ -23,8 +23,8 @@ export function setPaused(paused) {
 	const next = Boolean(paused);
 	if (this.paused === next) return this.paused;
 	this.paused = next;
-	if (this.paused) cancelAnimationFrame(this.frameId);
-	else this.frameId = requestAnimationFrame(this.boundFrame);
+	cancelAnimationFrame(this.frameId);
+	if (!this.paused) this.frameId = requestAnimationFrame(this.boundFrame);
 	return this.paused;
 }
 

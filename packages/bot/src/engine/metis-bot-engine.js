@@ -274,7 +274,7 @@ export class MetisBotEngine {
 				enabled: true,
 			});
 		}
-		this.frameId = requestAnimationFrame(this.boundFrame);
+		if (!this.paused) this.frameId = requestAnimationFrame(this.boundFrame);
 	}
 
 	setPlaybackRate(rate) {

@@ -19,6 +19,57 @@ afterEach(() => {
 });
 
 describe("MetisBotElement", () => {
+	it("paints paused state changes once and resumes only one animation loop", () => {
+		const callbacks = new Map<number, FrameRequestCallback>();
+		let frameId = 0;
+		vi.stubGlobal(
+			"requestAnimationFrame",
+			vi.fn((callback: FrameRequestCallback) => {
+				callbacks.set(++frameId, callback);
+				return frameId;
+			}),
+		);
+		vi.stubGlobal(
+			"cancelAnimationFrame",
+			vi.fn((id: number) => callbacks.delete(id)),
+		);
+		const flush = (time: number) => {
+			const pending = [...callbacks.values()];
+			callbacks.clear();
+			for (const callback of pending) callback(time);
+		};
+		const bot = document.createElement("metis-bot") as MetisBotElement;
+		bot.setAttribute("thumbnail", "");
+		bot.paused = true;
+		document.body.append(bot);
+		expect(callbacks.size).toBe(1);
+		flush(performance.now());
+		expect(bot.snapshot()?.paused).toBe(true);
+		expect(callbacks.size).toBe(0);
+
+		bot.setState("thinking");
+		expect(callbacks.size).toBe(1);
+		flush(performance.now() + 16);
+		expect(bot.snapshot()?.state).toBe("thinking");
+		expect(callbacks.size).toBe(0);
+
+		bot.play();
+		expect(callbacks.size).toBe(1);
+		flush(performance.now() + 32);
+		expect(bot.snapshot()?.paused).toBe(false);
+		expect(callbacks.size).toBe(1);
+		bot.pause();
+		expect(callbacks.size).toBe(0);
+
+		bot.setState("searching");
+		bot.play();
+		expect(callbacks.size).toBe(1);
+		flush(performance.now() + 48);
+		expect(callbacks.size).toBe(1);
+		bot.remove();
+		expect(callbacks.size).toBe(0);
+	});
+
 	it("renders the SVG, changes state, and cleans up on removal", () => {
 		const bot = document.createElement("metis-bot") as MetisBotElement;
 		bot.size = 28;
