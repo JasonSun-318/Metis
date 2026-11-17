@@ -35,7 +35,7 @@ export function useBrowserActivity(
 			() => {
 				if (request !== downloadsRequestRef.current) return;
 				downloadsRetryBusyRef.current = false;
-				setDownloadsStatus("error");
+				if (eventVersion === downloadsEventVersionRef.current) setDownloadsStatus("error");
 			},
 		);
 	}, [api]);
@@ -55,7 +55,7 @@ export function useBrowserActivity(
 				() => {
 					if (request !== historyRequestRef.current || profileIdRef.current !== profileId) return;
 					historyRetryBusyRef.current = false;
-					setHistoryStatus("error");
+					if (eventVersion === historyEventVersionRef.current) setHistoryStatus("error");
 				},
 			);
 		},

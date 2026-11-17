@@ -429,7 +429,7 @@ describe("BrowserPanel downloads", () => {
 		expect(container.querySelector('[role="alert"]')).toBeNull();
 	});
 
-	it("keeps event data when the initial read fails and offers a retry", async () => {
+	it("keeps newer event data ready when the initial snapshot fails", async () => {
 		const first = deferred<readonly DesktopDownloadItem[]>();
 		const listBrowserDownloads = vi.fn().mockReturnValue(first.promise);
 		const { api, emitBrowserEvent } = browserPanelApi({ listBrowserDownloads });
@@ -447,7 +447,7 @@ describe("BrowserPanel downloads", () => {
 		await act(async () => button(container, "Downloads")!.click());
 
 		expect(downloadRow(container, "fresh-event.zip")).toBeDefined();
-		expect(container.querySelector('[role="alert"]')?.textContent).toContain("Downloads could not be loaded");
-		expect(button(container, "Retry")).toBeDefined();
+		expect(container.querySelector('[role="alert"]')).toBeNull();
+		expect(button(container, "Retry")).toBeUndefined();
 	});
 });

@@ -424,28 +424,36 @@ describe("BrowserPanel history", () => {
 		expect(container.querySelector('[role="alert"]')).toBeNull();
 	});
 
-	it("keeps event data that arrived while an older read was still pending", async () => {
-		const first = deferred<readonly DesktopHistoryEntry[]>();
-		const listBrowserHistory = vi.fn().mockReturnValue(first.promise);
-		const { api, emitBrowserEvent } = browserPanelApi({ listBrowserHistory });
-		const { container } = renderPanel(api);
-		await flush();
+	it.each(["success", "failure"] as const)(
+		"keeps newer history ready after an older snapshot's %s",
+		async (outcome) => {
+			const first = deferred<readonly DesktopHistoryEntry[]>();
+			const listBrowserHistory = vi.fn().mockReturnValue(first.promise);
+			const { api, emitBrowserEvent } = browserPanelApi({ listBrowserHistory });
+			const { container } = renderPanel(api);
+			await flush();
 
-		await act(async () =>
-			emitBrowserEvent({
-				type: "history",
-				profileId: DEFAULT_BROWSER_PROFILE_ID,
-				entries: [historyEntry({ entryId: "new-event", title: "Fresh event entry" })],
-			}),
-		);
-		await act(async () => button(container, "History")!.click());
-		expect(container.textContent).toContain("Fresh event entry");
+			await act(async () =>
+				emitBrowserEvent({
+					type: "history",
+					profileId: DEFAULT_BROWSER_PROFILE_ID,
+					entries: [historyEntry({ entryId: "new-event", title: "Fresh event entry" })],
+				}),
+			);
+			await act(async () => button(container, "History")!.click());
+			expect(container.textContent).toContain("Fresh event entry");
 
-		await act(async () => first.resolve([historyEntry({ entryId: "old-read", title: "Stale read entry" })]));
-		await flush();
-		expect(container.textContent).toContain("Fresh event entry");
-		expect(container.textContent).not.toContain("Stale read entry");
-	});
+			await act(async () => {
+				if (outcome === "success")
+					first.resolve([historyEntry({ entryId: "old-read", title: "Stale read entry" })]);
+				else first.reject(new Error("snapshot failed"));
+			});
+			await flush();
+			expect(container.textContent).toContain("Fresh event entry");
+			expect(container.textContent).not.toContain("Stale read entry");
+			expect(container.querySelector('[role="alert"]')).toBeNull();
+		},
+	);
 
 	it("ignores a read that resolves after the profile changed", async () => {
 		const oldProfile = deferred<readonly DesktopHistoryEntry[]>();
