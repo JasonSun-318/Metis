@@ -1124,6 +1124,45 @@ describe("Transcript", () => {
 		await act(async () => root.unmount());
 	});
 
+	it.each(["chat", "code"] as const)(
+		"keeps one active Bot before the new turn has items in %s mode",
+		async (appearance) => {
+			const container = document.createElement("div");
+			document.body.append(container);
+			const root = createRoot(container);
+			const previous = item("previous-answer", "assistant", [{ type: "text", text: "Previous answer" }]);
+			const incoming = { ...item("next-user", "user", [{ type: "text", text: "Continue" }]), turnId: "next-turn" };
+			const render = (items: ItemView[], activeTurnId: string | null) =>
+				root.render(
+					<Transcript
+						activeTurnId={activeTurnId}
+						activeTurnStartedAt="2026-07-22T00:01:00.000Z"
+						appearance={appearance}
+						hasOlder={false}
+						itemIds={items.map((entry) => entry.itemId)}
+						itemsById={new Map(items.map((entry) => [entry.itemId, entry]))}
+						loadingOlder={false}
+						onLoadOlder={async () => undefined}
+					/>,
+				);
+			try {
+				await act(async () => render([previous], "next-turn"));
+				expect(container.querySelectorAll(".session-bot-presence")).toHaveLength(1);
+				expect(container.querySelectorAll(".turn-runtime-status")).toHaveLength(1);
+				const oldRow = container.querySelector("[data-transcript-turn]");
+				expect(oldRow?.querySelector(".session-bot-presence")).toBeNull();
+				await act(async () => render([previous, incoming], "next-turn"));
+				expect(container.querySelectorAll(".session-bot-presence")).toHaveLength(1);
+				expect(container.querySelectorAll(".turn-runtime-status")).toHaveLength(1);
+				await act(async () => render([previous, incoming], null));
+				expect(container.querySelectorAll(".session-bot-presence")).toHaveLength(1);
+				expect(container.querySelector(".turn-runtime-status")).toBeNull();
+			} finally {
+				await act(async () => root.unmount());
+			}
+		},
+	);
+
 	it("only compensates row resizing when the entire row is above the viewport", () => {
 		expect(shouldAdjustTranscriptScroll(80, 82)).toBe(true);
 		expect(shouldAdjustTranscriptScroll(582, 82)).toBe(false);

@@ -253,18 +253,18 @@ export function Transcript({
 				: transcript,
 		[activeTurnHasRow, activeTurnId, transcript],
 	);
-	const botHostKey = [...transcript].reverse().find((row) => row.itemIds.length > 0)?.key;
-	const botItems = useMemo(() => {
-		for (let index = transcript.length - 1; index >= 0; index -= 1) {
-			const row = transcript[index]!;
-			if (row.itemIds.length === 0) continue;
-			return row.itemIds.flatMap((id) => {
+	const botHost = [...virtualRows]
+		.reverse()
+		.find((row) => row.key === "session-bot-presence" || row.itemIds.length > 0);
+	const botHostKey = botHost?.key;
+	const botItems = useMemo(
+		() =>
+			botHost?.itemIds.flatMap((id) => {
 				const item = itemsById.get(id);
 				return item ? [item] : [];
-			});
-		}
-		return [];
-	}, [itemsById, transcript]);
+			}) ?? [],
+		[botHost, itemsById],
+	);
 	const botTurnId = botItems.find((item) => item.turnId)?.turnId ?? activeTurnId ?? undefined;
 	const botTurn = botTurnId ? turnsById?.get(botTurnId) : undefined;
 	const botRunning =
