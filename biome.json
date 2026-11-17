@@ -46,12 +46,14 @@
 			"scripts/check-ts-relative-imports.mjs",
 			"scripts/test/**/*.mjs",
 			"packages/agent/vitest*.config.ts",
+			"packages/bot/vitest.config.ts",
 			"scripts/bench-prompt-cache.ts",
 			"scripts/fixtures/prompt-cache-baseline.ts",
 			"scripts/lib/prompt-cache-quality.ts",
 			"packages/ai/test-support/prompt-cache-wire.ts",
 			"packages/*/src/**/*.ts",
 			"packages/*/src/**/*.tsx",
+			"packages/bot/src/engine/**/*.js",
 			"packages/*/test/**/*.ts",
 			"packages/*/test/**/*.tsx",
 			"packages/*/e2e/**/*.ts",
@@ -64,5 +66,11 @@
 			"!packages/mom/data/**/*",
 			"!!**/node_modules"
 		]
-	}
+	},
+	"overrides": [
+		{
+			"includes": ["packages/bot/src/engine/state-data.js"],
+			"formatter": { "enabled": false }
+		}
+	]
 }

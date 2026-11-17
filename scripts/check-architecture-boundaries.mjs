@@ -47,7 +47,7 @@ function collectSourceFiles(directory) {
 			if (!ignoredDirectories.has(entry.name)) collectSourceFiles(join(directory, entry.name));
 			continue;
 		}
-		if (entry.isFile() && /\.(?:[cm]?ts|tsx)$/.test(entry.name) && !/\.d\.[cm]?ts$/.test(entry.name)) {
+		if (entry.isFile() && /\.(?:[cm]?[jt]s|[jt]sx)$/.test(entry.name) && !/\.d\.[cm]?ts$/.test(entry.name)) {
 			files.push(join(directory, entry.name));
 		}
 	}
@@ -99,7 +99,7 @@ function violates(file, specifier) {
 		if (!pkg) return false;
 		const resolved = relative(join(root, pkg), resolve(dirname(file), specifier)).replaceAll("\\", "/");
 		if (resolved === ".." || resolved.startsWith("../")) return true;
-		const target = resolved.replace(/\.(?:[cm]?ts|tsx)$/, "");
+		const target = resolved.replace(/\.(?:[cm]?[jt]s|[jt]sx)$/, "");
 		if (renderer && (isWithinPath(target, "src/main") || target === "src/preload")) return true;
 		if (shared && !isWithinPath(target, "src/shared")) return true;
 		if (path.startsWith("packages/desktop/src/main/") && isWithinPath(target, "src/renderer")) return true;
