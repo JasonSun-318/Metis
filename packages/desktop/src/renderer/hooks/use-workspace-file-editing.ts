@@ -1,4 +1,4 @@
-import { type Dispatch, type RefObject, type SetStateAction, useEffect, useRef, useState } from "react";
+import { type Dispatch, type RefObject, type SetStateAction, useCallback, useEffect, useRef, useState } from "react";
 import type { MetisDesktopApi } from "../../shared/desktop-api.ts";
 import type { WorkspaceFileDraft } from "../components/FilePanel.tsx";
 import { loadStoredFiles, saveStoredFiles } from "../workspace-files.ts";
@@ -46,7 +46,16 @@ export function useWorkspaceFileEditing({
 
 	const [savingFileTabIds, setSavingFileTabIds] = useState<ReadonlySet<string>>(new Set());
 
-	const [pendingFileClose, setPendingFileClose] = useState<PendingFileClose | null>(null);
+	const [pendingFileClose, updatePendingFileClose] = useState<PendingFileClose | null>(null);
+	const pendingFileCloseRef = useRef<PendingFileClose | null>(null);
+	const saveAndCloseRef = useRef<{ readonly tabId: string } | null>(null);
+	const setPendingFileClose = useCallback<Dispatch<SetStateAction<PendingFileClose | null>>>((update) => {
+		// Invalidate the old close before React commits a cancellation or replacement.
+		const next = typeof update === "function" ? update(pendingFileCloseRef.current) : update;
+		if (next !== pendingFileCloseRef.current) saveAndCloseRef.current = null;
+		pendingFileCloseRef.current = next;
+		updatePendingFileClose(next);
+	}, []);
 
 	const pendingCloseCancelRef = useRef<HTMLButtonElement>(null);
 
@@ -57,7 +66,7 @@ export function useWorkspaceFileEditing({
 		};
 		document.addEventListener("keydown", cancel);
 		return () => document.removeEventListener("keydown", cancel);
-	}, [pendingFileClose]);
+	}, [pendingFileClose, setPendingFileClose]);
 
 	const loadFileDraft = (tabId: string, file: WorkspaceFileDraft["file"]) => {
 		setFileDrafts((current) => {
@@ -72,6 +81,7 @@ export function useWorkspaceFileEditing({
 	};
 
 	const updateFileDraft = (ownerSessionId: string, tabId: string, text: string) => {
+		if (saveAndCloseRef.current?.tabId === tabId) saveAndCloseRef.current = null;
 		setFileDrafts((current) => {
 			const draft = current.get(tabId);
 			if (!draft) return current;
@@ -167,9 +177,12 @@ export function useWorkspaceFileEditing({
 	};
 
 	const saveAndClosePendingFile = async () => {
-		if (!pendingFileClose) return;
+		if (!pendingFileClose || savingFileTabIds.has(pendingFileClose.tabId)) return;
+		const request = { tabId: pendingFileClose.tabId };
+		saveAndCloseRef.current = request;
 		try {
 			await saveFileTab(pendingFileClose.sessionId, pendingFileClose.tabId);
+			if (saveAndCloseRef.current !== request) return;
 			removeTabInternal(pendingFileClose.tabId);
 			setPendingFileClose(null);
 		} catch (cause) {
