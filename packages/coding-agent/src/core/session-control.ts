@@ -107,6 +107,8 @@ export interface AgentInputEntry extends SessionControlEntryBase, AgentMessageRe
 	readonly type: "agent_input";
 	readonly input: DurablePromptInput;
 	readonly origin: AgentMessageOrigin;
+	/** Delegating task for agent input, or the local task resumed by a system input. */
+	readonly sourceTaskId?: string;
 	readonly requestHash: string;
 	readonly error?: string;
 }
@@ -324,7 +326,15 @@ function parseAgentMailboxEvent(value: unknown): AgentMailboxEvent {
 	}
 	assertOnlyFields(
 		fields,
-		[...common, "status", "finalMessage", "error", "instructionRevision", "consumedInstructionRevision"],
+		[
+			...common,
+			"parentTaskId",
+			"status",
+			"finalMessage",
+			"error",
+			"instructionRevision",
+			"consumedInstructionRevision",
+		],
 		label,
 	);
 	if (kind !== "terminal") invalid(`${label}.type must be terminal, intervention or run_control`);
@@ -339,6 +349,9 @@ function parseAgentMailboxEvent(value: unknown): AgentMailboxEvent {
 		taskId: requiredString(fields, "taskId", { label, maxLength: 256, noControls: true }),
 		agentId: requiredString(fields, "agentId", { label, maxLength: 256, noControls: true }),
 		parentSessionId: requiredString(fields, "parentSessionId", { label, maxLength: 256, noControls: true }),
+		...(fields.has("parentTaskId")
+			? { parentTaskId: requiredString(fields, "parentTaskId", { label, maxLength: 256, noControls: true }) }
+			: {}),
 		name: requiredString(fields, "name", { label, maxLength: 128, noControls: true }),
 		type: "terminal",
 		status,
@@ -567,6 +580,7 @@ export function parseSessionControlEntry(value: unknown): SessionControlEntry {
 			"instructionRevision",
 			"input",
 			"origin",
+			"sourceTaskId",
 			"requestHash",
 			"error",
 		]);
@@ -587,6 +601,9 @@ export function parseSessionControlEntry(value: unknown): SessionControlEntry {
 			instructionRevision: positiveSafeInteger(fields, "instructionRevision"),
 			input,
 			origin: parseOrigin(fields.get("origin")),
+			...(fields.has("sourceTaskId")
+				? { sourceTaskId: requiredString(fields, "sourceTaskId", { maxLength: 256, noControls: true }) }
+				: {}),
 			requestHash,
 			...(fields.has("error") ? { error: requiredString(fields, "error", { maxBytes: 4096 }) } : {}),
 		};

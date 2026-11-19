@@ -238,6 +238,36 @@ describe("subagent runtime prompt and mailbox", () => {
 		expect(harness.session.getPendingAgentMailboxEventIds()).toEqual([]);
 	});
 
+	it("leaves a pending result for its own task while another task is running", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		const local = { ...terminalEvent("local-leaf", "local-run", "local result"), parentTaskId: "local-task" };
+		const delegated = {
+			...terminalEvent("delegated-leaf", "delegated-run", "delegated result"),
+			parentTaskId: "delegated-task",
+		};
+		harness.session.enqueueAgentMailboxEvent(local);
+		harness.session.enqueueAgentMailboxEvent(delegated);
+		const contexts: string[] = [];
+		harness.setResponses(
+			["delegated work", "local continuation"].map((reply) => (context) => {
+				contexts.push(JSON.stringify(context));
+				return fauxAssistantMessage(reply);
+			}),
+		);
+
+		harness.session.setAgentMailboxTask("delegated-task");
+		await harness.session.prompt("Finish the current delegated task");
+		expect(contexts[0]).toContain(delegated.eventId);
+		expect(contexts[0]).not.toContain(local.eventId);
+
+		harness.session.setAgentMailboxTask("local-task", local.eventId);
+		expect(harness.session.getPendingAgentMailboxEventIds()).toEqual([local.eventId]);
+		await harness.session.prompt("Resume the earlier local task");
+		expect(contexts[1]).toContain(local.eventId);
+		expect(harness.session.getPendingAgentMailboxEventIds()).toEqual([]);
+	});
+
 	it("delivers mailbox events in bounded count and escaped-byte batches", async () => {
 		const countHarness = await createHarness();
 		harnesses.push(countHarness);

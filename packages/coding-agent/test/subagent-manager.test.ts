@@ -46,7 +46,7 @@ function deferred(): { promise: Promise<void>; resolve(): void } {
 }
 
 class FakeChildSession {
-	readonly prioritizeAgentMailboxEvent = vi.fn();
+	readonly setAgentMailboxTask = vi.fn();
 	deliveredArtifacts?: SessionDeliveredArtifacts;
 	readonly messages: unknown[] = [];
 	readonly model = getModel("anthropic", "claude-sonnet-4-5")!;
@@ -2229,7 +2229,10 @@ describe("SubagentManager", () => {
 		await vi.waitFor(() => expect(harness.runtimes).toHaveLength(4));
 		const continuation = harness.runtimes[3]!;
 		const eventId = `agent:${requested.agentId}:${requested.taskId}:terminal`;
-		await vi.waitFor(() => expect(continuation.session.prioritizeAgentMailboxEvent).toHaveBeenCalledWith(eventId));
+		await vi.waitFor(() =>
+			expect(continuation.session.setAgentMailboxTask).toHaveBeenCalledWith(parent.taskId, eventId),
+		);
+		harness.manager.requestParentWake(parent.agentId);
 		for (const state of ["started", "completed"] as const) {
 			continuation.session.sessionManager.appendAgentControl({
 				type: "agent_mailbox_delivery",
@@ -2242,6 +2245,60 @@ describe("SubagentManager", () => {
 		await vi.waitFor(() => expect(continuation.disposed).toBe(true));
 		expect(harness.manager.listTasks(parent.agentId)).toHaveLength(2);
 		expect(harness.manager.listTasks(parent.agentId).at(-1)?.status).toBe("done");
+		const continuationTaskId = harness.manager.listTasks(parent.agentId).at(-1)!.taskId;
+		expect(harness.pendingMailbox).toContain(`agent:${parent.agentId}:${continuationTaskId}:terminal`);
+	});
+
+	it("keeps the continuation of a nested human-started task out of the root mailbox", async () => {
+		const harness = setup();
+		const parent = await harness.manager.spawn(ROOT_ID, { name: "Coordinator", task: "Delegated work" });
+		await vi.waitFor(() => expect(harness.runtimes).toHaveLength(1));
+		await finishTask(harness, parent.agentId, parent.taskId);
+		const local = await harness.manager.submitMessage(
+			{ kind: "user" },
+			{
+				agentId: parent.agentId,
+				requestId: "local-nested",
+				input: { text: "Help me with a separate task" },
+			},
+		);
+		await vi.waitFor(() => expect(harness.runtimes).toHaveLength(2));
+		const localRuntime = harness.runtimes[1]!;
+		const detach = harness.manager.attachActor(localRuntime.session as unknown as AgentSession);
+		const leaf = await harness.manager.spawn(parent.agentId, { name: "Leaf", task: "Help the local task" });
+		await vi.waitFor(() => expect(harness.runtimes).toHaveLength(3));
+		detach();
+		localRuntime.session.settle("Local work continues when the leaf reports");
+		await vi.waitFor(() =>
+			expect(harness.manager.listTasks(parent.agentId).find((task) => task.taskId === local.taskId)?.status).toBe(
+				"done",
+			),
+		);
+		harness.manager.requestParentWake(leaf.agentId);
+		await finishTask(harness, leaf.agentId, leaf.taskId);
+		await vi.waitFor(() => expect(harness.runtimes).toHaveLength(4));
+		const continuation = harness.runtimes[3]!;
+		const eventId = `agent:${leaf.agentId}:${leaf.taskId}:terminal`;
+		await vi.waitFor(() =>
+			expect(continuation.session.setAgentMailboxTask).toHaveBeenCalledWith(local.taskId, eventId),
+		);
+		expect.soft(() => harness.manager.requestParentWake(parent.agentId)).toThrow("This task has no parent handoff");
+		for (const state of ["started", "completed"] as const) {
+			continuation.session.sessionManager.appendAgentControl({
+				type: "agent_mailbox_delivery",
+				deliveryId: "local-delivery",
+				eventIds: [eventId],
+				state,
+			});
+		}
+		const continuationTaskId = harness.manager.listTasks(parent.agentId).at(-1)!.taskId;
+		await finishTask(harness, parent.agentId, continuationTaskId, "Local result");
+		expect(harness.pendingMailbox).toEqual(new Set([`agent:${parent.agentId}:${parent.taskId}:terminal`]));
+		const reopened = await reopenHarness(harness);
+		const reports = reopened.parentManager
+			.getJournalMetadata()
+			.flatMap((entry) => (entry.type === "agent_mailbox_event" ? [entry.event] : []));
+		expect(new Set(reports.map((event) => event.taskId))).toEqual(new Set([parent.taskId]));
 	});
 
 	it("treats an archived ancestor as an archive overlay for its terminal subtree", async () => {

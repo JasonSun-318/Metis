@@ -247,6 +247,7 @@ export interface AgentMailboxTerminalEvent {
 	readonly taskId: string;
 	readonly agentId: string;
 	readonly parentSessionId: string;
+	readonly parentTaskId?: string;
 	readonly name: string;
 	readonly type: "terminal";
 	readonly status: "done" | "failed" | "stopped";

@@ -30,6 +30,7 @@ afterEach(async () => {
 });
 
 class FakeChildSession {
+	readonly setAgentMailboxTask = vi.fn();
 	readonly messages: unknown[] = [];
 	readonly model = getModel("anthropic", "claude-sonnet-4-5")!;
 	readonly sessionManager: SessionManager;

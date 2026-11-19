@@ -27,7 +27,13 @@ import { createSessionId } from "../session-id.ts";
 import { type FileEntry, SessionManager } from "../session-manager.ts";
 import { captureAgentRoleSnapshot, loadAgentTypeDefinitions, resolveAgentRoleSnapshot } from "./agent-type-registry.ts";
 import { readAgentConversation } from "./conversation-history.ts";
-import { isTerminalTaskStatus, pendingMailboxIds, reportsToParent, SubagentMailbox } from "./mailbox.ts";
+import {
+	getTaskInput,
+	isTerminalTaskStatus,
+	parentReportRoute,
+	pendingMailboxEvents,
+	SubagentMailbox,
+} from "./mailbox.ts";
 import { decideAgentDelivery, validateAgentSubmission } from "./message-admission.ts";
 import { effectiveAgentToolNames, MAX_AGENT_DEPTH, resolveAgentProfile } from "./profiles.ts";
 import {
@@ -170,6 +176,7 @@ interface HotChild {
 	readonly admissions: Set<Promise<unknown>>;
 	readonly runtime: AgentSessionRuntime;
 	readonly taskId: string;
+	readonly mailboxTaskId: string;
 	readonly startedAt: number;
 	readonly settled: Promise<void>;
 	resolveSettled(): void;
@@ -470,6 +477,7 @@ export class SubagentManager implements SubagentManagerApi {
 		};
 		const initialRequestId = `initial-${taskId}`;
 		const origin = { kind: "agent" as const, sessionId: actorId };
+		const sourceTaskId = this.hot.get(actorId)?.mailboxTaskId;
 		const initial = validateAgentSubmission(origin, {
 			agentId,
 			requestId: initialRequestId,
@@ -496,6 +504,7 @@ export class SubagentManager implements SubagentManagerApi {
 				instructionRevision: 1,
 				input: initial.input,
 				origin,
+				...(sourceTaskId ? { sourceTaskId } : {}),
 			},
 			presetForSettings(permissionCeiling),
 		);
@@ -643,6 +652,7 @@ export class SubagentManager implements SubagentManagerApi {
 		submission: AgentSubmitMessageInput,
 		signal?: AbortSignal,
 	): Promise<AgentMessageReceipt> {
+		const sourceTaskId = actor.kind === "agent" ? this.hot.get(actor.sessionId)?.mailboxTaskId : undefined;
 		return this.serialize(submission.agentId, async () => {
 			signal?.throwIfAborted();
 			this.assertActive();
@@ -750,6 +760,12 @@ export class SubagentManager implements SubagentManagerApi {
 				instructionRevision: revision,
 				input,
 				origin: actor,
+				...(delivery !== "steer" &&
+				actor.kind === "agent" &&
+				actor.sessionId === record.config.parentSessionId &&
+				sourceTaskId
+					? { sourceTaskId }
+					: {}),
 			};
 			this.appendControl(submission.agentId, payload, record);
 			if (delivery !== "steer") {
@@ -1462,7 +1478,7 @@ export class SubagentManager implements SubagentManagerApi {
 
 	private resumeChildMailbox(agentId: string): void {
 		this.attemptedMailboxBatches.delete(agentId);
-		this.mailboxContinuations.set(agentId, new Set(pendingMailboxIds(this.journal(agentId))));
+		this.mailboxContinuations.set(agentId, new Set(pendingMailboxEvents(this.journal(agentId)).keys()));
 		this.scheduleNext(agentId);
 	}
 
@@ -1470,27 +1486,43 @@ export class SubagentManager implements SubagentManagerApi {
 	private scheduleMailboxContinuation(agentId: string, requested: Set<string>): "queued" | "running" | undefined {
 		const record = this.store.load(agentId);
 		if (record.archived) return undefined;
-		const pending = new Set(pendingMailboxIds(this.journal(agentId, record)));
+		const pending = pendingMailboxEvents(this.journal(agentId, record));
+		const byTask = new Map<string | undefined, string[]>();
 		for (const eventId of requested) {
-			if (!pending.has(eventId)) requested.delete(eventId);
+			const event = pending.get(eventId);
+			if (!event) {
+				requested.delete(eventId);
+				continue;
+			}
+			const parentTaskId = event.type === "terminal" ? event.parentTaskId : undefined;
+			const batch = byTask.get(parentTaskId) ?? [];
+			if (batch.length < MAX_AGENT_MAILBOX_DELIVERY_EVENTS) batch.push(eventId);
+			byTask.set(parentTaskId, batch);
 		}
-		const events = [...requested].slice(0, MAX_AGENT_MAILBOX_DELIVERY_EVENTS);
-		if (events.length === 0) {
+		if (byTask.size === 0) {
 			this.mailboxContinuations.delete(agentId);
 			this.attemptedMailboxBatches.delete(agentId);
 			return undefined;
 		}
-		const hash = createHash("sha256").update(JSON.stringify(events)).digest("hex");
 		const attempted = this.attemptedMailboxBatches.get(agentId) ?? new Set<string>();
-		if (attempted.has(hash)) return undefined;
+		const batch = [...byTask]
+			.map(([sourceTaskId, events]) => ({
+				sourceTaskId,
+				eventId: events[0]!,
+				hash: createHash("sha256").update(JSON.stringify(events)).digest("hex"),
+			}))
+			.find(({ hash }) => !attempted.has(hash));
+		if (!batch) return undefined;
+		const { sourceTaskId, eventId, hash } = batch;
 		if (
 			record.tasks.length >= MAX_AGENT_TASKS ||
 			queuedAgentTaskCount(this.store.listTree().agents) >= MAX_AGENT_QUEUED_TASKS
 		)
 			return undefined;
 		const taskId = this.createId();
-		const text =
-			"Process the pending agent notifications and continue your assigned work. Respect the latest human instructions.";
+		const text = sourceTaskId
+			? `Process the pending agent notifications for task ${sourceTaskId} and continue that task. Respect the latest human instructions for it.`
+			: "Process the pending agent notifications and continue your assigned work. Respect the latest human instructions.";
 		this.withWriter(
 			agentId,
 			(writer) => {
@@ -1506,7 +1538,8 @@ export class SubagentManager implements SubagentManagerApi {
 					state: "queued",
 					instructionRevision: 1,
 					input: { text },
-					origin: { kind: "system", eventId: events[0]! },
+					origin: { kind: "system", eventId },
+					...(sourceTaskId ? { sourceTaskId } : {}),
 				};
 				writer.appendAgentControl(payload);
 				try {
@@ -1630,6 +1663,8 @@ export class SubagentManager implements SubagentManagerApi {
 		const record = this.store.load(agentId);
 		const task = record.tasks.find((candidate) => candidate.taskId === taskId);
 		if (!task || task.status !== "queued" || this.suppressedTasks.has(taskId)) return undefined;
+		const input = getTaskInput(record, taskId);
+		const mailboxTaskId = input?.origin.kind === "system" ? (input.sourceTaskId ?? taskId) : taskId;
 		const originalInputs = this.store
 			.readJournal(agentId, record)
 			.filter((entry) => entry.type === "agent_input" && entry.taskId === taskId);
@@ -1710,6 +1745,7 @@ export class SubagentManager implements SubagentManagerApi {
 				admissions: new Set(),
 				runtime,
 				taskId,
+				mailboxTaskId,
 				startedAt: this.now(),
 				settled,
 				resolveSettled,
@@ -1764,7 +1800,10 @@ export class SubagentManager implements SubagentManagerApi {
 				this.appendHotTaskState(runtime, { taskId, status: "stopped", reason: "interrupted" });
 				return undefined;
 			}
-			if (admitted?.origin.kind === "system") childSession.prioritizeAgentMailboxEvent(admitted.origin.eventId);
+			childSession.setAgentMailboxTask(
+				mailboxTaskId,
+				admitted?.origin.kind === "system" ? admitted.origin.eventId : undefined,
+			);
 			await runtime.submitPrompt(
 				admitted
 					? { requestId: admitted.messageId, ...admitted.input }
@@ -2283,7 +2322,7 @@ export class SubagentManager implements SubagentManagerApi {
 		const hot = this.hot.get(actorId);
 		if (!hot?.accepting) throw new AgentError("INVALID_STATE", "No running child task can request a parent wake");
 		this.assertRunAllowed(actorId);
-		if (!reportsToParent(this.store.load(actorId), hot.taskId)) {
+		if (!parentReportRoute(this.store.load(actorId), hot.taskId)) {
 			throw new AgentError("INVALID_STATE", "This task has no parent handoff");
 		}
 		hot.wakeParentRequested = true;

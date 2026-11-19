@@ -26,17 +26,30 @@ export function isTerminalTaskStatus(status: AgentTaskSummary["status"]): boolea
 	return status === "done" || status === "failed" || status === "stopped";
 }
 
-/** The first durable input owns the task, even after human steering. Older journals have no input provenance. */
-export function reportsToParent(record: AgentDiskRecord, taskId: string): boolean {
-	return record.inputs.find((input) => input.taskId === taskId)?.origin.kind !== "user";
+export function getTaskInput(record: AgentDiskRecord, taskId: string): AgentInputEntry | undefined {
+	return record.inputs.find((input) => input.taskId === taskId && input.delivery !== "steer");
 }
 
-function terminalMailboxEvent(record: AgentDiskRecord, task: AgentTaskSummary): AgentMailboxTerminalEvent {
+/** A continuation inherits the original task's audience. Older tasks without input records still report. */
+export function parentReportRoute(record: AgentDiskRecord, taskId: string): { parentTaskId?: string } | undefined {
+	const input = getTaskInput(record, taskId);
+	const source =
+		input?.origin.kind === "system" && input.sourceTaskId
+			? (getTaskInput(record, input.sourceTaskId) ?? input)
+			: input;
+	if (source && source.origin.kind !== "agent") return undefined;
+	return source?.sourceTaskId ? { parentTaskId: source.sourceTaskId } : {};
+}
+
+function terminalMailboxEvent(record: AgentDiskRecord, task: AgentTaskSummary): AgentMailboxTerminalEvent | undefined {
+	const route = parentReportRoute(record, task.taskId);
+	if (!route) return undefined;
 	return {
 		eventId: `agent:${record.agentId}:${task.taskId}:terminal`,
 		taskId: task.taskId,
 		agentId: record.agentId,
 		parentSessionId: record.config.parentSessionId,
+		...route,
 		name: record.name,
 		type: "terminal",
 		instructionRevision: task.instructionRevision ?? 0,
@@ -48,12 +61,12 @@ function terminalMailboxEvent(record: AgentDiskRecord, task: AgentTaskSummary): 
 	};
 }
 
-export function pendingMailboxIds(journal: readonly FileEntry[]): string[] {
-	const pending = new Set<string>();
+export function pendingMailboxEvents(journal: readonly FileEntry[]): ReadonlyMap<string, AgentMailboxEvent> {
+	const pending = new Map<string, AgentMailboxEvent>();
 	const started = new Set<string>();
 	for (const entry of journal) {
 		if (entry.type === "agent_mailbox_event") {
-			pending.add(entry.event.eventId);
+			pending.set(entry.event.eventId, entry.event);
 			continue;
 		}
 		if (entry.type !== "agent_mailbox_delivery") continue;
@@ -61,7 +74,7 @@ export function pendingMailboxIds(journal: readonly FileEntry[]): string[] {
 		if (entry.state === "started") started.add(key);
 		else if (started.has(key)) for (const eventId of entry.eventIds) pending.delete(eventId);
 	}
-	return [...pending];
+	return pending;
 }
 
 export class SubagentMailbox {
@@ -90,7 +103,8 @@ export class SubagentMailbox {
 	}
 
 	publishTerminal(record: AgentDiskRecord, task: AgentTaskSummary, wake: boolean): void {
-		if (reportsToParent(record, task.taskId)) this.publishMailbox(terminalMailboxEvent(record, task), wake);
+		const event = terminalMailboxEvent(record, task);
+		if (event) this.publishMailbox(event, wake);
 	}
 
 	recoverMailboxEvents(session: AgentSession): void {
@@ -98,9 +112,9 @@ export class SubagentMailbox {
 		for (const record of this.options.store.listTree().agents) {
 			if (record.config.parentSessionId === parentId)
 				for (const task of record.tasks) {
-					if (!isTerminalTaskStatus(task.status) || !reportsToParent(record, task.taskId)) continue;
+					if (!isTerminalTaskStatus(task.status)) continue;
 					const event = terminalMailboxEvent(record, task);
-					if (!session.hasAgentMailboxEvent(event.eventId)) this.publishMailbox(event, false);
+					if (event && !session.hasAgentMailboxEvent(event.eventId)) this.publishMailbox(event, false);
 				}
 			if (record.config.parentSessionId === parentId || parentId === this.options.rootSessionId) {
 				for (const input of record.inputs)
@@ -119,7 +133,7 @@ export class SubagentMailbox {
 	}
 
 	publishIntervention(record: AgentDiskRecord, input: AgentInputEntry, wake = true, onlyParent?: string): void {
-		if (input.origin.kind !== "user" || !reportsToParent(this.options.store.reload(record), input.taskId)) return;
+		if (input.origin.kind !== "user" || !parentReportRoute(this.options.store.reload(record), input.taskId)) return;
 		for (const parentSessionId of new Set([record.config.parentSessionId, this.options.rootSessionId])) {
 			if (onlyParent && parentSessionId !== onlyParent) continue;
 			this.publishMailbox(
@@ -177,7 +191,7 @@ export class SubagentMailbox {
 						journal.some((entry) => entry.type === "agent_mailbox_event" && entry.event.eventId === event.eventId)
 					)
 						return;
-					if (pendingMailboxIds(journal).length >= MAX_AGENT_MAILBOX_PENDING_EVENTS)
+					if (pendingMailboxEvents(journal).size >= MAX_AGENT_MAILBOX_PENDING_EVENTS)
 						throw new Error("Agent mailbox is full");
 					manager.appendAgentControl({ type: "agent_mailbox_event", event });
 					accepted = true;

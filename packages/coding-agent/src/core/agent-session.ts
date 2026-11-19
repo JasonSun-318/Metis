@@ -631,6 +631,7 @@ export class AgentSession {
 	private _stagedAgentMailboxEventIds: readonly string[] = [];
 	private _activeAgentMailboxDelivery?: ActiveAgentMailboxDelivery;
 	private _requestedAgentMailboxEventIds?: ReadonlySet<string>;
+	private _agentMailboxTaskId?: string;
 	private _prioritizedAgentMailboxEventId?: string;
 
 	// Compaction state
@@ -1469,16 +1470,27 @@ export class AgentSession {
 	}
 
 	getPendingAgentMailboxEventIds(): readonly string[] {
-		return [...this._pendingAgentMailboxEvents.keys()];
+		return [...this._pendingAgentMailboxEvents.values()]
+			.filter(({ event }) => this._isAgentMailboxEventForTask(event))
+			.map(({ event }) => event.eventId);
 	}
 
-	/** A scheduled child continuation reads its triggering result first. */
-	prioritizeAgentMailboxEvent(eventId: string): void {
-		this._prioritizedAgentMailboxEventId = eventId;
+	/** Bind a managed runtime to its task and give a continuation's triggering result first place. */
+	setAgentMailboxTask(taskId: string, triggeringEventId?: string): void {
+		this._agentMailboxTaskId = taskId;
+		this._prioritizedAgentMailboxEventId = triggeringEventId;
+	}
+
+	private _isAgentMailboxEventForTask(event: AgentMailboxEvent): boolean {
+		const parentTaskId = event.type === "terminal" ? event.parentTaskId : undefined;
+		return parentTaskId === undefined || parentTaskId === this._agentMailboxTaskId;
 	}
 
 	private _agentMailboxDeliveryBatch(eventIds: Iterable<string>): readonly string[] {
-		return planAgentMailboxDelivery(eventIds, (eventId) => this._pendingAgentMailboxEvents.get(eventId)?.event);
+		return planAgentMailboxDelivery(eventIds, (eventId) => {
+			const event = this._pendingAgentMailboxEvents.get(eventId)?.event;
+			return event && this._isAgentMailboxEventForTask(event) ? event : undefined;
+		});
 	}
 
 	stageAgentMailboxDelivery(eventIds: readonly string[]): readonly string[] {
