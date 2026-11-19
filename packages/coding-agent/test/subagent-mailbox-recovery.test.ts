@@ -240,6 +240,7 @@ describe("subagent mailbox recovery", () => {
 				);
 			const childCallCount = fixture.contexts.get(child.agentId)!.length;
 			const rootCallCount = fixture.rootHarness.faux.state.callCount;
+			fixture.manager.requestParentWake(grandchild.agentId);
 			fixture.release(2);
 			await waitFor(() =>
 				expect(
@@ -274,8 +275,8 @@ describe("subagent mailbox recovery", () => {
 					{ agentId: child.agentId, action: "resume", scope: "self", requestId: "resume-cold-child" },
 				);
 
-			// Explicit resume must rehydrate the child conversation and let its model
-			// consume the pending event. The root must not be resumed as a substitute.
+			// The wake request or human resume rehydrates the direct parent and
+			// delivers the pending event without running the root.
 			await waitFor(
 				() => {
 					expect(fixture.contexts.get(child.agentId)?.length ?? 0).toBeGreaterThan(childCallCount);

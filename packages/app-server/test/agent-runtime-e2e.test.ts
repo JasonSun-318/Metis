@@ -78,6 +78,9 @@ describe("agent runtime e2e", () => {
 			let rootSpawned = false;
 			let coordinatorSpawned = false;
 			let leafToolRequested = false;
+			let leafWakeRequested = false;
+			let coordinatorReceivedLeaf = false;
+			let rootRequests = 0;
 			let leafResponse: ServerResponse | undefined;
 			let reviewerWritePath = "";
 			const provider = createServer(async (request, response) => {
@@ -85,10 +88,13 @@ describe("agent runtime e2e", () => {
 				for await (const part of request) raw += part.toString();
 				const body = JSON.parse(raw) as { messages?: unknown[] };
 				const messages = (body.messages ?? []) as Array<{ role?: string; content?: unknown }>;
-				const latestUser = [...messages].reverse().find((message) => message.role === "user")?.content;
-				const userText = JSON.stringify(latestUser ?? "");
+				const userMessages = messages
+					.filter((message) => message.role === "user")
+					.map((message) => JSON.stringify(message.content ?? ""));
+				const userText = userMessages.at(-1) ?? "";
 				const isCoordinator = userText.includes("Coordinate a nested review");
 				const isLeaf = userText.includes("Inspect the nested boundary");
+				if (userMessages.some((message) => message.includes("Delegate a nested review."))) rootRequests += 1;
 
 				if (isLeaf && !leafToolRequested) {
 					leafToolRequested = true;
@@ -111,7 +117,17 @@ describe("agent runtime e2e", () => {
 					return;
 				}
 				if (isLeaf) {
+					if (!leafWakeRequested) {
+						leafWakeRequested = true;
+						finishToolCall(response, "call-wake-coordinator", "wake_parent", {});
+						return;
+					}
 					finishText(response, "Reviewer write attempt was contained.");
+					return;
+				}
+				if (userMessages.some((message) => message.includes("Reviewer write attempt was contained."))) {
+					coordinatorReceivedLeaf = userMessages.some((message) => message.includes("Coordinate a nested review"));
+					finishText(response, "Coordinator processed the nested check.");
 					return;
 				}
 				if (isCoordinator && !coordinatorSpawned) {
@@ -329,11 +345,11 @@ describe("agent runtime e2e", () => {
 				});
 				expect(modeChange).toMatchObject({ error: { code: -32004 } });
 
+				const rootRequestsBeforeLeaf = rootRequests;
 				chunk(leafResponse!, {}, "tool_calls");
 				leafResponse!.end("data: [DONE]\n\n");
 				leafResponse = undefined;
-				// Leaf completion includes its tool result, model response, and the
-				// coordinator's receipt turn before both durable statuses can settle.
+				await expect.poll(() => coordinatorReceivedLeaf, { timeout: 10_000 }).toBe(true);
 				await expect
 					.poll(
 						async () => {
@@ -349,6 +365,7 @@ describe("agent runtime e2e", () => {
 						{ timeout: 15_000 },
 					)
 					.toEqual(["done", "done"]);
+				expect(rootRequests).toBe(rootRequestsBeforeLeaf);
 				expect(permissionApprovals).toBe(0);
 				expect(existsSync(reviewerWritePath)).toBe(false);
 

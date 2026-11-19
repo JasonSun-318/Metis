@@ -86,8 +86,12 @@ describe("built-in agent profiles", () => {
 	});
 
 	it("reports coordination tools only when the child may delegate", () => {
-		expect(effectiveAgentToolNames({ tools: ["read"], mayDelegate: true })).toEqual(["read", ...AGENT_TOOL_NAMES]);
-		expect(effectiveAgentToolNames({ tools: ["read"], mayDelegate: false })).toEqual(["read"]);
+		expect(effectiveAgentToolNames({ tools: ["read"], mayDelegate: true })).toEqual([
+			"read",
+			"wake_parent",
+			...AGENT_TOOL_NAMES,
+		]);
+		expect(effectiveAgentToolNames({ tools: ["read"], mayDelegate: false })).toEqual(["read", "wake_parent"]);
 	});
 
 	it("inherits reconstructable host tools only from the parent's delegatable capabilities", () => {

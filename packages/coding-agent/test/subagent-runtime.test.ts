@@ -108,7 +108,7 @@ describe("subagent runtime prompt and mailbox", () => {
 		const prompt = buildChildSystemPrompt(
 			agentConfig({ agentType: "worker", tools: ["read"], writePolicy: "inherit", mayDelegate: true }),
 		);
-		expect(prompt).toContain(`Tool snapshot: ${JSON.stringify(["read", ...AGENT_TOOL_NAMES])}`);
+		expect(prompt).toContain(`Tool snapshot: ${JSON.stringify(["read", "wake_parent", ...AGENT_TOOL_NAMES])}`);
 	});
 
 	it("keeps trusted read-only tools when an extension reuses a built-in name", async () => {
@@ -567,6 +567,7 @@ describe("shared agent coordinator", () => {
 		expect(attachSpy).toHaveBeenCalledWith(harness.session);
 		expect(childRuntime.subagentManager).toBe(coordinator);
 		expect(harness.session.getActiveToolNames()).not.toContain("spawn_agent");
+		expect(harness.session.getActiveToolNames()).toContain("wake_parent");
 		expect(harness.session.getActiveToolNames().filter((name) => AGENT_TOOL_NAMES.includes(name as never))).toEqual(
 			[],
 		);

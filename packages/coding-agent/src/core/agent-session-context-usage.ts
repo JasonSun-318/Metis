@@ -10,7 +10,7 @@ import {
 	reconcileContextUsageBreakdownWithFixed,
 } from "./context-usage-breakdown.ts";
 import type { ContextUsage, ContextUsageBreakdownItem } from "./extensions/index.ts";
-import { AGENT_TOOL_NAMES } from "./subagents/types.ts";
+import { AGENT_TOOL_NAMES, WAKE_PARENT_TOOL_NAME } from "./subagents/types.ts";
 import type { SystemPromptPart } from "./system-prompt.ts";
 
 interface PreparedContextUsageSnapshot {
@@ -30,7 +30,7 @@ interface ContextUsageCalibration {
 	readonly fixedBreakdown: readonly ContextUsageBreakdownItem[];
 }
 
-const AGENT_CONTEXT_TOOL_NAMES = new Set<string>(AGENT_TOOL_NAMES);
+const AGENT_CONTEXT_TOOL_NAMES = new Set<string>([...AGENT_TOOL_NAMES, WAKE_PARENT_TOOL_NAME]);
 
 export interface AgentSessionContextUsageSource {
 	getMcpToolNames(): ReadonlySet<string>;

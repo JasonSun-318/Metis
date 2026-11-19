@@ -2,12 +2,13 @@ import type { AgentSession } from "../agent-session.ts";
 import type { SessionManager } from "../session-manager.ts";
 import { loadAgentTypeDefinitions } from "./agent-type-registry.ts";
 import { type CreateChildRuntime, SubagentManager, type SubagentManagerOptions } from "./manager.ts";
+import { effectiveAgentToolNames } from "./profiles.ts";
 import { buildAgentCoordinationPrompt } from "./prompts.ts";
 import { AgentStore } from "./store.ts";
-import { createSubagentTools } from "./tools.ts";
-import { AGENT_TOOL_NAMES } from "./types.ts";
+import { createSubagentTools, createWakeParentTool } from "./tools.ts";
+import { AGENT_TOOL_NAMES, WAKE_PARENT_TOOL_NAME } from "./types.ts";
 
-const INSTALLED_AGENT_TOOLS = AGENT_TOOL_NAMES;
+const COORDINATION_TOOL_NAMES = new Set<string>([...AGENT_TOOL_NAMES, WAKE_PARENT_TOOL_NAME]);
 
 export interface SessionAgentCoordinatorOptions {
 	readonly agentDir: string;
@@ -38,7 +39,6 @@ export class SessionAgentCoordinator {
 	private readonly attemptedContinuationIds = new Set<string>();
 	private continuationTask?: Promise<void>;
 	private generation = 0;
-	private attaching = false;
 
 	constructor(options: SessionAgentCoordinatorOptions) {
 		this.agentDir = options.agentDir;
@@ -68,12 +68,7 @@ export class SessionAgentCoordinator {
 		this.attemptedContinuationIds.clear();
 		this.continuationTask = undefined;
 		session.setCollaborationModeGuard(undefined);
-		this.attaching = true;
-		try {
-			this.bind(session, this.generation);
-		} finally {
-			this.attaching = false;
-		}
+		this.bind(session, this.generation);
 	}
 
 	async rebind(session: AgentSession): Promise<void> {
@@ -137,7 +132,7 @@ export class SessionAgentCoordinator {
 			this.detachActor = this.inheritedManager.attachActor(session);
 			// The manager owns child continuations so idle children can be rehydrated
 			// through the scheduler without racing this runtime's disposal.
-			if (header.agent.mayDelegate) this.installTools(session);
+			this.installTools(session, header.agent);
 			this.syncCapabilities(session, header.agent);
 			return;
 		}
@@ -169,7 +164,7 @@ export class SessionAgentCoordinator {
 			this.syncCapabilities(session);
 			if (
 				event.type === "notification_ready" &&
-				event.wake !== false &&
+				event.wake &&
 				event.event.parentSessionId === session.sessionManager.getSessionId()
 			) {
 				this.requestContinuation(session, generation, event.event.eventId);
@@ -181,15 +176,22 @@ export class SessionAgentCoordinator {
 		this.syncCapabilities(session);
 	}
 
-	private installTools(session: AgentSession): void {
+	private installTools(
+		session: AgentSession,
+		agentHeader?: NonNullable<ReturnType<SessionManager["getHeader"]>>["agent"],
+	): void {
+		const host = {
+			getManager: () => this.managerValue,
+			getSession: () => session,
+		};
 		session.installHostTools(
-			createSubagentTools({
-				getManager: () => this.managerValue,
-				getSession: () => session,
-			}),
+			[
+				...(agentHeader ? [createWakeParentTool(host)] : []),
+				...(!agentHeader || agentHeader.mayDelegate ? createSubagentTools(host) : []),
+			],
 			{
-				automaticPermissionToolNames: ["inspect_agents"],
-				delegatableToolNames: INSTALLED_AGENT_TOOLS,
+				automaticPermissionToolNames: ["inspect_agents", WAKE_PARENT_TOOL_NAME],
+				delegatableToolNames: AGENT_TOOL_NAMES,
 			},
 		);
 	}
@@ -199,7 +201,7 @@ export class SessionAgentCoordinator {
 	}
 
 	private requestContinuation(session: AgentSession, generation: number, eventId: string): void {
-		if (!this.isCurrent(session, generation) || this.attaching) return;
+		if (!this.isCurrent(session, generation)) return;
 		this.pendingContinuationIds.add(eventId);
 		this.scheduleContinuation(session, generation);
 	}
@@ -274,11 +276,12 @@ export class SessionAgentCoordinator {
 		agentHeader?: NonNullable<ReturnType<SessionManager["getHeader"]>>["agent"],
 	): void {
 		if (!this.managerValue) return;
-		const reserved = new Set<string>(AGENT_TOOL_NAMES);
-		const base = session.getConfiguredActiveToolNames().filter((name) => !reserved.has(name));
+		const base = session.getConfiguredActiveToolNames().filter((name) => !COORDINATION_TOOL_NAMES.has(name));
 
 		const mayDelegate = !agentHeader || agentHeader.mayDelegate;
-		session.setActiveToolsByName([...base, ...(mayDelegate ? INSTALLED_AGENT_TOOLS : [])]);
+		session.setActiveToolsByName(
+			agentHeader ? effectiveAgentToolNames({ tools: base, mayDelegate }) : [...base, ...AGENT_TOOL_NAMES],
+		);
 		session.setAgentCoordinationPrompt(
 			mayDelegate
 				? () =>

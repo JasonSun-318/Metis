@@ -250,7 +250,7 @@ describe("SessionAgentCoordinator", () => {
 		const continueMailbox = vi.spyOn(harness.session, "continueAgentMailbox");
 		coordinator.attach(harness.session);
 
-		adapter.emit({ type: "notification_ready", event: terminalEvent({ parentSessionId: "root" }) });
+		adapter.emit({ type: "notification_ready", event: terminalEvent({ parentSessionId: "root" }), wake: true });
 		await vi.waitFor(() => expect(waitForIdle).toHaveBeenCalled());
 		await coordinator.dispose();
 		releaseIdle();

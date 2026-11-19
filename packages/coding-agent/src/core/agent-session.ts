@@ -631,6 +631,7 @@ export class AgentSession {
 	private _stagedAgentMailboxEventIds: readonly string[] = [];
 	private _activeAgentMailboxDelivery?: ActiveAgentMailboxDelivery;
 	private _requestedAgentMailboxEventIds?: ReadonlySet<string>;
+	private _prioritizedAgentMailboxEventId?: string;
 
 	// Compaction state
 	private _compactionAbortController: AbortController | undefined = undefined;
@@ -1471,6 +1472,11 @@ export class AgentSession {
 		return [...this._pendingAgentMailboxEvents.keys()];
 	}
 
+	/** A scheduled child continuation reads its triggering result first. */
+	prioritizeAgentMailboxEvent(eventId: string): void {
+		this._prioritizedAgentMailboxEventId = eventId;
+	}
+
 	private _agentMailboxDeliveryBatch(eventIds: Iterable<string>): readonly string[] {
 		return planAgentMailboxDelivery(eventIds, (eventId) => this._pendingAgentMailboxEvents.get(eventId)?.event);
 	}
@@ -1665,7 +1671,9 @@ export class AgentSession {
 	private _installAgentMailboxHook(): void {
 		const transformContext = this.agent.transformContext;
 		this.agent.transformContext = async (messages, signal) => {
-			const requested = this._requestedAgentMailboxEventIds ?? this._pendingAgentMailboxEvents.keys();
+			const pending = this.getPendingAgentMailboxEventIds();
+			const priority = this._prioritizedAgentMailboxEventId;
+			const requested = this._requestedAgentMailboxEventIds ?? (priority ? [priority, ...pending] : pending);
 			this._stagedAgentMailboxEventIds = this._agentMailboxDeliveryBatch(requested);
 			const visible = this._currentBranchAgentMailboxEventIds();
 			const pendingMessages = this._stagedAgentMailboxEventIds

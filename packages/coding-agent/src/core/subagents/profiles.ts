@@ -1,4 +1,4 @@
-import { AGENT_TOOL_NAMES } from "./types.ts";
+import { AGENT_TOOL_NAMES, WAKE_PARENT_TOOL_NAME } from "./types.ts";
 
 export interface AgentTypeProfile {
 	readonly displayName?: string;
@@ -47,7 +47,14 @@ export const AGENT_TYPE_PROFILES = {
 	},
 } as const satisfies Readonly<Record<string, AgentTypeProfile>>;
 
-const RESERVED_TOOLS = new Set<string>([...AGENT_TOOL_NAMES, "set_tasks", "get_goal", "create_goal", "update_goal"]);
+const RESERVED_TOOLS = new Set<string>([
+	...AGENT_TOOL_NAMES,
+	WAKE_PARENT_TOOL_NAME,
+	"set_tasks",
+	"get_goal",
+	"create_goal",
+	"update_goal",
+]);
 
 export interface ResolvedAgentProfile {
 	readonly tools: readonly string[];
@@ -67,8 +74,8 @@ export interface AgentGuideCapabilities {
 export function effectiveAgentToolNames(input: {
 	readonly tools: readonly string[];
 	readonly mayDelegate: boolean;
-}): readonly string[] {
-	return input.mayDelegate ? [...input.tools, ...AGENT_TOOL_NAMES] : input.tools;
+}): string[] {
+	return [...input.tools, WAKE_PARENT_TOOL_NAME, ...(input.mayDelegate ? AGENT_TOOL_NAMES : [])];
 }
 
 export function buildAgentTypeGuide(

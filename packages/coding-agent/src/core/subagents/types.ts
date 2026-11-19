@@ -18,6 +18,7 @@ export const AGENT_TOOL_NAMES = [
 	"wait_agents",
 	"interrupt_agent",
 ] as const;
+export const WAKE_PARENT_TOOL_NAME = "wake_parent";
 
 export const AGENT_TYPES = ["default", "explorer", "worker", "reviewer"] as const;
 export const MAX_AGENT_INPUT_UTF8_BYTES = 64 * 1024;
@@ -269,7 +270,7 @@ export type AgentManagerEvent =
 			readonly taskId: string;
 			readonly toolName: string;
 	  }
-	| { readonly type: "notification_ready"; readonly event: AgentMailboxEvent; readonly wake?: boolean }
+	| { readonly type: "notification_ready"; readonly event: AgentMailboxEvent; readonly wake: boolean }
 	| { readonly type: "notification_failed"; readonly event: AgentMailboxEvent; readonly error: string };
 
 export type AgentMessageOrigin =

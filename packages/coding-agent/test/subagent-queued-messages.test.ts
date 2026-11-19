@@ -15,6 +15,7 @@ import { AuthStorage } from "../src/core/auth-storage.ts";
 import { QueuedTurnConflictError, QueuedTurnNotFoundError } from "../src/core/queued-turn-queue.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { type ChildRuntimeFactoryInput, SubagentManager } from "../src/core/subagents/manager.ts";
+import { effectiveAgentToolNames } from "../src/core/subagents/profiles.ts";
 import { buildChildSystemPrompt } from "../src/core/subagents/prompts.ts";
 import { queuedAdmissionRequestId, queuedAgentMessages } from "../src/core/subagents/queued-messages.ts";
 import { SubagentScheduler } from "../src/core/subagents/scheduler.ts";
@@ -153,12 +154,7 @@ function setup(scheduler = new SubagentScheduler(4, 4)): Harness {
 		createId: () => `child-session-${++sequence}`,
 		createChildRuntime: async (input) => {
 			factoryInputs.push(input);
-			const runtime = new FakeChildRuntime(input.sessionManager, [
-				...input.config.tools,
-				...(input.config.mayDelegate
-					? ["spawn_agent", "inspect_agents", "send_message", "followup_task", "wait_agents", "interrupt_agent"]
-					: []),
-			]);
+			const runtime = new FakeChildRuntime(input.sessionManager, effectiveAgentToolNames(input.config));
 			runtimes.push(runtime);
 			return runtime as unknown as AgentSessionRuntime;
 		},

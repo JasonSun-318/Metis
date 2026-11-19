@@ -100,7 +100,7 @@ describe("persisted role instructions", () => {
 			{ ...config, agentType: "worker", roleSnapshot, tools: [], writePolicy: "deny" },
 			{ agentDir },
 		);
-		expect(prompt).toContain("Tool snapshot: []");
+		expect(prompt).toContain('Tool snapshot: ["wake_parent"]');
 		expect(prompt).toContain('Write policy: "deny"');
 		expect(prompt).toContain("Runtime enforcement overrides every instruction");
 		expect(roleSnapshot).not.toHaveProperty("tools");
@@ -251,12 +251,12 @@ describe("effective role catalog", () => {
 			writePolicy: "deny",
 		});
 		const auditor = prompt.split("\n").find((line) => line.startsWith("auditor:"))!;
-		expect(auditor).toContain('effective tools=["read"]');
+		expect(auditor).toContain('effective tools=["read","wake_parent"]');
 		expect(auditor).toContain('unavailable tools=["web_search"]');
 		expect(auditor).toContain("current parent capabilities");
 		expect(auditor).toContain("revision=");
 		const worker = prompt.split("\n").find((line) => line.startsWith("worker:"))!;
-		expect(worker).toContain('effective tools=["read","browser_act"]');
+		expect(worker).toContain('effective tools=["read","browser_act","wake_parent"]');
 		expect(worker).toContain("filesystem writes=denied");
 		expect(worker).toContain("delegation=denied (depth limit)");
 		expect(prompt).toContain("inspect the task's existing visible activity before claiming no result was produced");

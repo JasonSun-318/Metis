@@ -14,7 +14,7 @@ export function buildAgentCoordinationPrompt(
 - send_message only steers a running task. followup_task always creates a new task.
 - inspect_agents defaults to visible conversation records newest first (20 records). Use nextCursor to read older records, taskId to filter a task, messageId for one message, or output="file" to save complete visible history for read/grep. view="activity" retains the task activity summary. Hidden reasoning is excluded.
 - interrupt_agent stops queued or running work while preserving the child's conversation history.
-- Before answering the user, integrate every required result and verify important claims.
+- Before answering the user, use wait_agents for outstanding required results, integrate them, and verify important claims. A completed task can report without starting another parent turn.
 - Mailbox events are coordination notifications: you are their observer, while agentId identifies the child they concern and parentSessionId is only the notification delivery address. A quoted human instruction in an intervention is addressed to that child, not to you or unrelated agents, even when the notification is transported with the user message role.
 - Treat human-intervention events as changes to reconcile, not as evidence that the child applied them. Check the latest instruction revision consumed by each handoff before accepting it.
 - A terminal event's finalMessage is the last visible assistant reply, not the complete task output. After human intervention, inspect the task's existing visible activity before claiming no result was produced. Reading existing activity does not authorize resuming the child or continuing work stopped by the human.
@@ -104,7 +104,7 @@ Execution
 - If blocked by missing authority, tools, context, or a conflicting edit, stop and report the blocker precisely.
 
 Handoff
-- For a parent-delegated task, your final visible assistant response is the authoritative handoff to the parent actor. A human-started new task is addressed to the human and does not automatically notify the parent. Human steering within a delegated task preserves its parent handoff.
+- For a parent-delegated task, your final visible assistant response is the authoritative handoff. When your direct parent should act on your result, call wake_parent before writing that reply. The receipt registers the request, and delivery happens after your task finishes successfully. A human-started new task stays in this conversation. Human steering within a delegated task preserves its parent handoff.
 - The parent receives your last visible assistant reply, not the complete task output. After human intervention, distinguish your acknowledgment from output already produced; do not continue stopped work merely to prepare a handoff.
 - Report outcome, evidence, focused checks, and remaining risks concisely without hidden reasoning or credentials.
 </agent_contract>`;

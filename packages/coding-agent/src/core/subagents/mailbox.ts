@@ -27,7 +27,7 @@ export function isTerminalTaskStatus(status: AgentTaskSummary["status"]): boolea
 }
 
 /** The first durable input owns the task, even after human steering. Older journals have no input provenance. */
-function reportsToParent(record: AgentDiskRecord, taskId: string): boolean {
+export function reportsToParent(record: AgentDiskRecord, taskId: string): boolean {
 	return record.inputs.find((input) => input.taskId === taskId)?.origin.kind !== "user";
 }
 
@@ -89,8 +89,8 @@ export class SubagentMailbox {
 		this.mailboxRetries.clear();
 	}
 
-	publishTerminal(record: AgentDiskRecord, task: AgentTaskSummary): void {
-		if (reportsToParent(record, task.taskId)) this.publishMailbox(terminalMailboxEvent(record, task));
+	publishTerminal(record: AgentDiskRecord, task: AgentTaskSummary, wake: boolean): void {
+		if (reportsToParent(record, task.taskId)) this.publishMailbox(terminalMailboxEvent(record, task), wake);
 	}
 
 	recoverMailboxEvents(session: AgentSession): void {
@@ -164,7 +164,7 @@ export class SubagentMailbox {
 		}
 	}
 
-	private publishMailbox(event: AgentMailboxEvent, wake = true): void {
+	private publishMailbox(event: AgentMailboxEvent, wake: boolean): void {
 		if (this.unloaded) return;
 		const parentId = event.parentSessionId;
 		try {

@@ -17,10 +17,10 @@ import { writeSessionDeliveredFile } from "../src/core/session-attachments.ts";
 import { SessionDeliveredArtifacts } from "../src/core/session-delivered-artifacts.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { type ChildRuntimeFactoryInput, SubagentManager } from "../src/core/subagents/manager.ts";
+import { effectiveAgentToolNames } from "../src/core/subagents/profiles.ts";
 import { SubagentScheduler } from "../src/core/subagents/scheduler.ts";
 import { AgentStore } from "../src/core/subagents/store.ts";
 import {
-	AGENT_TOOL_NAMES,
 	type AgentMailboxTerminalEvent,
 	type AgentManagerEvent,
 	MAX_AGENT_INPUT_UTF8_BYTES,
@@ -46,6 +46,7 @@ function deferred(): { promise: Promise<void>; resolve(): void } {
 }
 
 class FakeChildSession {
+	readonly prioritizeAgentMailboxEvent = vi.fn();
 	deliveredArtifacts?: SessionDeliveredArtifacts;
 	readonly messages: unknown[] = [];
 	readonly model = getModel("anthropic", "claude-sonnet-4-5")!;
@@ -278,7 +279,7 @@ function setup(options: SetupOptions = {}): Harness {
 			await options.factoryGate;
 			const runtime = new FakeChildRuntime(
 				input.sessionManager,
-				options.childRuntimeTools ?? [...input.config.tools, ...(input.config.mayDelegate ? AGENT_TOOL_NAMES : [])],
+				options.childRuntimeTools ?? effectiveAgentToolNames(input.config),
 				input.permissionSettingsCeiling,
 			);
 			runtimes.push(runtime);
@@ -332,7 +333,7 @@ async function reopenHarness(harness: Harness): Promise<Harness> {
 			factoryInputs.push(input);
 			const runtime = new FakeChildRuntime(
 				input.sessionManager,
-				[...input.config.tools, ...(input.config.mayDelegate ? AGENT_TOOL_NAMES : [])],
+				effectiveAgentToolNames(input.config),
 				input.permissionSettingsCeiling,
 			);
 			runtimes.push(runtime);
@@ -359,6 +360,7 @@ describe("SubagentManager", () => {
 			},
 		);
 		await vi.waitFor(() => expect(harness.runtimes).toHaveLength(2));
+		expect(() => harness.manager.requestParentWake(child.agentId)).toThrow("This task has no parent handoff");
 		await finishTask(harness, child.agentId, human.taskId, "Hello user");
 		const recovered = await reopenHarness(harness);
 		const events = recovered.parentManager
@@ -1518,7 +1520,7 @@ describe("SubagentManager", () => {
 				recoveredInputs.push(input);
 				return new FakeChildRuntime(
 					input.sessionManager,
-					[...input.config.tools, ...(input.config.mayDelegate ? AGENT_TOOL_NAMES : [])],
+					effectiveAgentToolNames(input.config),
 					input.permissionSettingsCeiling,
 				) as unknown as AgentSessionRuntime;
 			},
@@ -1565,7 +1567,7 @@ describe("SubagentManager", () => {
 				recoveredInputs.push(input);
 				return new FakeChildRuntime(
 					input.sessionManager,
-					[...input.config.tools, ...(input.config.mayDelegate ? AGENT_TOOL_NAMES : [])],
+					effectiveAgentToolNames(input.config),
 					input.permissionSettingsCeiling,
 				) as unknown as AgentSessionRuntime;
 			},
@@ -1923,18 +1925,28 @@ describe("SubagentManager", () => {
 	it("records an explicit failure reason when a child times out", async () => {
 		vi.useFakeTimers();
 		const harness = setup();
+		const events: AgentManagerEvent[] = [];
+		harness.manager.subscribe((event) => events.push(event));
 		const created = await harness.manager.spawn(ROOT_ID, {
 			name: "timeout worker",
 			task: "Never settle",
 			agentType: "worker",
 		});
 		await vi.waitFor(() => expect(harness.runtimes).toHaveLength(1));
+		harness.manager.requestParentWake(created.agentId);
 		await vi.advanceTimersByTimeAsync(1_800_000);
 		await vi.waitFor(() => expect(harness.manager.listSummaries(ROOT_ID)[0]?.status).toBe("failed"));
 		expect(harness.manager.listTasks(created.agentId)[0]).toMatchObject({
 			status: "failed",
 			error: "Agent task timed out after 1800 seconds",
 		});
+		expect(events).toContainEqual(
+			expect.objectContaining({
+				type: "notification_ready",
+				wake: false,
+				event: expect.objectContaining({ taskId: created.taskId, status: "failed" }),
+			}),
+		);
 	});
 
 	it("returns an async receipt and publishes ready only after mailbox persistence", async () => {
@@ -1945,7 +1957,7 @@ describe("SubagentManager", () => {
 			return true;
 		});
 		harness.manager.subscribe((event) => {
-			if (event.type === "notification_ready") order.push(`ready:${event.event.eventId}`);
+			if (event.type === "notification_ready") order.push(`ready:${event.wake}:${event.event.eventId}`);
 		});
 
 		await expect(
@@ -1959,7 +1971,7 @@ describe("SubagentManager", () => {
 		harness.runtimes[0]!.session.settle("background handoff");
 		await vi.waitFor(() => expect(order).toHaveLength(2));
 		expect(order[0]).toMatch(/^persist:/);
-		expect(order[1]).toMatch(/^ready:/);
+		expect(order[1]).toMatch(/^ready:false:/);
 	});
 
 	it("runs the original task before follow-ups queued while the agent is busy", async () => {
@@ -2197,6 +2209,41 @@ describe("SubagentManager", () => {
 		}
 	});
 
+	it("schedules a nested continuation only while a requested result remains pending", async () => {
+		const harness = setup();
+		const parent = await harness.manager.spawn(ROOT_ID, { name: "Coordinator", task: "Coordinate" });
+		await vi.waitFor(() => expect(harness.runtimes).toHaveLength(1));
+		const parentRuntime = harness.runtimes[0]!;
+		const detach = harness.manager.attachActor(parentRuntime.session as unknown as AgentSession);
+		const silent = await harness.manager.spawn(parent.agentId, { name: "Silent", task: "Save result" });
+		await vi.waitFor(() => expect(harness.runtimes).toHaveLength(2));
+		await finishTask(harness, silent.agentId, silent.taskId);
+		const requested = await harness.manager.spawn(parent.agentId, { name: "Requested", task: "Wake the parent" });
+		await vi.waitFor(() => expect(harness.runtimes).toHaveLength(3));
+		harness.manager.requestParentWake(requested.agentId);
+		await finishTask(harness, requested.agentId, requested.taskId);
+		expect(harness.runtimes).toHaveLength(3);
+
+		detach();
+		parentRuntime.session.settle("Initial coordination done");
+		await vi.waitFor(() => expect(harness.runtimes).toHaveLength(4));
+		const continuation = harness.runtimes[3]!;
+		const eventId = `agent:${requested.agentId}:${requested.taskId}:terminal`;
+		await vi.waitFor(() => expect(continuation.session.prioritizeAgentMailboxEvent).toHaveBeenCalledWith(eventId));
+		for (const state of ["started", "completed"] as const) {
+			continuation.session.sessionManager.appendAgentControl({
+				type: "agent_mailbox_delivery",
+				deliveryId: "requested-delivery",
+				eventIds: [eventId],
+				state,
+			});
+		}
+		continuation.session.settle("Requested result processed");
+		await vi.waitFor(() => expect(continuation.disposed).toBe(true));
+		expect(harness.manager.listTasks(parent.agentId)).toHaveLength(2);
+		expect(harness.manager.listTasks(parent.agentId).at(-1)?.status).toBe("done");
+	});
+
 	it("treats an archived ancestor as an archive overlay for its terminal subtree", async () => {
 		const harness = setup();
 		const parent = await harness.manager.spawn(ROOT_ID, {
@@ -2217,11 +2264,9 @@ describe("SubagentManager", () => {
 		harness.runtimes[0]!.session.settle("parent done");
 		await vi.waitFor(() => expect(harness.manager.listTasks(parent.agentId)[0]?.status).toBe("done"));
 
-		// This fixture does not consume the mailbox during the first task. Finish
-		// the automatically scheduled continuation before archiving its tree.
-		await vi.waitFor(() => expect(harness.runtimes).toHaveLength(3));
-		await finishTask(harness, parent.agentId, harness.manager.listTasks(parent.agentId).at(-1)!.taskId);
+		await vi.waitFor(() => expect(harness.runtimes[0]!.disposed).toBe(true));
 		await harness.manager.setArchived(ROOT_ID, parent.agentId, true);
+		expect(harness.runtimes).toHaveLength(2);
 		expect(harness.manager.listSummaries(ROOT_ID)).toEqual([]);
 		expect(
 			harness.manager

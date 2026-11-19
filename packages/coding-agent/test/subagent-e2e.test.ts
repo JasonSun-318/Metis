@@ -10,6 +10,7 @@ import { createAgentSessionFromServices, createAgentSessionServices } from "../s
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SubagentManager } from "../src/core/subagents/manager.ts";
+import { effectiveAgentToolNames } from "../src/core/subagents/profiles.ts";
 import { buildChildSystemPrompt } from "../src/core/subagents/prompts.ts";
 import { SubagentScheduler } from "../src/core/subagents/scheduler.ts";
 import { createSubagentTools } from "../src/core/subagents/tools.ts";
@@ -145,7 +146,7 @@ function setupHarness() {
 		scheduler: new SubagentScheduler(4, 4),
 		createId: () => `child-session-${++sequence}`,
 		createChildRuntime: async (input) => {
-			const runtime = new FakeChildRuntime(input.sessionManager, input.config.tools);
+			const runtime = new FakeChildRuntime(input.sessionManager, effectiveAgentToolNames(input.config));
 			runtimes.push(runtime);
 			return runtime as unknown as AgentSessionRuntime;
 		},
@@ -174,7 +175,7 @@ async function executeTool(tool: ReturnType<typeof createSubagentTools>[number],
 }
 
 describe("agent system e2e", () => {
-	it("runs the persisted root and default child through the real runtime and faux provider", async () => {
+	it("reports by default and wakes the persisted root only after an explicit handoff", async () => {
 		const root = mkdtempSync(join(tmpdir(), "metis-agent-real-e2e-"));
 		const cwd = join(root, "project");
 		const agentDir = join(root, "agent");
@@ -183,8 +184,12 @@ describe("agent system e2e", () => {
 		const secretPath = join(cwd, "secret.txt");
 		writeFileSync(secretPath, "TOP SECRET TOOL OUTPUT");
 		const faux = registerFauxProvider();
+		let childTools: string | undefined;
 		faux.setResponses([
-			fauxAssistantMessage([fauxToolCall("read", { path: secretPath })], { stopReason: "toolUse" }),
+			(context) => {
+				childTools = JSON.stringify(context.tools);
+				return fauxAssistantMessage([fauxToolCall("read", { path: secretPath })], { stopReason: "toolUse" });
+			},
 			fauxAssistantMessage(
 				[
 					{ type: "thinking", thinking: "hidden child reasoning" },
@@ -192,9 +197,25 @@ describe("agent system e2e", () => {
 				],
 				{ stopReason: "stop" },
 			),
-			fauxAssistantMessage("parent integrated first handoff"),
-			fauxAssistantMessage("second child handoff"),
-			fauxAssistantMessage("parent integrated second handoff"),
+			(context) => {
+				expect(JSON.stringify(context.tools)).toBe(childTools);
+				return fauxAssistantMessage([fauxToolCall("wake_parent", {}), fauxToolCall("wake_parent", {})], {
+					stopReason: "toolUse",
+				});
+			},
+			(context) => {
+				expect(JSON.stringify(context.tools)).toBe(childTools);
+				expect(JSON.stringify(context.messages)).toContain("Wake requested. Finish the task");
+				expect(
+					rootManager.getJournalMetadata().filter((entry) => entry.type === "agent_mailbox_event"),
+				).toHaveLength(1);
+				return fauxAssistantMessage("second child handoff");
+			},
+			(context) => {
+				expect(context.tools?.some((tool) => tool.name === "wake_parent")).toBe(false);
+				expect(JSON.stringify(context.messages)).toContain("second child handoff");
+				return fauxAssistantMessage("parent integrated second handoff");
+			},
 		]);
 		const createRuntime: CreateAgentSessionRuntimeFactory = async ({
 			cwd: runtimeCwd,
@@ -273,8 +294,11 @@ describe("agent system e2e", () => {
 			);
 		}
 
+		let toolCallId = 0;
 		const run = (name: string, params: Record<string, unknown>) =>
-			runtime.session.getToolDefinition(name)!.execute("call", params, undefined, undefined, {} as never);
+			runtime.session
+				.getToolDefinition(name)!
+				.execute(`call-${++toolCallId}`, params, undefined, undefined, {} as never);
 		const spawned = await run("spawn_agent", {
 			name: "real worker",
 			task: "Return a concise verified handoff",
@@ -283,6 +307,7 @@ describe("agent system e2e", () => {
 		expect(spawned.details).toMatchObject({
 			tools: [
 				"read",
+				"wake_parent",
 				"spawn_agent",
 				"inspect_agents",
 				"send_message",
@@ -294,11 +319,15 @@ describe("agent system e2e", () => {
 			mayDelegate: true,
 		});
 		const receipt = spawned.details as { agentId: string; taskId: string };
-		const waited = await run("wait_agents", { agentIds: [receipt.agentId], timeoutMs: 5_000 });
-		expect(waited.details).toMatchObject({
+		const waited = await runtime.subagentManager!.waitAgents(ROOT_ID, {
+			agentIds: [receipt.agentId],
+			timeoutMs: 5_000,
+		});
+		expect(waited).toMatchObject({
 			timedOut: false,
 			agents: [{ agentId: receipt.agentId, status: "done" }],
 		});
+		expect(faux.state.callCount).toBe(2);
 		const inspected = await run("inspect_agents", { agentId: receipt.agentId, view: "activity" });
 		const safeTrace = inspected.content.find((block) => block.type === "text")?.text ?? "";
 		expect(safeTrace).toContain("[Tool success] read");
@@ -327,13 +356,59 @@ describe("agent system e2e", () => {
 		});
 		const followupReceipt = followed.details as { taskId: string };
 		await vi.waitFor(
-			() =>
-				expect(runtime.subagentManager?.listSummaries(ROOT_ID, true)[0]?.latestTask).toMatchObject({
-					taskId: followupReceipt.taskId,
-					status: "done",
-				}),
+			() => {
+				const task = runtime.subagentManager?.listSummaries(ROOT_ID, true)[0]?.latestTask;
+				expect(task?.taskId).toBe(followupReceipt.taskId);
+				expect(task?.status, task?.error).toBe("done");
+			},
 			{ timeout: 5_000 },
 		);
+		await vi.waitFor(() =>
+			expect(runtime.session.agent.state.messages).toContainEqual(
+				expect.objectContaining({
+					role: "assistant",
+					content: [{ type: "text", text: "parent integrated second handoff" }],
+				}),
+			),
+		);
+		await runtime.waitForIdle();
+		expect(faux.state.callCount).toBe(5);
+
+		let releaseHandoff!: () => void;
+		const handoffReady = new Promise<void>((resolve) => {
+			releaseHandoff = resolve;
+		});
+		const waitAgents = vi.spyOn(runtime.subagentManager!, "waitAgents");
+		const handoff = "child handoff during an active wait";
+		faux.appendResponses([
+			fauxAssistantMessage([fauxToolCall("wake_parent", {})], { stopReason: "toolUse" }),
+			async () => {
+				await handoffReady;
+				return fauxAssistantMessage(handoff);
+			},
+			fauxAssistantMessage([fauxToolCall("wait_agents", { agentIds: [receipt.agentId], timeoutMs: 5_000 })], {
+				stopReason: "toolUse",
+			}),
+			(context) => {
+				const carrier = context.messages.filter((message) => JSON.stringify(message.content).includes(handoff));
+				expect(carrier).toEqual([expect.objectContaining({ role: "toolResult", toolName: "wait_agents" })]);
+				return fauxAssistantMessage("parent integrated the awaited handoff");
+			},
+		]);
+		try {
+			await run("followup_task", { agentId: receipt.agentId, task: "Handoff when the parent is waiting" });
+			await vi.waitFor(() => expect(faux.state.callCount).toBe(7), { timeout: 5_000 });
+			await runtime.submitPrompt({ requestId: "wait-for-worker", text: "Wait for the worker's result." });
+			await vi.waitFor(() => expect(waitAgents).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+		} finally {
+			releaseHandoff();
+		}
+		await runtime.waitForIdle();
+		expect(runtime.session.agent.state.messages.at(-1)).toMatchObject({
+			role: "assistant",
+			content: [{ type: "text", text: "parent integrated the awaited handoff" }],
+		});
+		expect(faux.state.callCount).toBe(9);
 	});
 
 	it("runs spawn → mailbox → inspect → follow-up → wait → interrupt through the six tools", async () => {
@@ -346,7 +421,7 @@ describe("agent system e2e", () => {
 		});
 		expect(spawnResult.details).toMatchObject({
 			agentType: "explorer",
-			tools: ["read", "grep", "find", "ls", "web_fetch", "web_search"],
+			tools: ["read", "grep", "find", "ls", "web_fetch", "web_search", "wake_parent"],
 			writePolicy: "deny",
 			mayDelegate: false,
 		});
@@ -372,7 +447,7 @@ describe("agent system e2e", () => {
 			agents: [
 				{
 					agentType: "explorer",
-					tools: ["read", "grep", "find", "ls", "web_fetch", "web_search"],
+					tools: ["read", "grep", "find", "ls", "web_fetch", "web_search", "wake_parent"],
 					writePolicy: "deny",
 					mayDelegate: false,
 				},

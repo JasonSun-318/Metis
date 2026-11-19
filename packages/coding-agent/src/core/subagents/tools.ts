@@ -7,7 +7,7 @@ import { defineTool, type ToolDefinition } from "../extensions/types.ts";
 import { permissionClaim, permissionDescriptor } from "../tool-permission-adapter.ts";
 import type { SubagentManager } from "./manager.ts";
 import { utf8Prefix } from "./trace.ts";
-import { type InspectAgentsResult, MAX_AGENT_INPUT_UTF8_BYTES } from "./types.ts";
+import { type InspectAgentsResult, MAX_AGENT_INPUT_UTF8_BYTES, WAKE_PARENT_TOOL_NAME } from "./types.ts";
 import { terminalEventIdentity } from "./wait.ts";
 
 function actorId(session: AgentSession): string {
@@ -363,6 +363,28 @@ export interface SubagentToolHost {
 	getSession(): AgentSession;
 }
 
+export function createWakeParentTool(host: SubagentToolHost): ToolDefinition {
+	return defineTool({
+		name: WAKE_PARENT_TOOL_NAME,
+		label: "Wake parent",
+		description:
+			"Request that your direct parent process this delegated task after it finishes successfully. The tool returns immediately. Use it when your parent should act on the result, then write your final handoff. Human-started new tasks cannot request a wake.",
+		parameters: Type.Object({}, { additionalProperties: false }),
+		permission: permissionDescriptor(() => permissionClaim({ effects: ["external-side-effect"] })),
+		async execute(_id, _params, signal) {
+			signal?.throwIfAborted();
+			const manager = host.getManager();
+			if (!manager) throw new Error("Subagent manager is unavailable");
+			manager.requestParentWake(actorId(host.getSession()));
+			return result(
+				{ status: "registered" },
+				false,
+				"Wake requested. Finish the task and write your final handoff.",
+			);
+		},
+	});
+}
+
 export function createSubagentTools(host: SubagentToolHost): ToolDefinition[] {
 	const manager = (): SubagentManager => {
 		const value = host.getManager();
@@ -465,7 +487,7 @@ export function createSubagentTools(host: SubagentToolHost): ToolDefinition[] {
 			name: "wait_agents",
 			label: "Wait for agents",
 			description:
-				"Wait only when the next critical step depends on a new child terminal event or approval and no useful independent work remains. Completed children notify automatically; do not poll. Returns compact identities, statuses, and terminal results, never transcripts.",
+				"Wait when the next step depends on a child result or approval and no useful independent work remains. Returns compact identities, statuses, and terminal results, never transcripts. Child wake requests are optional and do not affect this wait.",
 			parameters: Wait,
 			permission: permissionDescriptor(() => permissionClaim()),
 			renderResult: renderSubagentResult,
