@@ -205,6 +205,70 @@ function waitFor<T>(callback: () => T | Promise<T>, options?: { timeout?: number
 }
 
 describe("subagent mailbox recovery", () => {
+	it.each([true, false])("persists an explicit wake in a full ordinary mailbox (attached: %s)", async (attached) => {
+		const fixture = await createFixture({ prefillMailbox: MAX_AGENT_MAILBOX_PENDING_EVENTS });
+		const child = await fixture.manager.spawn(ROOT_ID, { name: "worker", task: "Return a result" });
+		await waitFor(() => expect(fixture.contexts.get(child.agentId)).toHaveLength(1));
+		if (!attached) fixture.detachRoot();
+		const eventId = `agent:${child.agentId}:${child.taskId}:terminal`;
+		const events: AgentManagerEvent[] = [];
+		const persistedAtReady: string[][] = [];
+		fixture.manager.subscribe((event) => {
+			if (event.type !== "notification_ready" && event.type !== "notification_failed") return;
+			events.push(event);
+			if (event.type === "notification_ready") {
+				persistedAtReady.push(
+					fixture.rootHarness.sessionManager
+						.getDurableJournalSnapshot()
+						.flatMap((entry) => (entry.type === "agent_mailbox_event" ? [entry.event.eventId] : [])),
+				);
+			}
+		});
+		fixture.manager.requestParentWake(child.agentId);
+		fixture.release(1);
+		await waitFor(() => expect(fixture.manager.listTasks(child.agentId)[0]?.status).toBe("done"));
+		expect(events).toContainEqual(
+			expect.objectContaining({
+				type: "notification_ready",
+				event: expect.objectContaining({ eventId }),
+				wake: true,
+			}),
+		);
+		expect(events).not.toContainEqual(expect.objectContaining({ type: "notification_failed" }));
+		expect(persistedAtReady).toHaveLength(1);
+		expect(persistedAtReady[0]).toHaveLength(MAX_AGENT_MAILBOX_PENDING_EVENTS + 1);
+		expect(persistedAtReady[0]?.at(-1)).toBe(eventId);
+		if (attached) expect(fixture.rootHarness.session.getPendingAgentMailboxEventIds()[0]).toBe(eventId);
+	});
+
+	it("retains an explicit wake when recovery persists the terminal result", async () => {
+		const fixture = await createFixture();
+		const child = await fixture.manager.spawn(ROOT_ID, { name: "worker", task: "Return a result" });
+		await waitFor(() => expect(fixture.contexts.get(child.agentId)).toHaveLength(1));
+		const writer = fixture.rootHarness.sessionManager;
+		const append = writer.appendAgentControl.bind(writer);
+		let canWrite = false;
+		vi.spyOn(writer, "appendAgentControl").mockImplementation((payload) => {
+			if (!canWrite && payload.type === "agent_mailbox_event") throw new Error("Mailbox writer unavailable");
+			return append(payload);
+		});
+		const events: AgentManagerEvent[] = [];
+		fixture.manager.subscribe((event) => {
+			if (event.type === "notification_ready" || event.type === "notification_failed") events.push(event);
+		});
+		fixture.manager.requestParentWake(child.agentId);
+		fixture.release(1);
+		await waitFor(() => expect(events.map((event) => event.type)).toEqual(["notification_failed"]));
+		const eventId = `agent:${child.agentId}:${child.taskId}:terminal`;
+		expect(fixture.rootHarness.session.hasAgentMailboxEvent(eventId)).toBe(false);
+
+		fixture.detachRoot();
+		canWrite = true;
+		fixture.manager.attachActor(fixture.rootHarness.session);
+		expect(events[1]).toMatchObject({ type: "notification_ready", event: { eventId }, wake: true });
+		expect(fixture.rootHarness.session.getPendingAgentMailboxEventIds()).toEqual([eventId]);
+	});
+
 	it.each([true, false])(
 		"consumes a cold child mailbox (explicit resume: %s) without waking the root",
 		async (explicitResume) => {

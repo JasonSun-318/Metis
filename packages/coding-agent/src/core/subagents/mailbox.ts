@@ -1,15 +1,10 @@
+import { assertAgentMailboxCapacity } from "../agent-mailbox.ts";
 import type { AgentSession } from "../agent-session.ts";
 import type { AgentInputEntry, AgentRunControlEntry } from "../session-control.ts";
 import type { FileEntry, SessionManager } from "../session-manager.ts";
 import type { AgentDiskRecord, AgentStoreApi } from "./store.ts";
 import { utf8Prefix } from "./trace.ts";
-import {
-	type AgentMailboxEvent,
-	type AgentMailboxTerminalEvent,
-	type AgentManagerEvent,
-	type AgentTaskSummary,
-	MAX_AGENT_MAILBOX_PENDING_EVENTS,
-} from "./types.ts";
+import type { AgentMailboxEvent, AgentMailboxTerminalEvent, AgentManagerEvent, AgentTaskSummary } from "./types.ts";
 
 interface SubagentMailboxOptions {
 	readonly rootSessionId: string;
@@ -181,9 +176,11 @@ export class SubagentMailbox {
 	private publishMailbox(event: AgentMailboxEvent, wake: boolean): void {
 		if (this.unloaded) return;
 		const parentId = event.parentSessionId;
+		const requestedWake = wake || this.mailboxRetries.get(event.eventId)?.wake === true;
+		const prioritized = requestedWake && event.type === "terminal";
 		try {
 			const parent = this.options.getSession(parentId);
-			let accepted = parent?.enqueueAgentMailboxEvent(event) ?? false;
+			let accepted = parent?.enqueueAgentMailboxEvent(event, prioritized) ?? false;
 			if (!parent)
 				this.options.withWriter(parentId, (manager) => {
 					const journal = manager.getJournalMetadata();
@@ -191,21 +188,20 @@ export class SubagentMailbox {
 						journal.some((entry) => entry.type === "agent_mailbox_event" && entry.event.eventId === event.eventId)
 					)
 						return;
-					if (pendingMailboxEvents(journal).size >= MAX_AGENT_MAILBOX_PENDING_EVENTS)
-						throw new Error("Agent mailbox is full");
+					assertAgentMailboxCapacity(pendingMailboxEvents(journal).size, prioritized);
 					manager.appendAgentControl({ type: "agent_mailbox_event", event });
 					accepted = true;
 				});
 			this.mailboxRetries.delete(event.eventId);
 			if (accepted) {
-				this.options.onEvent({ type: "notification_ready", event, wake });
-				this.options.onAccepted(event, wake);
+				this.options.onEvent({ type: "notification_ready", event, wake: requestedWake });
+				this.options.onAccepted(event, requestedWake);
 			}
 		} catch (error) {
 			const firstFailure = !this.mailboxRetries.has(event.eventId);
 			this.mailboxRetries.set(event.eventId, {
 				event,
-				wake: wake || this.mailboxRetries.get(event.eventId)?.wake === true,
+				wake: requestedWake,
 			});
 			this.scheduleMailboxRetry();
 			if (firstFailure)

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { createAgentMailboxMessage, planAgentMailboxDelivery } from "../src/core/agent-mailbox.ts";
+import {
+	assertAgentMailboxCapacity,
+	createAgentMailboxMessage,
+	planAgentMailboxDelivery,
+} from "../src/core/agent-mailbox.ts";
 import type { AgentMailboxEvent } from "../src/core/subagents/types.ts";
 
 function terminal(eventId: string, finalMessage?: string): AgentMailboxEvent {
@@ -17,6 +21,13 @@ function terminal(eventId: string, finalMessage?: string): AgentMailboxEvent {
 }
 
 describe("agent mailbox", () => {
+	it("reserves eight extra pending slots for explicit handoffs", () => {
+		expect(() => assertAgentMailboxCapacity(255, false)).not.toThrow();
+		expect(() => assertAgentMailboxCapacity(256, false)).toThrow("Agent mailbox is full");
+		expect(() => assertAgentMailboxCapacity(263, true)).not.toThrow();
+		expect(() => assertAgentMailboxCapacity(264, true)).toThrow("Agent mailbox is full");
+	});
+
 	it("builds a durable custom message for an event", () => {
 		const event = terminal("event-1", "done");
 		const message = createAgentMailboxMessage(event, 1234);

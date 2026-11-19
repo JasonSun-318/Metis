@@ -57,7 +57,7 @@ import { getThemeByName, theme } from "../presentation/theme.ts";
 import { stripFrontmatter } from "../utils/frontmatter.ts";
 import { canonicalizeActionPath, isPathInside, resolvePath } from "../utils/paths.ts";
 import { sleep } from "../utils/sleep.ts";
-import { createAgentMailboxMessage, planAgentMailboxDelivery } from "./agent-mailbox.ts";
+import { assertAgentMailboxCapacity, createAgentMailboxMessage, planAgentMailboxDelivery } from "./agent-mailbox.ts";
 import {
 	canRetryAssistantMessage,
 	isRetryableAssistantMessage,
@@ -241,7 +241,7 @@ import type { SlashCommandInfo } from "./slash-commands.ts";
 import { safePromptJson } from "./subagents/prompts.ts";
 import { queuedAdmissionRequestId } from "./subagents/queued-messages.ts";
 import { utf8Prefix } from "./subagents/trace.ts";
-import { type AgentMailboxEvent, MAX_AGENT_MAILBOX_PENDING_EVENTS } from "./subagents/types.ts";
+import type { AgentMailboxEvent } from "./subagents/types.ts";
 import { createSubmitPlanToolDefinition } from "./submit-plan.ts";
 import { type BuildSystemPromptOptions, buildSystemPromptWithParts, type SystemPromptPart } from "./system-prompt.ts";
 import { describeToolAction, ToolPermissionDescriptionError } from "./tool-permission-adapter.ts";
@@ -542,6 +542,7 @@ interface DurableQueueMetadata {
 
 interface PendingAgentMailboxEvent {
 	readonly event: AgentMailboxEvent;
+	readonly prioritized?: boolean;
 }
 
 interface ActiveAgentMailboxDelivery {
@@ -1451,17 +1452,18 @@ export class AgentSession {
 		for (const eventId of deliveredEventIds) this._pendingAgentMailboxEvents.delete(eventId);
 	}
 
-	enqueueAgentMailboxEvent(event: AgentMailboxEvent): boolean {
+	enqueueAgentMailboxEvent(event: AgentMailboxEvent, prioritized = false): boolean {
 		if (this._runtimeTeardownRequested) throw new Error("The agent session is tearing down");
 		if (this._knownAgentMailboxEventIds.has(event.eventId)) {
-			return this._pendingAgentMailboxEvents.has(event.eventId);
+			const pending = this._pendingAgentMailboxEvents.get(event.eventId);
+			if (pending && prioritized && !pending.prioritized)
+				this._pendingAgentMailboxEvents.set(event.eventId, { ...pending, prioritized });
+			return pending !== undefined;
 		}
-		if (this._pendingAgentMailboxEvents.size >= MAX_AGENT_MAILBOX_PENDING_EVENTS) {
-			throw new Error("Agent mailbox is full");
-		}
+		assertAgentMailboxCapacity(this._pendingAgentMailboxEvents.size, prioritized);
 		this.sessionManager.appendAgentControl({ type: "agent_mailbox_event", event });
 		this._knownAgentMailboxEventIds.add(event.eventId);
-		this._pendingAgentMailboxEvents.set(event.eventId, { event });
+		this._pendingAgentMailboxEvents.set(event.eventId, { event, prioritized });
 		return true;
 	}
 
@@ -1470,9 +1472,13 @@ export class AgentSession {
 	}
 
 	getPendingAgentMailboxEventIds(): readonly string[] {
-		return [...this._pendingAgentMailboxEvents.values()]
-			.filter(({ event }) => this._isAgentMailboxEventForTask(event))
-			.map(({ event }) => event.eventId);
+		const prioritized: string[] = [];
+		const ordinary: string[] = [];
+		for (const [eventId, pending] of this._pendingAgentMailboxEvents) {
+			if (this._isAgentMailboxEventForTask(pending.event))
+				(pending.prioritized ? prioritized : ordinary).push(eventId);
+		}
+		return [...prioritized, ...ordinary];
 	}
 
 	/** Bind a managed runtime to its task and give a continuation's triggering result first place. */

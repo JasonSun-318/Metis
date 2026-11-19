@@ -5,7 +5,14 @@ import {
 	type AgentMailboxEvent,
 	MAX_AGENT_MAILBOX_DELIVERY_EVENTS,
 	MAX_AGENT_MAILBOX_DELIVERY_UTF8_BYTES,
+	MAX_AGENT_MAILBOX_PENDING_EVENTS,
 } from "./subagents/types.ts";
+
+export function assertAgentMailboxCapacity(pendingCount: number, prioritized: boolean): void {
+	// Reserve one delivery batch above the ordinary limit for explicit handoffs.
+	const limit = MAX_AGENT_MAILBOX_PENDING_EVENTS + (prioritized ? MAX_AGENT_MAILBOX_DELIVERY_EVENTS : 0);
+	if (pendingCount >= limit) throw new Error("Agent mailbox is full");
+}
 
 /** Durable custom message that carries one mailbox event into the model context. */
 export function createAgentMailboxMessage(

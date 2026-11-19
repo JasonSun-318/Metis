@@ -246,7 +246,7 @@ describe("subagent runtime prompt and mailbox", () => {
 			...terminalEvent("delegated-leaf", "delegated-run", "delegated result"),
 			parentTaskId: "delegated-task",
 		};
-		harness.session.enqueueAgentMailboxEvent(local);
+		harness.session.enqueueAgentMailboxEvent(local, true);
 		harness.session.enqueueAgentMailboxEvent(delegated);
 		const contexts: string[] = [];
 		harness.setResponses(
