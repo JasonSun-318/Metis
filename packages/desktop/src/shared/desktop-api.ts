@@ -55,9 +55,10 @@ export interface DesktopChangelog {
 export type DesktopUpdateState =
 	| { readonly status: "unavailable" | "checking" }
 	| {
-			readonly status: "available" | "ready";
+			readonly status: "available" | "ready" | "applying";
 			readonly version: string;
 			readonly releaseNotes: string;
+			readonly openInstaller?: true;
 	  }
 	| {
 			readonly status: "downloading";
@@ -138,6 +139,7 @@ export const DESKTOP_IPC_CHANNELS = {
 	getUpdateState: "metis:get-update-state",
 	checkForUpdate: "metis:check-for-update",
 	startUpdate: "metis:start-update",
+	applyUpdate: "metis:apply-update",
 	installWorkspaceSandbox: "metis:install-workspace-sandbox",
 } as const;
 
@@ -657,6 +659,7 @@ export interface MetisDesktopApi extends DesktopRpcForwardingApi {
 	getUpdateState(): Promise<DesktopUpdateState>;
 	checkForUpdate(): Promise<DesktopUpdateState>;
 	startUpdate(): Promise<void>;
+	applyUpdate(): Promise<void>;
 	installWorkspaceSandbox(): Promise<DesktopSandboxSetupResult>;
 	subscribeUpdate(listener: (state: DesktopUpdateState) => void): () => void;
 	subscribe(listener: (event: DesktopApiEvent) => void): () => void;
@@ -1036,9 +1039,20 @@ export function validateDesktopUpdateState(value: unknown): DesktopUpdateState {
 		exactRecord(value, ["status"], "desktop update state");
 		return { status };
 	}
-	if (status === "available" || status === "ready") {
-		const state = exactRecord(value, ["status", "version", "releaseNotes"], "desktop update state");
-		return { status, ...desktopUpdateDetails(state) };
+	if (status === "available" || status === "ready" || status === "applying") {
+		const keys = ["status", "version", "releaseNotes"];
+		const state =
+			status === "ready"
+				? recordWithKeys(value, [...keys, "openInstaller"], "desktop update state", true)
+				: exactRecord(value, keys, "desktop update state");
+		if (state.openInstaller !== undefined && state.openInstaller !== true) {
+			throw new TypeError("Invalid desktop update action");
+		}
+		return {
+			status,
+			...desktopUpdateDetails(state),
+			...(state.openInstaller === true && { openInstaller: true as const }),
+		};
 	}
 	if (status === "downloading") {
 		const state = exactRecord(value, ["status", "version", "releaseNotes", "progress"], "desktop update state");

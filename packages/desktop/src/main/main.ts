@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { basename, extname, join } from "node:path";
+import { existsSync } from "node:fs";
+import { open } from "node:fs/promises";
+import { basename, dirname, extname, join } from "node:path";
 import {
 	app,
 	BrowserWindow,
@@ -25,6 +27,7 @@ import {
 } from "../shared/desktop-api.ts";
 import { installAppProtocol, registerAppScheme } from "./app-protocol-scheme.ts";
 import { AppServerSupervisor, type UtilityChild } from "./app-server-supervisor.ts";
+import { launchDesktopUpdate } from "./apply-update.ts";
 import { createBackgroundCompletionTracker } from "./background-completion.ts";
 import { BrowserManager } from "./browser-manager.ts";
 import { loadDesktopChangelog } from "./changelog.ts";
@@ -102,9 +105,7 @@ function confirmDiscardWorkspaceEdits(window: BrowserWindow | null, action: "clo
 			: `Continuing to ${action === "close" ? "close the window" : "quit"} will discard them.`,
 	};
 	const response = window ? dialog.showMessageBoxSync(window, options) : dialog.showMessageBoxSync(options);
-	if (response !== 0) return false;
-	workspaceEditState = { ...workspaceEditState, dirty: false };
-	return true;
+	return response === 0;
 }
 
 function spawnAppServer(): UtilityChild {
@@ -162,18 +163,55 @@ async function launch(): Promise<void> {
 		showItemInFolder: (path) => shell.showItemInFolder(path),
 		trashItem: (path) => shell.trashItem(path),
 	});
+	const updatesDirectory = join(app.getPath("userData"), "updates");
+	const openInstaller =
+		app.isPackaged &&
+		process.platform === "win32" &&
+		!existsSync(join(dirname(process.execPath), "Uninstall Metis.exe"));
+	let quitting = false;
 	const updater = new DesktopUpdater({
 		arch: process.arch,
 		baseUrl: METIS_UPDATE_BASE_URL,
 		currentVersion: app.getVersion(),
-		downloadsDirectory: join(app.getPath("temp"), "Metis", "updates"),
+		downloadsDirectory: updatesDirectory,
 		fetch: globalThis.fetch,
 		isPackaged: app.isPackaged,
+		openInstaller,
 		onDiagnostic: (message) => void diagnostics.append("supervisor", `Updater: ${message}`),
 		onState: (state) => {
 			if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(DESKTOP_UPDATE_EVENT_CHANNEL, state);
 		},
-		openPath: (path) => shell.openPath(path),
+		install: async (path, version) => {
+			if (quitting) return;
+			if (openInstaller) {
+				const error = await shell.openPath(path);
+				if (error) throw new Error(error);
+				return;
+			}
+			const zh = workspaceEditState.language === "zh";
+			const options = {
+				type: "warning" as const,
+				message: zh ? "重启并应用更新？" : "Restart and apply update?",
+				detail: zh ? "重启会中断正在进行的任务。" : "Restarting will interrupt any tasks in progress.",
+				buttons: zh ? ["重启并应用", "取消"] : ["Restart and apply", "Cancel"],
+				defaultId: 1,
+				cancelId: 1,
+			};
+			const response = mainWindow
+				? dialog.showMessageBoxSync(mainWindow, options)
+				: dialog.showMessageBoxSync(options);
+			if (response !== 0 || !confirmDiscardWorkspaceEdits(mainWindow, "quit")) return;
+			await shutDown(async () => {
+				const log = await open(join(updatesDirectory, "installation.log"), "w", 0o600);
+				try {
+					await launchDesktopUpdate(path, version, log.fd);
+				} finally {
+					await log
+						.close()
+						.catch((error) => diagnostics.append("supervisor", `Could not close update log: ${String(error)}`));
+				}
+			});
+		},
 		platform: process.platform,
 	});
 	const installWorkspaceSandbox = createWindowsSandboxSetup({
@@ -357,19 +395,30 @@ async function launch(): Promise<void> {
 	app.on("window-all-closed", () => {
 		if (process.platform !== "darwin") app.quit();
 	});
+	async function shutDown(startInstaller?: () => Promise<void>): Promise<void> {
+		quitting = true;
+		try {
+			await startInstaller?.();
+		} catch (error) {
+			quitting = false;
+			throw error;
+		}
+		try {
+			session.defaultSession.flushStorageData();
+			scheduleKeepAwake.set(false);
+			broker.dispose();
+			await supervisor.shutdown();
+		} finally {
+			allowQuit = true;
+			app.quit();
+		}
+	}
+
 	app.on("before-quit", (event) => {
 		if (allowQuit) return;
 		event.preventDefault();
-		if (!confirmDiscardWorkspaceEdits(mainWindow, "quit")) return;
-		// Commit pending DOM-storage writes before teardown; the shutdown below
-		// can take seconds and an abrupt exit would drop them.
-		void session.defaultSession.flushStorageData();
-		scheduleKeepAwake.set(false);
-		broker.dispose();
-		void supervisor.shutdown().finally(() => {
-			allowQuit = true;
-			app.quit();
-		});
+		if (quitting || !confirmDiscardWorkspaceEdits(mainWindow, "quit")) return;
+		void shutDown().catch((error) => diagnostics.append("supervisor", `Shutdown failed: ${String(error)}`));
 	});
 }
 

@@ -16,5 +16,3 @@
 .sandbox-environment-error, .sandbox-environment-update { display: flex; align-items: center; justify-content: space-between; gap: var(--space-12); }
 .sandbox-environment-error p, .sandbox-environment-update p, .sandbox-environment-notice { margin: 0; font-size: var(--font-size-xs); line-height: 1.5; }
 .sandbox-environment-notice, .sandbox-environment-update p { color: var(--text-14); }
-.sandbox-environment-update-progress { display: flex; align-items: center; gap: var(--space-8); color: var(--text-09); font-size: var(--font-size-2xs); }
-.sandbox-environment-update-progress progress { width: 160px; height: 6px; accent-color: var(--accent); }

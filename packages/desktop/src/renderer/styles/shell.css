@@ -187,7 +187,8 @@ textarea { resize: none; }
 .account-menu-item-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-menu-item-detail { min-width: 0; overflow: hidden; color: var(--muted); text-align: right; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-2xs); }
 .account-update-check:has(.account-menu-item-detail) { grid-template-columns: 15px minmax(0, 1fr) minmax(0, 1fr); }
-.account-menu-item:disabled { cursor: progress; }
+.account-update-check > .update-download-progress { grid-column: 2 / -1; }
+.account-menu-item[aria-disabled="true"] { cursor: progress; }
 .release-notes-menu-control { min-width: 0; width: 100%; }
 .account-menu-item-dot, .account-menu-status-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--danger-count); }
 .account-menu-item-dot { justify-self: end; }

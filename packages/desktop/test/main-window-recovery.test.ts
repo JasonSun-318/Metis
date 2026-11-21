@@ -8,6 +8,10 @@ const state = vi.hoisted(() => {
 	const notifications: FakeNotification[] = [];
 	const diagnosticAppend = vi.fn<(source: string, chunk: string) => Promise<void>>(async () => undefined);
 	const supervisorStart = vi.fn<() => Promise<void>>(async () => undefined);
+	const launchDesktopUpdate = vi.fn<(path: string, version: string, log: number) => Promise<void>>();
+	const openPath = vi.fn<(path: string) => Promise<string>>();
+	const showMessageBoxSync = vi.fn<() => number>();
+	const update = { install: undefined as ((path: string, version: string) => Promise<void>) | undefined };
 	const completionTracker = {
 		update: vi.fn(),
 		view: vi.fn(),
@@ -104,6 +108,10 @@ const state = vi.hoisted(() => {
 		completionTracker,
 		diagnosticAppend,
 		supervisorStart,
+		launchDesktopUpdate,
+		openPath,
+		showMessageBoxSync,
+		update,
 		FakeNotification,
 		FakeWindow,
 		notifications,
@@ -116,17 +124,22 @@ vi.mock("electron", () => ({
 	app: state.app,
 	BrowserWindow: { getAllWindows: () => state.windows },
 	clipboard: { writeText: vi.fn() },
-	dialog: { showOpenDialog: vi.fn(), showMessageBoxSync: vi.fn() },
+	dialog: { showOpenDialog: vi.fn(), showMessageBoxSync: state.showMessageBoxSync },
 	ipcMain: { handle: vi.fn(), removeHandler: vi.fn() },
 	Menu: { setApplicationMenu: vi.fn() },
 	Notification: state.FakeNotification,
 	nativeImage: { createThumbnailFromPath: vi.fn() },
 	powerSaveBlocker: {},
 	session: { defaultSession: { flushStorageData: vi.fn() } },
-	shell: { openPath: vi.fn(), showItemInFolder: vi.fn(), trashItem: vi.fn() },
+	shell: { openPath: state.openPath, showItemInFolder: vi.fn(), trashItem: vi.fn() },
 	utilityProcess: { fork: vi.fn() },
 }));
 
+vi.mock("node:fs/promises", async (importOriginal) => ({
+	...(await importOriginal<typeof import("node:fs/promises")>()),
+	open: vi.fn(async () => ({ fd: 12, close: async () => undefined })),
+}));
+vi.mock("../src/main/apply-update.ts", () => ({ launchDesktopUpdate: state.launchDesktopUpdate }));
 vi.mock("../src/main/app-protocol-scheme.ts", () => ({
 	installAppProtocol: vi.fn(),
 	registerAppScheme: vi.fn(),
@@ -175,6 +188,10 @@ vi.mock("../src/main/theme-manager.ts", () => ({ registerThemeHandlers: vi.fn() 
 vi.mock("../src/main/updater.ts", () => ({
 	DesktopUpdater: class {
 		readonly start = vi.fn();
+
+		constructor({ install }: { install: (path: string, version: string) => Promise<void> }) {
+			state.update.install = install;
+		}
 	},
 }));
 vi.mock("../src/main/window.ts", () => ({
@@ -251,6 +268,10 @@ beforeEach(() => {
 	state.brokerOptions.value = undefined;
 	state.diagnosticAppend.mockReset().mockResolvedValue(undefined);
 	state.supervisorStart.mockReset().mockResolvedValue(undefined);
+	state.launchDesktopUpdate.mockReset().mockResolvedValue(undefined);
+	state.openPath.mockReset().mockResolvedValue("");
+	state.showMessageBoxSync.mockReset();
+	state.update.install = undefined;
 	state.windowState.load.mockReset().mockResolvedValue(undefined);
 	state.app.commandLine.hasSwitch.mockReset().mockReturnValue(false);
 	state.app.requestSingleInstanceLock.mockReset().mockReturnValue(true);
@@ -258,6 +279,7 @@ beforeEach(() => {
 	state.app.quit.mockClear();
 	state.app.setName.mockClear();
 	state.app.setAppUserModelId.mockClear();
+	state.app.isPackaged = false;
 	for (const tracker of Object.values(state.completionTracker)) tracker.mockReset();
 });
 
@@ -274,6 +296,37 @@ afterEach(() => {
 });
 
 describe("main window recovery", () => {
+	it("still warns about unsaved edits after the update installer fails to start", async () => {
+		await importLaunch();
+		const broker = state.brokerOptions.value as {
+			setWorkspaceEditState(state: { dirty: boolean; language: string; visibleSessionId: string | null }): void;
+		};
+		broker.setWorkspaceEditState({ dirty: true, language: "en", visibleSessionId: null });
+		state.showMessageBoxSync.mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValueOnce(1);
+		state.launchDesktopUpdate.mockRejectedValueOnce(new Error("Installer launch denied"));
+
+		await expect(state.update.install!("update.exe", "0.1.11")).rejects.toThrow("Installer launch denied");
+		expect(state.app.quit).not.toHaveBeenCalled();
+
+		const close = { preventDefault: vi.fn() };
+		state.windows[0].emit("close", close);
+		expect(state.showMessageBoxSync).toHaveBeenCalledTimes(3);
+		expect(close.preventDefault).toHaveBeenCalledOnce();
+	});
+
+	it("opens a downloaded installer without quitting a Windows ZIP build", async () => {
+		Object.defineProperty(process, "platform", { value: "win32" });
+		state.app.isPackaged = true;
+		await importLaunch();
+
+		await state.update.install!("update.exe", "0.1.11");
+
+		expect(state.openPath).toHaveBeenCalledWith("update.exe");
+		expect(state.showMessageBoxSync).not.toHaveBeenCalled();
+		expect(state.launchDesktopUpdate).not.toHaveBeenCalled();
+		expect(state.app.quit).not.toHaveBeenCalled();
+	});
+
 	it.each(["win32", "darwin"] as const)("quits a second %s process before starting its runtime", async (platform) => {
 		Object.defineProperty(process, "platform", { value: platform });
 		state.app.requestSingleInstanceLock.mockReturnValue(false);

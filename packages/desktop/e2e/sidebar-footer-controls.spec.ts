@@ -269,8 +269,7 @@ test("keyboard navigation skips busy update row and never traps outside focus", 
 	await expect(menuRow(page, "Settings")).toBeFocused();
 	await page.keyboard.press("End");
 	await expect(menuRow(page, "Notifications")).toBeFocused();
-	await expect(menuRow(page, "Get updates")).toBeDisabled();
-	await expect(menuRow(page, "Get updates")).toContainText("42%");
+	await expect(menuRow(page, "Update download progress")).toBeDisabled();
 	await page.keyboard.press("Tab");
 	await expect(rawMenu(page)).toHaveAttribute("aria-hidden", "true");
 	await expect(menu(page)).toHaveCount(0);
@@ -287,24 +286,32 @@ test("keyboard navigation skips busy update row and never traps outside focus", 
 	await expect(page.getByTestId("outside")).toBeFocused();
 });
 
-test("update row routes available/ready actions and suppresses duplicate busy checks", async ({ page }) => {
-	await page.goto(url);
-	await account(page).click();
-	await menuRow(page, "Get updates").click();
-	await expect(page.getByTestId("calls")).toContainText('"checks":1,"updates":0');
-	await account(page).click();
-	await expect(menuRow(page, "Get updates")).toBeDisabled();
-	await menuRow(page, "Get updates").evaluate((element: HTMLButtonElement) => element.click());
-	await expect(page.getByTestId("calls")).toContainText('"checks":1,"updates":0');
-	for (const state of ["available", "ready"]) {
-		await page.getByTestId("outside").click();
-		await page.getByRole("combobox", { name: "Update fixture state" }).selectOption(state);
+for (const platform of ["darwin", "win32"]) {
+	test(`${platform} update progress replaces the action in the open menu`, async ({ page }) => {
+		await page.goto(`${url}/?platform=${platform}&width=232`);
 		await account(page).click();
-		await expect(menuRow(page, "Get updates")).toBeEnabled();
-		await menuRow(page, "Get updates").click();
-	}
-	await expect(page.getByTestId("calls")).toContainText('"checks":1,"updates":2');
-});
+		const check = menuRow(page, "Get updates");
+		await check.click();
+		await expect(check).toBeDisabled();
+		await expect(check).toBeFocused();
+		await check.evaluate((element: HTMLButtonElement) => element.click());
+		await expect(page.getByTestId("calls")).toContainText('"checks":1,"updates":0');
+
+		const state = page.getByRole("combobox", { name: "Update fixture state" });
+		await state.selectOption("available");
+		await menuRow(page, "Update").click();
+		await state.selectOption("downloading");
+		const progress = menu(page).getByRole("progressbar", { name: "Update download progress" });
+		await expect(progress).toBeVisible();
+		await expect(progress).toHaveAttribute("value", "42");
+
+		await state.selectOption("ready");
+		await expect(progress).toHaveCount(0);
+		await menuRow(page, "Restart and apply").click();
+		await expect(account(page)).toHaveAttribute("aria-expanded", "true");
+		await expect(page.getByTestId("calls")).toContainText('"checks":1,"updates":2');
+	});
+}
 
 for (const reduced of ["app", "os"]) {
 	test(`${reduced} reduced motion suppresses menu and folder physical animation`, async ({ page }) => {

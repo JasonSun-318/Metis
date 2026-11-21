@@ -559,6 +559,7 @@ function createHarness(
 		getUpdateState: vi.fn(async () => updateState),
 		checkForUpdate: vi.fn(async () => updateState),
 		startUpdate: vi.fn().mockResolvedValue(undefined),
+		applyUpdate: vi.fn().mockResolvedValue(undefined),
 		subscribeUpdate: vi.fn((listener) => {
 			updateSubscribers.add(listener);
 			return () => updateSubscribers.delete(listener);
@@ -1490,7 +1491,7 @@ describe("Chat desktop shell", () => {
 			await act(async () => emitUpdate({ status: "available", version: "0.82.0", releaseNotes: "" }));
 			await flush();
 			expect(container.querySelector(".sidebar-update-notice")).toBeNull();
-			expect(button(container, "Get updates").textContent).toContain("0.82.0");
+			expect(button(container, "Update").textContent).toContain("0.82.0");
 			expect(container.querySelector(".account-menu-item-dot")).not.toBeNull();
 			await openNotifications(container);
 			expect(document.querySelector(".release-notes-dialog")?.textContent).toContain("0.82.0");
@@ -1508,11 +1509,12 @@ describe("Chat desktop shell", () => {
 		}
 	});
 
-	it("routes the account update row through manual checking, downloading and installer states", async () => {
+	it("keeps the account menu open from getting an update through download and restart confirmation", async () => {
 		(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 		localStorage.setItem("metis.activeSessionId.chat", "chat-existing");
 		localStorage.setItem("metis.activeSessionId.code", "code-existing");
 		const available = { status: "available" as const, version: "0.81.0", releaseNotes: RELEASE_NOTES };
+		const ready = { ...available, status: "ready" as const };
 		const { api, emitUpdate } = createHarness();
 		let resolveCheck: ((state: typeof available) => void) | undefined;
 		api.checkForUpdate = vi
@@ -1532,28 +1534,52 @@ describe("Chat desktop shell", () => {
 		await flush();
 		expect(container.querySelector(".sidebar-update-notice")).toBeNull();
 
-		const refreshBtn = container.querySelector<HTMLButtonElement>(".account-update-check")!;
-		expect(refreshBtn).not.toBeNull();
-		expect(refreshBtn.disabled).toBe(false);
-		expect(refreshBtn.getAttribute("aria-busy")).toBe("false");
-
 		await openAccountMenu(container);
-		await act(async () => refreshBtn.click());
+		const trigger = button(container, "Metis User");
+		const update = button(container, "Get updates");
+		await act(async () => {
+			update.focus();
+			update.click();
+		});
 		expect(api.checkForUpdate).toHaveBeenCalledTimes(1);
-		expect(refreshBtn.disabled).toBe(true);
-		expect(refreshBtn.getAttribute("aria-busy")).toBe("true");
-		expect(refreshBtn.querySelector(".is-spinning")).not.toBeNull();
-
-		await openAccountMenu(container);
-		await act(async () => refreshBtn.click());
+		expect(trigger.getAttribute("aria-expanded")).toBe("true");
+		expect(document.activeElement).toBe(update);
+		expect(update.getAttribute("aria-disabled")).toBe("true");
+		expect(update.getAttribute("aria-busy")).toBe("true");
+		expect(update.querySelector(".is-spinning")).not.toBeNull();
+		await act(async () => update.click());
 		expect(api.checkForUpdate).toHaveBeenCalledTimes(1);
 
 		await act(async () => emitUpdate(available));
 		await act(async () => resolveCheck!(available));
 		await flush();
+		expect(api.startUpdate).toHaveBeenCalledOnce();
+		for (const progress of [0, 42, 86]) {
+			await act(async () => emitUpdate({ ...available, status: "downloading", progress }));
+			const bar = container.querySelector<HTMLProgressElement>('progress[aria-label="Update download progress"]');
+			expect(bar?.value).toBe(progress);
+			expect(bar?.max).toBe(100);
+			expect(update.textContent).toContain(`${progress}%`);
+			expect(update.getAttribute("aria-disabled")).toBe("true");
+			expect(trigger.getAttribute("aria-expanded")).toBe("true");
+			expect(document.activeElement).toBe(update);
+		}
 
-		expect(refreshBtn.disabled).toBe(false);
-		expect(refreshBtn.getAttribute("aria-busy")).toBe("false");
+		await act(async () => emitUpdate(ready));
+		expect(button(container, "Restart and apply")).toBe(update);
+		expect(update.getAttribute("aria-disabled")).toBe("false");
+		expect(update.querySelector("progress")).toBeNull();
+		await act(async () => update.click());
+		expect(api.startUpdate).toHaveBeenCalledOnce();
+		expect(api.applyUpdate).toHaveBeenCalledOnce();
+
+		await act(async () => emitUpdate({ ...available, status: "applying" }));
+		await act(async () => update.blur());
+		expect(trigger.getAttribute("aria-expanded")).toBe("true");
+		await act(async () => emitUpdate(ready));
+		expect(button(container, "Restart and apply")).toBe(update);
+		expect(update.getAttribute("aria-disabled")).toBe("false");
+		expect(trigger.getAttribute("aria-expanded")).toBe("true");
 
 		const updateCallsBeforeBell = vi.mocked(api.checkForUpdate).mock.calls.length;
 		const changelogCallsBeforeBell = vi.mocked(api.getChangelog).mock.calls.length;
@@ -1566,28 +1592,54 @@ describe("Chat desktop shell", () => {
 		expect(container.querySelector(".account-menu-item-dot")).toBeNull();
 		expect(container.querySelector(".system-notice")?.textContent ?? "").not.toContain("Metis is up to date");
 
-		await act(async () => button(container, "Close release notes").click());
-		await openAccountMenu(container);
-		expect(container.querySelector(".sidebar-update-notice")).toBeNull();
-		const update = button(container, "Get updates");
-		expect(update.textContent).toContain("0.81.0");
-		expect(update.querySelector("svg")).not.toBeNull();
-		await act(async () => update.click());
-		expect(api.startUpdate).toHaveBeenCalledOnce();
-
-		await act(async () =>
-			emitUpdate({ status: "downloading", version: "0.81.0", releaseNotes: RELEASE_NOTES, progress: 42 }),
-		);
-		expect(update.textContent).toContain("Downloading update 42%");
-		expect(update.disabled).toBe(true);
-		await act(async () => emitUpdate({ status: "ready", version: "0.81.0", releaseNotes: RELEASE_NOTES }));
-		expect(update.textContent).toContain("Open installer");
-		expect(update.disabled).toBe(false);
-		await openAccountMenu(container);
-		await act(async () => update.click());
-		expect(api.startUpdate).toHaveBeenCalledTimes(2);
-
 		await act(async () => root.unmount());
+	});
+
+	it("shows the same in-progress update in the account menu and sandbox settings", async () => {
+		(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+		const release = { version: "0.81.0", releaseNotes: RELEASE_NOTES };
+		const { api, emitUpdate } = createHarness({ updateState: { ...release, status: "available" } });
+		const appApi: MetisDesktopApi = {
+			...api,
+			getPermissionAutoSettings: vi.fn().mockResolvedValue({ reviewerEnabled: false, rules: [], suggestions: [] }),
+			listRememberedPermissionRules: vi.fn().mockResolvedValue({ groups: [] }),
+			getPermissionSandboxHealth: vi.fn().mockResolvedValue({
+				mode: "readiness",
+				status: "misconfigured",
+				code: "package-invalid",
+				checks: [{ id: "package", status: "failed", reason: "helper-invalid" }],
+				recoveryActions: ["check-app-update"],
+			}),
+		};
+		const container = document.createElement("div");
+		document.body.append(container);
+		const root = createRoot(container);
+		try {
+			await act(async () => root.render(<App api={appApi} store={new AppStore()} />));
+			await flush();
+
+			await openAccountMenu(container);
+			await act(async () => button(container, "Update").click());
+			await act(async () => emitUpdate({ ...release, status: "downloading", progress: 35 }));
+			expect(container.querySelector("progress")?.value).toBe(35);
+
+			await act(async () => button(container, "Settings").click());
+			await act(async () => button(container, "Permissions").click());
+			await flush();
+			const sandbox = container.querySelector<HTMLElement>(".sandbox-environment-card")!;
+			expect(sandbox.querySelector("progress")?.value).toBe(35);
+			await act(async () => emitUpdate({ ...release, status: "downloading", progress: 79 }));
+			expect(sandbox.querySelector("progress")?.value).toBe(79);
+
+			await act(async () => emitUpdate({ ...release, status: "ready" }));
+			expect(sandbox.querySelector("progress")).toBeNull();
+			await act(async () => button(sandbox, "Restart and apply").click());
+			expect(api.startUpdate).toHaveBeenCalledOnce();
+			expect(api.applyUpdate).toHaveBeenCalledOnce();
+			expect(api.subscribeUpdate).toHaveBeenCalledOnce();
+		} finally {
+			await act(async () => root.unmount());
+		}
 	});
 
 	it("shows up-to-date and failure notices and protects downloading/ready states against stale check results", async () => {
@@ -1619,7 +1671,7 @@ describe("Chat desktop shell", () => {
 		const failed = container.querySelector('.system-notice[data-tone="error"]');
 		expect(failed?.textContent).toContain("Update check failed");
 		expect(failed?.textContent).toContain("Could not check for updates. Check your connection and try again.");
-		expect(refreshBtn.disabled).toBe(false);
+		expect(refreshBtn.getAttribute("aria-disabled")).toBe("false");
 
 		// Retry succeeds
 		api.checkForUpdate = vi.fn().mockResolvedValueOnce({ status: "unavailable" });
@@ -1650,13 +1702,13 @@ describe("Chat desktop shell", () => {
 		await act(async () =>
 			emitUpdate({ status: "downloading", version: "0.81.0", releaseNotes: RELEASE_NOTES, progress: 60 }),
 		);
-		expect(refreshBtn.textContent).toContain("Downloading update 60%");
-		expect(refreshBtn.disabled).toBe(true);
+		expect(refreshBtn.querySelector("progress")?.value).toBe(60);
+		expect(refreshBtn.getAttribute("aria-disabled")).toBe("true");
 
 		await act(async () => resolveDelayedCheck!({ status: "unavailable" }));
 		await flush();
-		expect(refreshBtn.textContent).toContain("Downloading update 60%");
-		expect(refreshBtn.disabled).toBe(true);
+		expect(refreshBtn.querySelector("progress")?.value).toBe(60);
+		expect(refreshBtn.getAttribute("aria-disabled")).toBe("true");
 
 		await act(async () => root.unmount());
 	});
@@ -1683,7 +1735,7 @@ describe("Chat desktop shell", () => {
 		await openAccountMenu(container);
 		expect(footer.querySelectorAll('[role="menuitem"]')).toHaveLength(3);
 		expect(button(container, "Notifications")).toBeTruthy();
-		expect(button(container, "Get updates").getAttribute("role")).toBe("menuitem");
+		expect(button(container, "Update").getAttribute("role")).toBe("menuitem");
 		await act(async () => root.unmount());
 	});
 

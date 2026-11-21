@@ -1,10 +1,12 @@
 import type { ClientResult } from "@metis/app-protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { DesktopUpdateState, MetisDesktopApi } from "../../shared/desktop-api.ts";
+import type { MetisDesktopApi } from "../../shared/desktop-api.ts";
+import type { DesktopUpdateControls } from "../hooks/use-desktop-update.ts";
 import { DownloadSimple, ShieldCheck, Warning } from "../icons.tsx";
 import "../styles/sandbox-environment.css";
 import { iconSize } from "../ui/icon-size.ts";
+import { UpdateDownloadProgress } from "./UpdateDownloadProgress.tsx";
 
 type SandboxReport = ClientResult<"permission/sandbox/health">;
 type SandboxCheck = NonNullable<SandboxReport["checks"]>[number];
@@ -62,9 +64,11 @@ function reasonLabel(t: (key: string) => string, reason: string | undefined): st
 /** 权限设置页：沙箱就绪状态、显式自检结果与受支持的具体修复操作。 */
 export function SandboxEnvironmentCard({
 	api,
+	desktopUpdate,
 	serverReady,
 }: {
 	readonly api: MetisDesktopApi;
+	readonly desktopUpdate?: DesktopUpdateControls;
 	readonly serverReady: boolean;
 }) {
 	const { t } = useTranslation();
@@ -74,9 +78,7 @@ export function SandboxEnvironmentCard({
 	const [repairing, setRepairing] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
-	const [checkingUpdate, setCheckingUpdate] = useState(false);
 	const [updating, setUpdating] = useState(false);
-	const [updateState, setUpdateState] = useState<DesktopUpdateState | null>(null);
 	const requestRef = useRef(0);
 
 	const loadReadiness = useCallback(async () => {
@@ -138,46 +140,33 @@ export function SandboxEnvironmentCard({
 		}
 	}, [api, loadReadiness, serverReady, t]);
 
-	const checkForUpdate = useCallback(async () => {
-		if (!serverReady) return;
-		setCheckingUpdate(true);
+	async function checkForUpdate(check: DesktopUpdateControls["check"]) {
 		setError(null);
 		setNotice(null);
 		try {
-			const next = await api.checkForUpdate();
-			setUpdateState(next);
-			if (next.status === "unavailable") {
+			const next = await check();
+			if (next === "unsupported") {
+				setNotice(t("Update checks are not available in this build. Reinstall Metis from the source you used."));
+			} else if (next.status === "unavailable") {
 				setNotice(t("Metis is up to date. Reinstall the app from the source you used to install it."));
 			}
-		} catch (cause) {
-			const message = cause instanceof Error ? cause.message : "";
-			if (message.includes("unavailable in this build") || message.includes("not supported in this build")) {
-				setNotice(t("Update checks are not available in this build. Reinstall Metis from the source you used."));
-			} else {
-				setError(t("Could not check for updates. Check your connection and try again."));
-			}
-		} finally {
-			setCheckingUpdate(false);
+		} catch {
+			setError(t("Could not check for updates. Check your connection and try again."));
 		}
-	}, [api, serverReady, t]);
+	}
 
-	const startUpdate = useCallback(async () => {
-		if (!serverReady) return;
+	async function startUpdate(run: DesktopUpdateControls["run"]) {
 		setUpdating(true);
 		setError(null);
 		setNotice(null);
-		let unsubscribe = () => {};
 		try {
-			unsubscribe = api.subscribeUpdate((state) => setUpdateState(state));
-			await api.startUpdate();
-			setNotice(t("The update installer was opened."));
+			await run();
 		} catch {
-			setError(t("The update could not be downloaded or opened."));
+			setError(t("The update could not be downloaded or applied."));
 		} finally {
-			unsubscribe();
 			setUpdating(false);
 		}
-	}, [api, serverReady, t]);
+	}
 
 	const issues = (report?.checks ?? []).filter(
 		(check) =>
@@ -190,6 +179,9 @@ export function SandboxEnvironmentCard({
 		(check) => check.status === "skipped" && DEPENDENT_SKIP_REASONS.has(check.reason ?? ""),
 	);
 	const recoveryActions = report?.recoveryActions ?? [];
+	const appUpdate = recoveryActions.includes("check-app-update") ? desktopUpdate : undefined;
+	const updateState = appUpdate?.state;
+	const checkingUpdate = appUpdate?.checking;
 	const verified =
 		report?.mode === "self-test" && report.status === "healthy" && report.code === "ready" && issues.length === 0;
 	const needsAttention =
@@ -207,7 +199,14 @@ export function SandboxEnvironmentCard({
 						: needsAttention
 							? t("Unavailable")
 							: t("Not checked");
-	const busy = loading || selfTesting || repairing || checkingUpdate || updating;
+	const busy =
+		loading ||
+		selfTesting ||
+		repairing ||
+		checkingUpdate ||
+		updating ||
+		updateState?.status === "downloading" ||
+		updateState?.status === "applying";
 	const updateProgress = updateState?.status === "downloading" ? updateState.progress : null;
 
 	return (
@@ -238,7 +237,7 @@ export function SandboxEnvironmentCard({
 							recoveryActions.includes("install-windows-sandbox");
 						const update =
 							(check.id === "package" || (report?.mode === "self-test" && check.status === "failed")) &&
-							recoveryActions.includes("check-app-update");
+							appUpdate !== undefined;
 						return (
 							<li className="sandbox-environment-issue" key={check.id}>
 								<Warning aria-hidden="true" size={iconSize.lg} />
@@ -257,7 +256,11 @@ export function SandboxEnvironmentCard({
 										className="settings-secondary-button"
 										disabled={!serverReady || busy}
 										onClick={() =>
-											void (repair ? repairWindowsSandbox() : update ? checkForUpdate() : runSelfTest())
+											void (repair
+												? repairWindowsSandbox()
+												: update
+													? checkForUpdate(appUpdate.check)
+													: runSelfTest())
 										}
 										type="button"
 									>
@@ -302,34 +305,27 @@ export function SandboxEnvironmentCard({
 				</p>
 			) : null}
 
-			{updateState?.status === "available" || updateState?.status === "ready" ? (
+			{appUpdate && (updateState?.status === "available" || updateState?.status === "ready") ? (
 				<div className="sandbox-environment-update">
 					<p>
 						{updateState.status === "ready"
-							? t("Update {{version}} is ready to open.", { version: updateState.version })
+							? t("Update {{version}} is ready to apply.", { version: updateState.version })
 							: t("Version {{version}} is available.", { version: updateState.version })}
 					</p>
 					<button
 						className="settings-secondary-button"
 						disabled={!serverReady || busy}
-						onClick={() => void startUpdate()}
+						onClick={() => void startUpdate(appUpdate.run)}
 						type="button"
 					>
 						<DownloadSimple aria-hidden="true" size={iconSize.lg} />
-						{updating
-							? t("Opening update…")
-							: updateState.status === "ready"
-								? t("Open downloaded update")
-								: t("Download and open update")}
+						{updateState.status === "ready"
+							? t(updateState.openInstaller ? "Open installer" : "Restart and apply")
+							: t("Update")}
 					</button>
 				</div>
 			) : null}
-			{updateProgress !== null ? (
-				<div className="sandbox-environment-update-progress">
-					<progress aria-label={t("Update download progress")} max={100} value={updateProgress} />
-					<span>{t("Downloading update… {{progress}}%", { progress: updateProgress })}</span>
-				</div>
-			) : null}
+			{updateProgress !== null && <UpdateDownloadProgress progress={updateProgress} />}
 		</article>
 	);
 }

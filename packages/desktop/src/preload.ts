@@ -255,6 +255,9 @@ const api = {
 	startUpdate: async () => {
 		await ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.startUpdate);
 	},
+	applyUpdate: async () => {
+		await ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.applyUpdate);
+	},
 	installWorkspaceSandbox: async () =>
 		validateDesktopSandboxSetupResult(await ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.installWorkspaceSandbox)),
 	subscribeUpdate: (listener: (state: DesktopUpdateState) => void) => {

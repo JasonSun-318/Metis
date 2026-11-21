@@ -2007,7 +2007,8 @@ describe("desktop trust boundaries", () => {
 		const updater = {
 			view: vi.fn(() => ({ status: "unavailable" as const })),
 			checkForUpdate: vi.fn(async () => ({ status: "unavailable" as const })),
-			downloadAndOpen: vi.fn(async () => undefined),
+			downloadUpdate: vi.fn(async () => undefined),
+			applyUpdate: vi.fn(async () => undefined),
 		};
 		const installWorkspaceSandbox = vi.fn(async () => "cancelled" as const);
 		const broker = new ClientBroker({

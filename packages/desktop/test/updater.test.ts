@@ -61,10 +61,12 @@ async function harness(
 		readonly dmg?: Uint8Array;
 		readonly manifest?: ReturnType<typeof manifest> | ReturnType<typeof windowsManifest>;
 		readonly isPackaged?: boolean;
+		readonly openInstaller?: boolean;
 		readonly platform?: NodeJS.Platform;
 		readonly arch?: string;
 		readonly baseUrl?: string;
 		readonly checkIntervalMs?: number;
+		readonly downloadsDirectory?: string;
 		readonly fetch?: ReturnType<typeof vi.fn<(input: string, init?: RequestInit) => Promise<Response>>>;
 	} = {},
 ) {
@@ -86,10 +88,10 @@ async function harness(
 					status: 200,
 				}),
 			);
-	const openPath = vi.fn(async (_path: string) => "");
+	const install = vi.fn(async (_path: string, _version: string) => {});
 	const onDiagnostic = vi.fn();
 	const states: unknown[] = [];
-	const downloadsDirectory = await temporaryDirectory();
+	const downloadsDirectory = options.downloadsDirectory ?? (await temporaryDirectory());
 	const updater = new DesktopUpdater({
 		arch: options.arch ?? "arm64",
 		baseUrl: options.baseUrl ?? BASE_URL,
@@ -97,17 +99,37 @@ async function harness(
 		downloadsDirectory,
 		fetch: (input, init) => fetch(input, init),
 		isPackaged: options.isPackaged ?? true,
+		openInstaller: options.openInstaller,
 		onDiagnostic,
 		onState: (state) => states.push(state),
-		openPath,
+		install,
 		platform: options.platform ?? "darwin",
 		checkIntervalMs: options.checkIntervalMs ?? 0,
 	});
 	updaters.push(updater);
-	return { dmg, downloadsDirectory, fetch, onDiagnostic, openPath, states, updater };
+	return { dmg, downloadsDirectory, fetch, onDiagnostic, install, states, updater };
 }
 
 describe("DesktopUpdater", () => {
+	it("offers a verified Windows installer for portable builds", async () => {
+		const dmg = new TextEncoder().encode("verified Windows installer");
+		const { updater, install } = await harness({
+			dmg,
+			manifest: windowsManifest("0.81.0", dmg),
+			openInstaller: true,
+			platform: "win32",
+			arch: "x64",
+		});
+
+		await updater.checkForUpdate();
+		await updater.downloadUpdate();
+		expect(updater.view()).toMatchObject({ status: "ready", openInstaller: true });
+
+		await updater.applyUpdate();
+		expect(install).toHaveBeenCalledWith(expect.stringMatching(/Setup\.exe$/u), "0.81.0");
+		expect(updater.view()).toMatchObject({ status: "ready", openInstaller: true });
+	});
+
 	it("stays unavailable when unpackaged or on an unsupported platform/architecture", async () => {
 		for (const options of [
 			{ isPackaged: false },
@@ -161,7 +183,7 @@ describe("DesktopUpdater", () => {
 	it("checks, verifies, saves, and opens a Windows x64 installer", async () => {
 		const installer = new TextEncoder().encode("verified Metis Windows installer");
 		const release = windowsManifest("0.81.0", installer);
-		const { downloadsDirectory, fetch, openPath, updater } = await harness({
+		const { downloadsDirectory, fetch, install, updater } = await harness({
 			dmg: installer,
 			manifest: release,
 			platform: "win32",
@@ -174,9 +196,11 @@ describe("DesktopUpdater", () => {
 			`${BASE_URL}/win32/x64/latest.json`,
 			expect.objectContaining({ cache: "no-store", signal: expect.any(AbortSignal) }),
 		);
-		await updater.downloadAndOpen();
+		await updater.downloadUpdate();
 		const expected = join(downloadsDirectory, "Metis-0.81.0-win32-x64-Setup.exe");
-		expect(openPath).toHaveBeenCalledWith(expected);
+		expect(install).not.toHaveBeenCalled();
+		await updater.applyUpdate();
+		expect(install).toHaveBeenCalledWith(expected, "0.81.0");
 		expect(await readFile(expected)).toEqual(Buffer.from(installer));
 	});
 
@@ -252,18 +276,20 @@ describe("DesktopUpdater", () => {
 		}
 	});
 
-	it("downloads once, reports progress, verifies the DMG, and reopens the verified file", async () => {
-		const { dmg, fetch, openPath, states, updater } = await harness();
+	it("downloads once, reports progress, and starts installation only on explicit apply", async () => {
+		const { dmg, fetch, install, states, updater } = await harness();
 		updater.start();
 		await vi.waitFor(() =>
 			expect(updater.view()).toEqual({ status: "available", version: "0.81.0", releaseNotes: RELEASE_NOTES }),
 		);
 
-		await Promise.all([updater.downloadAndOpen(), updater.downloadAndOpen()]);
+		await Promise.all([updater.downloadUpdate(), updater.downloadUpdate()]);
 
 		expect(fetch).toHaveBeenCalledTimes(2);
-		expect(openPath).toHaveBeenCalledTimes(1);
-		const openedPath = openPath.mock.calls[0]?.[0];
+		expect(install).not.toHaveBeenCalled();
+		await updater.applyUpdate();
+		expect(install).toHaveBeenCalledTimes(1);
+		const openedPath = install.mock.calls[0]?.[0];
 		expect(openedPath).toMatch(/Metis-0\.81\.0-darwin-arm64\.dmg$/u);
 		expect(await readFile(openedPath!)).toEqual(Buffer.from(dmg));
 		expect(updater.view()).toEqual({ status: "ready", version: "0.81.0", releaseNotes: RELEASE_NOTES });
@@ -274,47 +300,67 @@ describe("DesktopUpdater", () => {
 			progress: 100,
 		});
 
-		await updater.downloadAndOpen();
+		await updater.applyUpdate();
 		expect(fetch).toHaveBeenCalledTimes(2);
-		expect(openPath).toHaveBeenCalledTimes(2);
+		expect(install).toHaveBeenCalledTimes(2);
 	});
 
-	it("re-verifies a ready DMG and downloads it again if the file was replaced", async () => {
-		const { dmg, fetch, openPath, updater } = await harness();
-		updater.start();
-		await vi.waitFor(() =>
-			expect(updater.view()).toEqual({ status: "available", version: "0.81.0", releaseNotes: RELEASE_NOTES }),
-		);
-		await updater.downloadAndOpen();
-		const openedPath = openPath.mock.calls[0]?.[0];
-		await writeFile(openedPath!, "replaced after verification");
-		fetch.mockResolvedValueOnce(
-			new Response(dmg.buffer as ArrayBuffer, {
-				headers: { "content-length": String(dmg.byteLength) },
-				status: 200,
-			}),
+	it("re-verifies the cached artifact at apply time and makes a corrupt cache retryable", async () => {
+		const { dmg, downloadsDirectory, fetch, install, updater } = await harness();
+		await updater.checkForUpdate();
+		await updater.downloadUpdate();
+		const path = join(downloadsDirectory, "Metis-0.81.0-darwin-arm64.dmg");
+		await writeFile(path, "replaced after verification");
+		await expect(updater.applyUpdate()).rejects.toThrow("Downloaded update failed verification");
+		expect(install).not.toHaveBeenCalled();
+		expect(updater.view()).toMatchObject({ status: "available" });
+
+		fetch.mockResolvedValueOnce(new Response(dmg.buffer as ArrayBuffer));
+		await updater.downloadUpdate();
+		expect(await readFile(path)).toEqual(Buffer.from(dmg));
+		expect(updater.view()).toMatchObject({ status: "ready" });
+	});
+
+	it("recovers a verified cache after restart and leaves it ready when installation is canceled", async () => {
+		const first = await harness();
+		await first.updater.checkForUpdate();
+		await first.updater.downloadUpdate();
+		first.updater.stop();
+
+		const second = await harness({ downloadsDirectory: first.downloadsDirectory });
+		await expect(second.updater.checkForUpdate()).resolves.toMatchObject({ status: "ready" });
+		expect(second.fetch).toHaveBeenCalledTimes(1);
+		expect(second.install).not.toHaveBeenCalled();
+		await Promise.all([second.updater.applyUpdate(), second.updater.applyUpdate()]);
+		expect(second.install).toHaveBeenCalledTimes(1);
+		expect(second.updater.view()).toMatchObject({ status: "ready" });
+	});
+
+	it("removes installed versions from its cache and keeps the next verified update", async () => {
+		const { downloadsDirectory, dmg, updater } = await harness();
+		const retained = ["Metis-0.81.0-darwin-arm64.dmg", "Metis-0.80.6-darwin-x64.dmg", "installation.log"];
+		await Promise.all(
+			[...retained, "Metis-0.80.5-darwin-arm64.dmg", "Metis-0.80.6-darwin-arm64.dmg.part"].map((name) =>
+				writeFile(join(downloadsDirectory, name), dmg),
+			),
 		);
 
-		await updater.downloadAndOpen();
-
-		expect(fetch).toHaveBeenCalledTimes(3);
-		expect(openPath).toHaveBeenCalledTimes(2);
-		expect(await readFile(openedPath!)).toEqual(Buffer.from(dmg));
-		expect(updater.view()).toEqual({ status: "ready", version: "0.81.0", releaseNotes: RELEASE_NOTES });
+		await expect(updater.checkForUpdate()).resolves.toMatchObject({ status: "ready", version: "0.81.0" });
+		expect((await readdir(downloadsDirectory)).sort()).toEqual(retained.sort());
 	});
 
 	it("deletes a corrupt partial download and keeps the update retryable", async () => {
 		const dmg = new TextEncoder().encode("corrupt release");
 		const release = manifest("0.81.0", dmg, "0".repeat(64));
-		const { downloadsDirectory, onDiagnostic, openPath, updater } = await harness({ dmg, manifest: release });
+		const { downloadsDirectory, onDiagnostic, install, updater } = await harness({ dmg, manifest: release });
 		updater.start();
 		await vi.waitFor(() =>
 			expect(updater.view()).toEqual({ status: "available", version: "0.81.0", releaseNotes: RELEASE_NOTES }),
 		);
 
-		await expect(updater.downloadAndOpen()).rejects.toThrow("Downloaded update failed verification");
+		await expect(updater.downloadUpdate()).rejects.toThrow("Downloaded update failed verification");
 		expect(updater.view()).toEqual({ status: "available", version: "0.81.0", releaseNotes: RELEASE_NOTES });
-		expect(openPath).not.toHaveBeenCalled();
+		expect(install).not.toHaveBeenCalled();
 		expect(onDiagnostic).toHaveBeenCalledWith("Update download failed");
 		const files = await readdir(downloadsDirectory);
 		expect(files).toEqual([]);
@@ -382,8 +428,9 @@ describe("DesktopUpdater", () => {
 				}),
 		);
 		const { updater } = await harness({ fetch });
-		updater.start();
 		const check1 = updater.checkForUpdate();
+		expect(updater.view()).toEqual({ status: "checking" });
+		updater.start();
 		const check2 = updater.checkForUpdate();
 		expect(fetch).toHaveBeenCalledTimes(1);
 
@@ -476,7 +523,7 @@ describe("DesktopUpdater", () => {
 				status: 200,
 			}),
 		);
-		await updater.downloadAndOpen();
+		await updater.downloadUpdate();
 		expect(updater.view()).toEqual({ status: "ready", version: "0.81.0", releaseNotes: RELEASE_NOTES });
 
 		fetch.mockRejectedValueOnce(new Error("offline"));
@@ -512,7 +559,7 @@ describe("DesktopUpdater", () => {
 			);
 		const { updater } = await harness({ dmg, fetch });
 		await updater.checkForUpdate();
-		const downloadPromise = updater.downloadAndOpen();
+		const downloadPromise = updater.downloadUpdate();
 		await vi.waitFor(() => expect(updater.view().status).toBe("downloading"));
 		const downloadingView = updater.view();
 
@@ -525,7 +572,7 @@ describe("DesktopUpdater", () => {
 		expect(updater.view()).toEqual({ status: "ready", version: "0.81.0", releaseNotes: RELEASE_NOTES });
 	});
 
-	it("interleaves check then download: check returning older manifest during download does not overwrite state and allows opening ready installer", async () => {
+	it("interleaves check then download: check returning older manifest during download does not overwrite state and allows applying the ready download", async () => {
 		const dmg = new TextEncoder().encode("interleaved older release");
 		let releaseChunk: (() => void) | undefined;
 		let releaseCheck: (() => void) | undefined;
@@ -562,14 +609,14 @@ describe("DesktopUpdater", () => {
 				status: 200,
 			});
 		});
-		const { openPath, updater } = await harness({ dmg, fetch });
+		const { install, updater } = await harness({ dmg, fetch });
 		await updater.checkForUpdate();
 		expect(updater.view()).toEqual({ status: "available", version: "0.81.0", releaseNotes: RELEASE_NOTES });
 
 		// 1. Start check first
 		const checkPromise = updater.checkForUpdate();
 		// 2. Start download second while check fetch is pending
-		const downloadPromise = updater.downloadAndOpen();
+		const downloadPromise = updater.downloadUpdate();
 		await vi.waitFor(() => expect(updater.view().status).toBe("downloading"));
 
 		// 3. Resolve the pending check with the older manifest
@@ -582,11 +629,11 @@ describe("DesktopUpdater", () => {
 		releaseChunk!();
 		await downloadPromise;
 		expect(updater.view()).toEqual({ status: "ready", version: "0.81.0", releaseNotes: RELEASE_NOTES });
-		expect(openPath).toHaveBeenCalledTimes(1);
+		expect(install).not.toHaveBeenCalled();
 
-		// 5. Subsequent open must succeed without throwing "No desktop update is available"
-		await updater.downloadAndOpen();
-		expect(openPath).toHaveBeenCalledTimes(2);
+		// 5. Subsequent apply must succeed without throwing "No desktop update is available"
+		await updater.applyUpdate();
+		expect(install).toHaveBeenCalledTimes(1);
 	});
 
 	it("interleaves check then download: check returning same manifest during download preserves download and installer", async () => {
@@ -625,10 +672,10 @@ describe("DesktopUpdater", () => {
 				status: 200,
 			});
 		});
-		const { openPath, updater } = await harness({ dmg, fetch });
+		const { install, updater } = await harness({ dmg, fetch });
 		await updater.checkForUpdate();
 		const checkPromise = updater.checkForUpdate();
-		const downloadPromise = updater.downloadAndOpen();
+		const downloadPromise = updater.downloadUpdate();
 		await vi.waitFor(() => expect(updater.view().status).toBe("downloading"));
 
 		releaseCheck!();
@@ -638,10 +685,10 @@ describe("DesktopUpdater", () => {
 		releaseChunk!();
 		await downloadPromise;
 		expect(updater.view()).toEqual({ status: "ready", version: "0.81.0", releaseNotes: RELEASE_NOTES });
-		expect(openPath).toHaveBeenCalledTimes(1);
+		expect(install).not.toHaveBeenCalled();
 
-		await updater.downloadAndOpen();
-		expect(openPath).toHaveBeenCalledTimes(2);
+		await updater.applyUpdate();
+		expect(install).toHaveBeenCalledTimes(1);
 	});
 
 	it("interleaves check then download: check returning newer manifest during download does not disrupt active download", async () => {
@@ -688,10 +735,10 @@ describe("DesktopUpdater", () => {
 				status: 200,
 			});
 		});
-		const { openPath, updater } = await harness({ dmg, fetch });
+		const { install, updater } = await harness({ dmg, fetch });
 		await updater.checkForUpdate();
 		const checkPromise = updater.checkForUpdate();
-		const downloadPromise = updater.downloadAndOpen();
+		const downloadPromise = updater.downloadUpdate();
 		await vi.waitFor(() => expect(updater.view().status).toBe("downloading"));
 
 		releaseCheck!();
@@ -701,11 +748,11 @@ describe("DesktopUpdater", () => {
 		releaseChunk!();
 		await downloadPromise;
 		expect(updater.view()).toEqual({ status: "ready", version: "0.81.0", releaseNotes: RELEASE_NOTES });
-		expect(openPath).toHaveBeenCalledTimes(1);
+		expect(install).not.toHaveBeenCalled();
 
-		// Verified opening the downloaded 0.81.0 installer succeeds
-		await updater.downloadAndOpen();
-		expect(openPath).toHaveBeenCalledTimes(2);
+		// Applying the downloaded 0.81.0 update succeeds
+		await updater.applyUpdate();
+		expect(install).toHaveBeenCalledTimes(1);
 
 		// Now subsequent check detects the newer 0.82.0
 		const nextCheck = await updater.checkForUpdate();
@@ -730,13 +777,13 @@ describe("DesktopUpdater", () => {
 					status: 200,
 				}),
 			);
-		const { openPath, updater } = await harness({ dmg, fetch });
+		const { install, updater } = await harness({ dmg, fetch });
 		await updater.checkForUpdate();
-		await updater.downloadAndOpen();
+		await updater.downloadUpdate();
 		expect(updater.view()).toEqual({ status: "ready", version: "0.81.0", releaseNotes: RELEASE_NOTES });
-		expect(openPath).toHaveBeenCalledTimes(1);
+		expect(install).not.toHaveBeenCalled();
 
-		// Remote serves same version 0.81.0 -> stays ready, can open again
+		// Remote serves same version 0.81.0 -> stays ready, can still apply
 		fetch.mockResolvedValueOnce(
 			new Response(JSON.stringify(manifest("0.81.0", dmg)), {
 				headers: { "content-type": "application/json" },
@@ -745,8 +792,8 @@ describe("DesktopUpdater", () => {
 		);
 		await updater.checkForUpdate();
 		expect(updater.view()).toEqual({ status: "ready", version: "0.81.0", releaseNotes: RELEASE_NOTES });
-		await updater.downloadAndOpen();
-		expect(openPath).toHaveBeenCalledTimes(2);
+		await updater.applyUpdate();
+		expect(install).toHaveBeenCalledTimes(1);
 
 		// Remote rolls back to 0.80.7 (higher than current app 0.80.6, but lower than ready 0.81.0)
 		fetch.mockResolvedValueOnce(
@@ -757,8 +804,8 @@ describe("DesktopUpdater", () => {
 		);
 		await updater.checkForUpdate();
 		expect(updater.view()).toEqual({ status: "ready", version: "0.81.0", releaseNotes: RELEASE_NOTES });
-		await updater.downloadAndOpen();
-		expect(openPath).toHaveBeenCalledTimes(3);
+		await updater.applyUpdate();
+		expect(install).toHaveBeenCalledTimes(2);
 
 		// Remote rolls back to 0.80.6 (same as app version) -> stays ready
 		fetch.mockResolvedValueOnce(
@@ -786,9 +833,11 @@ describe("DesktopUpdater", () => {
 			);
 		await updater.checkForUpdate();
 		expect(updater.view()).toEqual({ status: "available", version: "0.82.0", releaseNotes: RELEASE_NOTES });
-		await updater.downloadAndOpen();
+		await updater.downloadUpdate();
 		expect(updater.view()).toEqual({ status: "ready", version: "0.82.0", releaseNotes: RELEASE_NOTES });
-		expect(openPath).toHaveBeenCalledTimes(4);
+		expect(install).toHaveBeenCalledTimes(2);
+		await updater.applyUpdate();
+		expect(install).toHaveBeenCalledTimes(3);
 	});
 
 	it("rejects manual check when unpackaged, on unsupported platform, or without valid base URL", async () => {

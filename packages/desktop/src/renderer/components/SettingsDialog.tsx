@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MetisDesktopApi } from "../../shared/desktop-api.ts";
 import type { GeneralPreferences } from "../general-preferences.ts";
+import type { DesktopUpdateControls } from "../hooks/use-desktop-update.ts";
 import {
 	Archive,
 	ArrowLeft,
@@ -44,6 +45,7 @@ type SettingsPage =
 export function SettingsDialog({
 	api,
 	closeDelayMs,
+	desktopUpdate,
 	workMode = "chat",
 	onWorkModeChange,
 	generalPreferences,
@@ -65,6 +67,7 @@ export function SettingsDialog({
 }: {
 	readonly api: MetisDesktopApi;
 	readonly closeDelayMs?: number;
+	readonly desktopUpdate?: DesktopUpdateControls;
 	readonly workMode?: WorkMode;
 	readonly onWorkModeChange?: (mode: WorkMode) => void;
 	readonly generalPreferences: GeneralPreferences;
@@ -335,6 +338,7 @@ export function SettingsDialog({
 							{page === "permissions" ? (
 								<PermissionSettingsPanel
 									api={api}
+									desktopUpdate={desktopUpdate}
 									focusRuleId={permissionRuleFocus?.id}
 									focusRuleScope={permissionRuleFocus?.scope}
 									onOpenBrowserSettings={() => setPage("browser")}

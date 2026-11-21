@@ -12,6 +12,8 @@ import "../src/renderer/styles/app.css";
 
 const params = new URLSearchParams(location.search);
 const width = Number(params.get("width")) || 302;
+const platform = params.get("platform");
+if (platform) document.documentElement.dataset.platform = platform;
 document.documentElement.dataset.theme = params.get("theme") === "light" ? "light" : "dark";
 document.documentElement.dataset.motion = params.has("reduced") ? "reduced" : "full";
 saveProfileIdentity({ displayName: "Fixture User", avatarDataUrl: null });

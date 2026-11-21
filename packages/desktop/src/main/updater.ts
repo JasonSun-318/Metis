@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, open, rename, rm, stat } from "node:fs/promises";
+import { mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { DESKTOP_RELEASE_NOTES_MAX_CHARACTERS, type DesktopUpdateState } from "../shared/desktop-api.ts";
 import { trustedBaseUrl } from "./trusted-base-url.ts";
@@ -50,9 +50,10 @@ export interface DesktopUpdaterOptions {
 	readonly arch: string;
 	readonly downloadsDirectory: string;
 	readonly isPackaged: boolean;
+	readonly openInstaller?: boolean;
 	readonly platform: NodeJS.Platform;
 	readonly fetch: (input: string, init?: RequestInit) => Promise<Response>;
-	readonly openPath: (path: string) => Promise<string>;
+	readonly install: (path: string, version: string) => Promise<void>;
 	readonly onState?: (state: DesktopUpdateState) => void;
 	readonly onDiagnostic?: (message: string) => void;
 	readonly checkIntervalMs?: number;
@@ -149,7 +150,7 @@ async function verifiedFile(path: string, manifest: UpdateManifest): Promise<boo
 	}
 }
 
-/** Checks a static release manifest and opens only a verified platform installer. */
+/** Checks a static release manifest and caches verified platform installers until the user requests installation. */
 export class DesktopUpdater {
 	private readonly options: DesktopUpdaterOptions;
 	private readonly baseUrl?: URL;
@@ -158,6 +159,7 @@ export class DesktopUpdater {
 	private manifest?: UpdateManifest;
 	private downloadedPath?: string;
 	private downloadTask?: Promise<void>;
+	private applyTask?: Promise<void>;
 	private checkTask?: Promise<void>;
 	private started = false;
 	private checkTimer?: ReturnType<typeof setInterval>;
@@ -178,7 +180,6 @@ export class DesktopUpdater {
 		if (this.started) return true;
 		if (!this.isSupported()) return false;
 		this.started = true;
-		this.setState({ status: "checking" });
 		void this.checkForUpdates().catch(() => undefined);
 		const interval = this.options.checkIntervalMs ?? DEFAULT_CHECK_INTERVAL_MS;
 		if (interval > 0) {
@@ -198,27 +199,43 @@ export class DesktopUpdater {
 		return this.state;
 	}
 
-	async downloadAndOpen(): Promise<void> {
+	async downloadUpdate(): Promise<void> {
 		if (this.downloadTask) return await this.downloadTask;
-		if (this.state.status === "ready" && this.downloadedPath && this.manifest) {
-			if (await verifiedFile(this.downloadedPath, this.manifest)) {
-				await this.openDownloadedPath(this.downloadedPath);
-				return;
-			}
-			this.downloadedPath = undefined;
-			this.setState({
-				status: "available",
-				version: this.manifest.version,
-				releaseNotes: this.manifest.releaseNotes,
-			});
-		}
 		if (this.state.status !== "available" || !this.manifest) throw new Error("No desktop update is available");
-		const task = this.downloadAndOpenAvailable(this.manifest);
-		this.downloadTask = task;
+		this.downloadTask = this.downloadAvailable(this.manifest);
 		try {
-			await task;
+			await this.downloadTask;
 		} finally {
-			if (this.downloadTask === task) this.downloadTask = undefined;
+			this.downloadTask = undefined;
+		}
+	}
+
+	async applyUpdate(): Promise<void> {
+		if (this.applyTask) return await this.applyTask;
+		if (this.state.status !== "ready" || !this.manifest || !this.downloadedPath) {
+			throw new Error("No downloaded desktop update is ready");
+		}
+		const { manifest, downloadedPath } = this;
+		this.applyTask = this.applyVerifiedUpdate(manifest, downloadedPath);
+		try {
+			await this.applyTask;
+		} finally {
+			this.applyTask = undefined;
+		}
+	}
+
+	private async applyVerifiedUpdate(manifest: UpdateManifest, path: string): Promise<void> {
+		const { version, releaseNotes } = manifest;
+		this.setState({ status: "applying", version, releaseNotes });
+		if (!(await verifiedFile(path, manifest))) {
+			this.downloadedPath = undefined;
+			this.setState({ status: "available", version, releaseNotes });
+			throw new Error("Downloaded update failed verification");
+		}
+		try {
+			await this.options.install(path, version);
+		} finally {
+			this.setReady(manifest);
 		}
 	}
 
@@ -229,9 +246,10 @@ export class DesktopUpdater {
 	}
 
 	private async checkForUpdates(): Promise<void> {
-		if (this.downloadTask || this.state.status === "downloading") return;
+		if (this.downloadTask || this.applyTask) return;
 		if (this.checkTask) return await this.checkTask;
-		const task = this.performCheck();
+		if (this.state.status === "unavailable") this.setState({ status: "checking" });
+		const task = this.performCheck().finally(() => this.removeInstalledDownloads());
 		this.checkTask = task;
 		try {
 			await task;
@@ -247,6 +265,7 @@ export class DesktopUpdater {
 				cache: "no-store",
 				signal: AbortSignal.timeout(15_000),
 			});
+			if (this.downloadTask || this.applyTask) return;
 			if (response.status === 404) {
 				if (this.state.status !== "ready") {
 					this.manifest = undefined;
@@ -257,7 +276,7 @@ export class DesktopUpdater {
 			}
 			if (!response.ok) throw new Error(`Update manifest request failed with ${response.status}`);
 			const manifest = parseManifest(await response.json(), this.baseUrl!, this.target!);
-			if (this.downloadTask || this.state.status === "downloading") {
+			if (this.downloadTask || this.applyTask) {
 				return;
 			}
 			if (compareStableVersions(manifest.version, this.options.currentVersion) <= 0) {
@@ -271,13 +290,14 @@ export class DesktopUpdater {
 				const comparison = compareStableVersions(manifest.version, this.manifest.version);
 				if (comparison <= 0) return;
 			}
+			const currentState = this.state;
+			const destination = this.destination(manifest);
+			const cached = await verifiedFile(destination, manifest);
+			if (this.state !== currentState || this.downloadTask || this.applyTask) return;
 			this.manifest = manifest;
-			this.downloadedPath = undefined;
-			this.setState({
-				status: "available",
-				version: manifest.version,
-				releaseNotes: manifest.releaseNotes,
-			});
+			this.downloadedPath = cached ? destination : undefined;
+			if (cached) this.setReady(manifest);
+			else this.setState({ status: "available", version: manifest.version, releaseNotes: manifest.releaseNotes });
 		} catch (error) {
 			this.options.onDiagnostic?.("Update check failed");
 			if (this.state.status === "checking") {
@@ -288,28 +308,40 @@ export class DesktopUpdater {
 		}
 	}
 
-	private async downloadAndOpenAvailable(manifest: UpdateManifest): Promise<void> {
-		const destination = join(this.options.downloadsDirectory, this.target!.fileName(manifest.version));
+	private destination(manifest: UpdateManifest): string {
+		return join(this.options.downloadsDirectory, this.target!.fileName(manifest.version));
+	}
+
+	private async removeInstalledDownloads(): Promise<void> {
+		const { currentVersion, downloadsDirectory, onDiagnostic } = this.options;
+		try {
+			for (const entry of await readdir(downloadsDirectory, { withFileTypes: true })) {
+				const version = entry.name.split("-", 2)[1];
+				if (!entry.isFile() || !version || !STABLE_VERSION.test(version)) continue;
+				const name = this.target!.fileName(version);
+				if (
+					(entry.name === name || entry.name === `${name}.part`) &&
+					compareStableVersions(version, currentVersion) <= 0
+				) {
+					await rm(join(downloadsDirectory, entry.name), { force: true });
+				}
+			}
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+				onDiagnostic?.(`Update cache cleanup failed: ${String(error)}`);
+		}
+	}
+
+	private async downloadAvailable(manifest: UpdateManifest): Promise<void> {
+		const destination = this.destination(manifest);
 		const partial = `${destination}.part`;
 		try {
 			await mkdir(this.options.downloadsDirectory, { recursive: true });
-			if (!(await verifiedFile(destination, manifest))) {
-				await rm(destination, { force: true });
-				await rm(partial, { force: true });
-				await this.download(manifest, partial);
-				await rename(partial, destination);
-			}
-			if (!(await verifiedFile(destination, manifest))) {
-				throw new Error("Downloaded update failed verification");
-			}
+			await this.download(manifest, partial);
+			await rename(partial, destination);
 			this.manifest = manifest;
 			this.downloadedPath = destination;
-			this.setState({
-				status: "ready",
-				version: manifest.version,
-				releaseNotes: manifest.releaseNotes,
-			});
-			await this.openDownloadedPath(destination);
+			this.setReady(manifest);
 		} catch (error) {
 			await rm(partial, { force: true }).catch(() => undefined);
 			this.downloadedPath = undefined;
@@ -322,6 +354,15 @@ export class DesktopUpdater {
 			this.options.onDiagnostic?.("Update download failed");
 			throw error;
 		}
+	}
+
+	private setReady({ version, releaseNotes }: UpdateManifest): void {
+		this.setState({
+			status: "ready",
+			version,
+			releaseNotes,
+			...(this.options.openInstaller && { openInstaller: true }),
+		});
 	}
 
 	private async download(manifest: UpdateManifest, partial: string): Promise<void> {
@@ -371,11 +412,6 @@ export class DesktopUpdater {
 		if (received !== manifest.artifact.size || hash.digest("hex") !== manifest.artifact.sha256) {
 			throw new Error("Downloaded update failed verification");
 		}
-	}
-
-	private async openDownloadedPath(path: string): Promise<void> {
-		const error = await this.options.openPath(path);
-		if (error) throw new Error(error);
 	}
 
 	private setState(state: DesktopUpdateState): void {

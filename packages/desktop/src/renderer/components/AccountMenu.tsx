@@ -6,6 +6,7 @@ import { ArrowsClockwise, CaretDown, GearSix } from "../icons.tsx";
 import { useProfileIdentity } from "../profile-identity.ts";
 import { iconSize } from "../ui/icon-size.ts";
 import { ReleaseNotesDialog } from "./ReleaseNotesDialog.tsx";
+import { UpdateDownloadProgress } from "./UpdateDownloadProgress.tsx";
 
 const NO_UPDATE: DesktopUpdateState = { status: "unavailable" };
 
@@ -36,6 +37,8 @@ export const AccountMenu = memo(function AccountMenu({
 	const menuId = useId();
 	const checking = updateState.status === "checking" || (checkingUpdate && updateState.status === "unavailable");
 	const downloading = updateState.status === "downloading";
+	const applying = updateState.status === "applying";
+	const updateBusy = checking || downloading || applying;
 	const hasUpdate = updateState.status === "available" || updateState.status === "ready";
 	const updateDetail = checking
 		? t("Checking for updates")
@@ -44,8 +47,17 @@ export const AccountMenu = memo(function AccountMenu({
 			: updateState.status === "available"
 				? t("Version {{version}} available", { version: updateState.version })
 				: updateState.status === "ready"
-					? `${t("Open installer")} · ${updateState.version}`
-					: null;
+					? updateState.version
+					: applying
+						? t("Applying update…")
+						: null;
+	const updateLabel = downloading
+		? t("Update download progress")
+		: applying
+			? t("Applying update…")
+			: updateState.status === "ready"
+				? t(updateState.openInstaller ? "Open installer" : "Restart and apply")
+				: t(hasUpdate ? "Update" : "Get updates");
 	const updateAction = (hasUpdate ? onUpdate : undefined) ?? onCheckUpdate;
 	const description = [notificationsUnread ? t("Unread notifications") : null, updateDetail]
 		.filter(Boolean)
@@ -57,7 +69,12 @@ export const AccountMenu = memo(function AccountMenu({
 	}, []);
 	const openNotifications = useCallback(() => closeMenu(), [closeMenu]);
 	const menuItems = useCallback(
-		() => Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []),
+		() =>
+			Array.from(
+				menuRef.current?.querySelectorAll<HTMLButtonElement>(
+					'[role="menuitem"]:not(:disabled):not([aria-disabled="true"])',
+				) ?? [],
+			),
 		[],
 	);
 	const focusEdge = useCallback(
@@ -93,7 +110,8 @@ export const AccountMenu = memo(function AccountMenu({
 		<div
 			className="account-menu"
 			onBlurCapture={(event) => {
-				if (open && !event.currentTarget.contains(event.relatedTarget as Node | null)) closeMenu();
+				// An Electron dialog can take focus without moving it to another page element.
+				if (open && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) closeMenu();
 			}}
 			ref={rootRef}
 		>
@@ -123,6 +141,10 @@ export const AccountMenu = memo(function AccountMenu({
 					event.preventDefault();
 					const items = menuItems();
 					const index = items.indexOf(document.activeElement as HTMLButtonElement);
+					if (index === -1) {
+						focusEdge(delta > 0 ? "first" : "last");
+						return;
+					}
 					items[(index + delta + items.length) % items.length]?.focus();
 				}}
 				ref={menuRef}
@@ -152,26 +174,29 @@ export const AccountMenu = memo(function AccountMenu({
 				)}
 				{updateAction && (
 					<button
-						aria-busy={checking || downloading}
+						aria-busy={checking || applying}
 						aria-description={updateDetail ?? undefined}
-						aria-label={t("Get updates")}
+						aria-disabled={updateBusy}
+						aria-label={updateLabel}
 						className="account-menu-item account-update-check"
-						disabled={checking || downloading}
-						onClick={() => {
-							closeMenu(true);
-							updateAction();
-						}}
+						onClick={updateBusy ? undefined : updateAction}
 						role="menuitem"
 						title={updateDetail ?? undefined}
 						type="button"
 					>
 						<ArrowsClockwise
 							aria-hidden="true"
-							className={checking || downloading ? "is-spinning" : undefined}
+							className={checking || applying ? "is-spinning" : undefined}
 							size={iconSize.lg}
 						/>
-						<span className="account-menu-item-label">{t("Get updates")}</span>
-						{updateDetail && <span className="account-menu-item-detail">{updateDetail}</span>}
+						{downloading ? (
+							<UpdateDownloadProgress progress={updateState.progress} />
+						) : (
+							<>
+								<span className="account-menu-item-label">{updateLabel}</span>
+								{updateDetail && !applying && <span className="account-menu-item-detail">{updateDetail}</span>}
+							</>
+						)}
 					</button>
 				)}
 			</div>

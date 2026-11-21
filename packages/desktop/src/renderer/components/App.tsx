@@ -330,8 +330,10 @@ export function App({ api, store, startupWarnings }: AppProps) {
 	const reportError = useCallback((cause: unknown) => {
 		setError(cause instanceof Error ? cause.message : "Metis could not complete the request.");
 	}, []);
-	const { updateNotice, setUpdateNotice, checkingUpdate, updateState, checkDesktopUpdate, startDesktopUpdate } =
-		useDesktopUpdate(api, reportError);
+	const { updateNotice, setUpdateNotice, desktopUpdate, checkDesktopUpdate, startDesktopUpdate } = useDesktopUpdate(
+		api,
+		reportError,
+	);
 	const clearError = useCallback(() => {
 		setError(null);
 		workspaceWorkflow.dismissFailure();
@@ -1755,7 +1757,7 @@ export function App({ api, store, startupWarnings }: AppProps) {
 							onSettings={openSettings}
 							onUpdate={startDesktopUpdate}
 							onCheckUpdate={checkDesktopUpdate}
-							checkingUpdate={checkingUpdate}
+							checkingUpdate={desktopUpdate.checking}
 							onSkills={openSkillsDestination}
 							onSchedules={openSchedulesDestination}
 							onOpenSchedule={openSchedule}
@@ -1764,7 +1766,7 @@ export function App({ api, store, startupWarnings }: AppProps) {
 							scheduleTasks={sidebarScheduleTasks}
 							selectedScheduleTaskId={selectedScheduleTaskId}
 							state={sidebarState}
-							updateState={updateState}
+							updateState={desktopUpdate.state}
 							width={sessionSidebarWidth}
 							workspace={sidebarWorkspace}
 						/>
@@ -1922,6 +1924,7 @@ export function App({ api, store, startupWarnings }: AppProps) {
 				{settingsOpen ? (
 					<SettingsDialog
 						api={api}
+						desktopUpdate={desktopUpdate}
 						workMode={mode}
 						onWorkModeChange={changeMode}
 						generalPreferences={generalPreferences}

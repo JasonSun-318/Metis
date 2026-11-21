@@ -282,6 +282,12 @@ if (process.platform === "darwin") {
 		);
 	await access(helper);
 	if (((await lstat(helper)).mode & 0o111) === 0) throw new Error("Packaged terminal spawn-helper is not executable");
+	const updater = path.join(resourcesRoot, "metis-update-helper");
+	const architecture = spawnSync("/usr/bin/lipo", ["-archs", updater], { encoding: "utf8" });
+	const expectedMachArch = expectedArch === "x64" ? "x86_64" : expectedArch;
+	if (architecture.status !== 0 || architecture.stdout.trim() !== expectedMachArch || ((await lstat(updater)).mode & 0o111) === 0) {
+		throw new Error(`Packaged update helper must be executable for ${expectedMachArch}: ${architecture.stderr}`);
+	}
 }
 
 if (process.platform === "darwin" || process.platform === "win32") {

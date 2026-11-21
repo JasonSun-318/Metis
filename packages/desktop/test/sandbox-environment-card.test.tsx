@@ -4,8 +4,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SandboxEnvironmentCard } from "../src/renderer/components/SandboxEnvironmentCard.tsx";
+import { useDesktopUpdate } from "../src/renderer/hooks/use-desktop-update.ts";
 import { setLocale } from "../src/renderer/i18n.ts";
-import type { MetisDesktopApi } from "../src/shared/desktop-api.ts";
+import type { DesktopUpdateState, MetisDesktopApi } from "../src/shared/desktop-api.ts";
 
 const checkedAt = "2026-10-29T08:00:00.000Z";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -44,8 +45,10 @@ function apiStub(overrides: Record<string, unknown> = {}) {
 		getPermissionSandboxHealth: vi.fn().mockResolvedValue(readinessReport()),
 		runPermissionSandboxSelfTest: vi.fn(),
 		installWorkspaceSandbox: vi.fn().mockResolvedValue("installed"),
+		getUpdateState: vi.fn().mockResolvedValue({ status: "unavailable" }),
 		checkForUpdate: vi.fn(),
 		startUpdate: vi.fn().mockResolvedValue(undefined),
+		applyUpdate: vi.fn().mockResolvedValue(undefined),
 		subscribeUpdate: vi.fn(() => () => {}),
 		...overrides,
 	};
@@ -53,6 +56,10 @@ function apiStub(overrides: Record<string, unknown> = {}) {
 }
 
 function render(api: MetisDesktopApi, serverReady = true) {
+	function Fixture() {
+		const { desktopUpdate } = useDesktopUpdate(api, () => {});
+		return <SandboxEnvironmentCard api={api} desktopUpdate={desktopUpdate} serverReady={serverReady} />;
+	}
 	const container = document.createElement("div");
 	document.body.append(container);
 	const root = createRoot(container);
@@ -60,7 +67,7 @@ function render(api: MetisDesktopApi, serverReady = true) {
 		container,
 		root,
 		async mount() {
-			await act(async () => root.render(<SandboxEnvironmentCard api={api} serverReady={serverReady} />));
+			await act(async () => root.render(<Fixture />));
 			await flush();
 		},
 	};
@@ -306,6 +313,8 @@ describe("SandboxEnvironmentCard", () => {
 	});
 
 	it("checks for a real app update and only then offers the download action", async () => {
+		const available: DesktopUpdateState = { status: "available", version: "9.9.9", releaseNotes: "Notes" };
+		let onUpdate: (state: DesktopUpdateState) => void;
 		const api = apiStub({
 			getPermissionSandboxHealth: vi.fn().mockResolvedValue(
 				readinessReport({
@@ -319,21 +328,28 @@ describe("SandboxEnvironmentCard", () => {
 					recoveryActions: ["check-app-update"],
 				}),
 			),
-			checkForUpdate: vi.fn().mockResolvedValue({ status: "available", version: "9.9.9", releaseNotes: "Notes" }),
+			subscribeUpdate: vi.fn((listener: typeof onUpdate) => {
+				onUpdate = listener;
+				return () => {};
+			}),
+			checkForUpdate: vi.fn(async () => {
+				onUpdate(available);
+				return available;
+			}),
 		});
 		const { container, mount: start } = mount(api);
 		await start();
 
-		expect(button(container, "Download and open update")).toBeNull();
+		expect(button(container, "Update")).toBeNull();
 		await act(async () => button(container, "Check for app update")?.click());
 		await flush();
 
 		expect(container.textContent).toContain("Version 9.9.9 is available.");
-		await act(async () => button(container, "Download and open update")?.click());
+		await act(async () => button(container, "Update")?.click());
 		await flush();
 
 		expect(api.subscribeUpdate).toHaveBeenCalledOnce();
 		expect(api.startUpdate).toHaveBeenCalledOnce();
-		expect(container.textContent).toContain("The update installer was opened.");
+		expect(api.applyUpdate).not.toHaveBeenCalled();
 	});
 });

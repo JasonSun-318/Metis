@@ -152,6 +152,30 @@ async function stageRipgrepRuntime(buildPath: string, platform: string, arch: st
 	if (platformTag !== "win32") await chmod(target, 0o755);
 }
 
+async function stageMacUpdateHelper(buildPath: string, platform: string, arch: string): Promise<void> {
+	if (platform !== "darwin") return;
+	const targetArch = arch === "x64" ? "x86_64" : arch;
+	await new Promise<void>((resolve, reject) => {
+		const child = spawn(
+			"/usr/bin/swiftc",
+			[
+				"-O",
+				"-target",
+				`${targetArch}-apple-macos12.0`,
+				path.join(desktopRoot, "installer", "macos", "update-helper.swift"),
+				"-o",
+				path.join(path.dirname(buildPath), "metis-update-helper"),
+			],
+			{ stdio: "inherit" },
+		);
+		child.once("error", reject);
+		child.once("close", (code) => {
+			if (code === 0) resolve();
+			else reject(new Error(`macOS update helper compilation failed (${code})`));
+		});
+	});
+}
+
 async function signNativeToolRuntime(buildPath: string, platform: string, arch: string): Promise<void> {
 	if (platform !== "darwin" && platform !== "mas") return;
 	const directory = path.join(
@@ -222,6 +246,7 @@ const config: ForgeConfig = {
 				cp(appServerRuntime, target, { recursive: true, verbatimSymlinks: true }),
 				stageNodePtyRuntime(buildPath, platform, arch),
 				stageRipgrepRuntime(buildPath, platform, arch),
+				stageMacUpdateHelper(buildPath, platform, arch),
 			]);
 			await signNativeToolRuntime(buildPath, platform, arch);
 		},

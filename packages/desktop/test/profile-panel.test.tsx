@@ -238,6 +238,8 @@ describe("AccountMenu", () => {
 		await act(async () => refresh.click());
 		expect(onCheckUpdate).toHaveBeenCalledOnce();
 		expect(onSettings).not.toHaveBeenCalled();
+		expect(button(container, "Metis User").getAttribute("aria-expanded")).toBe("true");
+		await act(async () => document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })));
 		expect(button(container, "Metis User").getAttribute("aria-expanded")).toBe("false");
 		await act(async () => root.unmount());
 	});
@@ -267,10 +269,18 @@ describe("AccountMenu", () => {
 			),
 		);
 		await act(async () => button(container, "Metis User").click());
-		const update = button(container, "Get updates");
+		const label =
+			updateState.status === "ready"
+				? "Restart and apply"
+				: updateState.status === "available"
+					? "Update"
+					: updateState.status === "downloading"
+						? "Update download progress"
+						: "Get updates";
+		const update = button(container, label);
 		const busy = updateState.status === "checking" || updateState.status === "downloading";
-		expect(update.disabled).toBe(busy);
-		if (updateState.status === "downloading") expect(update.textContent).toContain("42%");
+		expect(update.getAttribute("aria-disabled")).toBe(String(busy));
+		if (updateState.status === "downloading") expect(update.querySelector("progress")?.value).toBe(42);
 		if (updateState.status === "available" || updateState.status === "ready")
 			expect(update.textContent).toContain("0.82.0");
 		await act(async () => update.click());

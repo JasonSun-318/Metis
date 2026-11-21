@@ -137,13 +137,14 @@ test("packaged build executes manual update check through real IPC", async ({}, 
 		await accountTrigger.click();
 		const checkButton = page.locator(".account-update-check");
 		await expect(checkButton).toHaveAttribute("role", "menuitem");
-		await expect(checkButton).toHaveAttribute("aria-label", /^(获取更新|Get updates)$/u);
 		await expect(checkButton).toBeVisible({ timeout: 15_000 });
-		await expect(checkButton).toBeEnabled();
+		await expect(checkButton).toBeEnabled({ timeout: 20_000 });
 
 		const previousUpdateState = await page.evaluate(() =>
 			(globalThis as unknown as { metis: MetisDesktopApi }).metis.getUpdateState(),
 		);
+		test.skip(previousUpdateState.status !== "unavailable", "The account menu already has a pending update.");
+		await expect(checkButton).toHaveAttribute("aria-label", /^(获取更新|Get updates)$/u);
 
 		// Observe the complete busy transition, including checks faster than polling.
 		await checkButton.evaluate((button) => {
@@ -158,8 +159,9 @@ test("packaged build executes manual update check through real IPC", async ({}, 
 			observer.observe(button, { attributes: true, attributeFilter: ["aria-busy"], attributeOldValue: true });
 		});
 		await checkButton.click();
+		await expect(accountTrigger).toHaveAttribute("aria-expanded", "true");
 		await expect(checkButton).toHaveAttribute("data-observed-busy", "true");
-		await expect(checkButton).toHaveAttribute("aria-busy", "false", { timeout: 20_000 });
+		await expect(checkButton).toBeEnabled({ timeout: 45_000 });
 
 		// 5. Query and record the real IPC result from main updater
 		const updateState = await page.evaluate(async () => {
@@ -174,7 +176,7 @@ test("packaged build executes manual update check through real IPC", async ({}, 
 
 		// Exercise real IPC without treating CDN reachability as an application
 		// invariant: offline checks must preserve state and recover the menu too.
-		expect(["available", "unavailable"]).toContain(updateState.status);
+		expect(["available", "ready", "unavailable"]).toContain(updateState.status);
 		const toast = page.locator(".system-notice");
 		await expect(page.locator(".sidebar-update-notice, .sidebar-update-button")).toHaveCount(0);
 		if ((await toast.count()) > 0 && (await toast.getAttribute("data-tone")) === "error") {
@@ -183,11 +185,9 @@ test("packaged build executes manual update check through real IPC", async ({}, 
 				/^(检查更新失败检查更新失败，请检查网络后重试。|Update check failedCould not check for updates\. Check your connection and try again\.)$/u,
 			);
 			expect(updateState).toEqual(previousUpdateState);
-			if ((await accountTrigger.getAttribute("aria-expanded")) !== "true") await accountTrigger.click();
 			await expect(checkButton).toBeEnabled();
 			await expect(checkButton).toHaveAttribute("aria-busy", "false");
-		} else if (updateState.status === "available") {
-			if ((await accountTrigger.getAttribute("aria-expanded")) !== "true") await accountTrigger.click();
+		} else if (updateState.status === "available" || updateState.status === "ready") {
 			await expect(checkButton).toBeVisible();
 			await expect(checkButton).toContainText(updateState.version);
 			await expect(checkButton).toBeEnabled();

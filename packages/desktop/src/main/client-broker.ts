@@ -86,7 +86,8 @@ interface BrokerSupervisor {
 interface BrokerUpdater {
 	view(): DesktopUpdateState;
 	checkForUpdate(): Promise<DesktopUpdateState>;
-	downloadAndOpen(): Promise<void>;
+	downloadUpdate(): Promise<void>;
+	applyUpdate(): Promise<void>;
 }
 
 interface ClientBrokerOptions {
@@ -314,7 +315,10 @@ export class ClientBroker {
 			checkForUpdate: async () => {
 				throw new Error("Update checks are unavailable in this build");
 			},
-			downloadAndOpen: async () => {
+			applyUpdate: async () => {
+				throw new Error("Desktop updates are not supported in this build");
+			},
+			downloadUpdate: async () => {
 				throw new Error("Desktop updates are unavailable");
 			},
 		};
@@ -724,8 +728,9 @@ export class ClientBroker {
 		this.register(DESKTOP_IPC_CHANNELS.getUpdateState, 0, async () => this.updater.view());
 		this.register(DESKTOP_IPC_CHANNELS.checkForUpdate, 0, async () => this.updater.checkForUpdate());
 		this.register(DESKTOP_IPC_CHANNELS.startUpdate, 0, async () => {
-			await this.updater.downloadAndOpen();
+			await this.updater.downloadUpdate();
 		});
+		this.register(DESKTOP_IPC_CHANNELS.applyUpdate, 0, async () => this.updater.applyUpdate());
 		this.register(DESKTOP_IPC_CHANNELS.installWorkspaceSandbox, 0, async () => this.installWorkspaceSandbox());
 		this.register(DESKTOP_IPC_CHANNELS.subscribe, 0, async () => {
 			this.ownerSubscribed = true;

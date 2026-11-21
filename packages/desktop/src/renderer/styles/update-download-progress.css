@@ -1,0 +1,2 @@
+.update-download-progress { display: flex; align-items: center; gap: var(--space-8); color: var(--muted); font-size: var(--font-size-2xs); font-variant-numeric: tabular-nums; }
+.update-download-progress progress { flex: 1; min-width: 0; max-width: 160px; height: 6px; accent-color: var(--accent); }

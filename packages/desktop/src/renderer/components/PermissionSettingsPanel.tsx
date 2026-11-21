@@ -9,6 +9,7 @@ import type {
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MetisDesktopApi } from "../../shared/desktop-api.ts";
+import type { DesktopUpdateControls } from "../hooks/use-desktop-update.ts";
 import { Browser, Info } from "../icons.tsx";
 import { cachedSettingsView, rememberSettingsView, useDelayedLoading } from "../settings-async.ts";
 import { iconSize } from "../ui/icon-size.ts";
@@ -79,12 +80,14 @@ function groupHasRule(group: RememberedGroup, ruleId: string): boolean {
 /** 权限设置页：全局命令规则、Auto 审批、执行环境与全局记住的授权。 */
 export function PermissionSettingsPanel({
 	api,
+	desktopUpdate,
 	focusRuleId,
 	focusRuleScope,
 	onOpenBrowserSettings,
 	serverReady,
 }: {
 	readonly api: MetisDesktopApi;
+	readonly desktopUpdate?: DesktopUpdateControls;
 	readonly focusRuleId?: string;
 	readonly focusRuleScope?: string;
 	readonly onOpenBrowserSettings?: () => void;
@@ -369,7 +372,7 @@ export function PermissionSettingsPanel({
 			</section>
 
 			<section className="settings-section permission-execution-environment">
-				<SandboxEnvironmentCard api={api} serverReady={serverReady} />
+				<SandboxEnvironmentCard api={api} desktopUpdate={desktopUpdate} serverReady={serverReady} />
 				<div className="permission-browser-link">
 					<Info aria-hidden="true" size={iconSize.lg} />
 					<span>{t("Browser actions are managed by the browser confirmation flow.")}</span>
