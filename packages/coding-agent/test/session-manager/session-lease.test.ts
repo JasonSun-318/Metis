@@ -12,7 +12,7 @@ import {
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -408,6 +408,17 @@ describe("SessionLease", () => {
 
 		const lease = SessionLease.acquire(sessionFile, { heartbeatIntervalMs: 0 });
 		lease.close();
+	});
+
+	it.runIf(process.platform === "win32")("reclaims a lease when Windows confirms its PID was reused", async () => {
+		const child = await spawnLeaseChild(createSessionFile());
+		const sessionFile = createSessionFile();
+		const previousOwner = identity({ pid: child.pid, hostname: hostname(), bootId: "unknown" });
+		SessionLease.acquire(sessionFile, options(previousOwner));
+
+		const lease = SessionLease.acquire(sessionFile, { heartbeatIntervalMs: 0 });
+		lease.close();
+		expect(inspectSessionLease(sessionFile)).toBe("free");
 	});
 
 	it("reclaims a prior-boot owner without trusting PID liveness", () => {

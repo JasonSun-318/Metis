@@ -17,6 +17,8 @@ import { errorCode } from "./error-code.ts";
 const UNKNOWN_BOOT_ID = "unknown";
 const PROCESS_START_TOLERANCE_MS = 2_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
+// Windows VMs can take longer to return the start time of a live PID.
+const WINDOWS_PROCESS_PROBE_TIMEOUT_MS = 10_000;
 
 export interface LeaseProcessIdentity {
 	pid: number;
@@ -144,7 +146,7 @@ function inspectProcess(pid: number): LeaseProcessInspection {
 							"-Command",
 							`(Get-Process -Id ${pid}).StartTime.ToUniversalTime().ToString('o')`,
 						],
-						{ encoding: "utf8", timeout: 2_000, windowsHide: true },
+						{ encoding: "utf8", timeout: WINDOWS_PROCESS_PROBE_TIMEOUT_MS, windowsHide: true },
 					).trim()
 				: execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
 						encoding: "utf8",
