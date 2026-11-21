@@ -3,13 +3,13 @@ import { spawn } from "node:child_process";
 import { access, chmod, cp, mkdir, rm } from "node:fs/promises";
 import { type FuseConfig, FuseV1Options, FuseVersion, flipFuses } from "@electron/fuses";
 import { MakerDMG, type MakerDMGConfig } from "@electron-forge/maker-dmg";
-import { MakerSquirrel } from "@electron-forge/maker-squirrel";
 import { MakerZIP } from "@electron-forge/maker-zip";
 import { AutoUnpackNativesPlugin } from "@electron-forge/plugin-auto-unpack-natives";
 import { namedHookWithTaskFn, PluginBase } from "@electron-forge/plugin-base";
 import { WebpackPlugin } from "@electron-forge/plugin-webpack";
 import type { ForgeConfig, ForgeMultiHookMap } from "@electron-forge/shared-types";
 import { isSignedBundledNativeTool, signBundledNativeTools } from "./scripts/native-tool-signing.ts";
+import { MakerWindowsInstaller } from "./scripts/make-windows-installer.ts";
 
 /** Forge 7's published fuse plugin still peers on fuses v1; Electron 43 needs v2's ninth fuse. */
 class CompleteFusesPlugin extends PluginBase<FuseConfig> {
@@ -227,16 +227,7 @@ const config: ForgeConfig = {
 		},
 	},
 	makers: [
-		// An explicit unscoped name is required: electron-winstaller builds the
-		// nuspec path from `name`, and a scoped name (@metis/desktop) turns the
-		// slash into a directory separator on Windows, failing with ENOENT.
-		// `authors` is required because nuget refuses to pack a nuspec without it.
-		new MakerSquirrel({
-			windowsSign,
-			name: "Metis",
-			authors: "Metis",
-			setupIcon: path.join(desktopRoot, "assets", "metis.ico"),
-		}),
+		new MakerWindowsInstaller({ signing: windowsSign }),
 		new MakerZIP({}),
 		// APFS avoids appdmg's legacy `bless --openfolder` path, which fails when
 		// an x64 Node process runs under Rosetta on Apple Silicon.

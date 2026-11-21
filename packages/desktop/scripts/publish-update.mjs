@@ -220,7 +220,7 @@ async function findWindowsInstaller(version, arch) {
 		desktopRoot,
 		"out",
 		"make",
-		"squirrel.windows",
+		"nsis.windows",
 		arch,
 		`Metis-${version} Setup.exe`,
 	);

@@ -15,7 +15,6 @@ import {
 	shell,
 	utilityProcess,
 } from "electron";
-import squirrelStartup from "electron-squirrel-startup";
 import {
 	DESKTOP_EVENT_CHANNEL,
 	DESKTOP_FULLSCREEN_CHANNEL,
@@ -375,7 +374,7 @@ async function launch(): Promise<void> {
 }
 
 const singleInstance = process.platform === "win32" || process.platform === "darwin";
-if (squirrelStartup || (singleInstance && !app.requestSingleInstanceLock())) {
+if (singleInstance && !app.requestSingleInstanceLock()) {
 	app.quit();
 } else {
 	// Register before any `await` so launches racing the cold start are captured.

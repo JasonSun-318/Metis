@@ -127,7 +127,6 @@ vi.mock("electron", () => ({
 	utilityProcess: { fork: vi.fn() },
 }));
 
-vi.mock("electron-squirrel-startup", () => ({ default: false }));
 vi.mock("../src/main/app-protocol-scheme.ts", () => ({
 	installAppProtocol: vi.fn(),
 	registerAppScheme: vi.fn(),
