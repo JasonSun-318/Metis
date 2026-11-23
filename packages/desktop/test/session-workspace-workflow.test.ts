@@ -30,6 +30,15 @@ function summary(sessionId: string, userSelectedCwd = false, unread = false): Se
 	};
 }
 
+function botSummary(sessionId: string): SessionSummary {
+	return {
+		...summary(sessionId),
+		bot: { botId: `bot-${sessionId}`, kind: "main" },
+		useMemory: false,
+		contributeMemory: false,
+	};
+}
+
 function item(itemId: string, sessionId: string, text: string): ItemView {
 	return {
 		itemId,
@@ -166,6 +175,46 @@ describe("SessionWorkspaceWorkflow", () => {
 		await workflow.start();
 		expect(workflow.getSnapshot().mode).toBe("code");
 		expect(api.openSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: remembered.sessionId }));
+		workflow.dispose();
+	});
+
+	it("restores independent sessions for Work and Bot without changing presentation", async () => {
+		const work = summary("work-session", true);
+		const bot = botSummary("bot-session");
+		const sessions = [work, bot];
+		const { api, store, workflow } = harness(sessions);
+		store.setSessions({ sessions, nextAfterSessionId: null });
+		vi.mocked(api.openSession).mockImplementation(async ({ sessionId }) => ({
+			...snapshot(sessionId),
+			session: sessions.find((session) => session.sessionId === sessionId)!,
+		}));
+
+		await workflow.openVisibleSession(work.sessionId);
+		await workflow.selectMode("code");
+		await workflow.selectSpace("bot");
+		expect(workflow.getSnapshot()).toMatchObject({ space: "bot", mode: "code" });
+		expect(store.getSnapshot().activeSessionId).toBe(bot.sessionId);
+		await workflow.selectSpace("work");
+		expect(workflow.getSnapshot()).toMatchObject({ space: "work", mode: "code" });
+		expect(store.getSnapshot().activeSessionId).toBe(work.sessionId);
+		expect(localStorage.getItem("metis.activeSessionId.work")).toBe(work.sessionId);
+		expect(localStorage.getItem("metis.activeSessionId.bot")).toBe(bot.sessionId);
+		workflow.dispose();
+	});
+
+	it("bootstraps the remembered Bot instead of a visible Work session", async () => {
+		const work = summary("work-session", true);
+		const bot = botSummary("bot-session");
+		localStorage.setItem("metis.workspace-space.v1", "bot");
+		localStorage.setItem("metis.active-conversation.v1", work.sessionId);
+		const { api, store, workflow } = harness([work, bot]);
+		vi.mocked(api.openSession).mockResolvedValue({ ...snapshot(bot.sessionId), session: bot });
+
+		await workflow.start();
+
+		expect(workflow.getSnapshot()).toMatchObject({ space: "bot", bootstrapped: true });
+		expect(store.getSnapshot().activeSessionId).toBe(bot.sessionId);
+		expect(api.openSession).toHaveBeenCalledWith({ sessionId: bot.sessionId });
 		workflow.dispose();
 	});
 

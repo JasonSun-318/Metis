@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { build } from "esbuild";
+import { selectWorkMode } from "./work-mode.ts";
 
 test.use({ channel: "chrome" });
 let directory: string;
@@ -67,7 +68,7 @@ for (const theme of ["dark", "light"]) {
 		await expect(page.getByText("report.md", { exact: true })).toHaveCount(0);
 		const editor = page.locator("#composer-input");
 		await editor.fill("这份草稿在切换后仍然保留");
-		await page.getByRole("button", { name: "代码", exact: true }).click();
+		await selectWorkMode(page, "code");
 		await expect(page.locator(".conversation-column:visible")).toHaveAttribute("data-mode", "code");
 		await expect(editor).toHaveText("这份草稿在切换后仍然保留");
 		await expect(page.locator(".session-row")).toHaveCount(2);
@@ -80,7 +81,7 @@ for (const theme of ["dark", "light"]) {
 		const modes = page.getByRole("group", { name: "工作模式", exact: true });
 		await expect(modes.getByRole("button", { name: "代码开发" })).toHaveAttribute("aria-pressed", "true");
 		await modes.getByRole("button", { name: "日常工作" }).click();
-		await expect(page.locator(".mode-switch")).toHaveAttribute("data-mode", "chat");
+		await expect(page.locator(".mode-switch")).toHaveAttribute("data-mode", "work");
 		await page.screenshot({ path: info.outputPath(`${theme}-settings.png`) });
 		await page.setViewportSize({ width: 760, height: 740 });
 		expect(await modes.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
@@ -88,13 +89,13 @@ for (const theme of ["dark", "light"]) {
 		await page.getByRole("button", { name: "返回应用", exact: true }).click();
 		await expect(editor).toHaveText("这份草稿在切换后仍然保留");
 		await expect(page.getByText("report.md", { exact: true })).toHaveCount(0);
-		await page.getByRole("button", { name: "代码", exact: true }).click();
+		await selectWorkMode(page, "code");
 		await page.getByRole("button", { name: "新建任务", exact: true }).click();
 		await page.locator("#composer-input").fill("不选文件夹也可以开始");
 		await page.getByRole("button", { name: "发送消息", exact: true }).click();
 		await expect.poll(() => page.locator("body").getAttribute("data-created")).toBeTruthy();
 		const created = JSON.parse((await page.locator("body").getAttribute("data-created"))!);
-		expect(created.mode).toBe("chat");
+		expect(created.mode).toBeUndefined();
 		expect(created.cwd).toBeUndefined();
 		await expect(page.locator(".conversation-column:visible")).toHaveAttribute("data-mode", "code");
 		expect(errors).toEqual([]);

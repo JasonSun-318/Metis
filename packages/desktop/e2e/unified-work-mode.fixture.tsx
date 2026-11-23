@@ -156,6 +156,7 @@ const api = {
 	subscribeSchedule: async () => ({ snapshot: { serverEpoch: epoch, tasks: [], unreadCount: 0, cursor: 0 } }),
 	listSchedules: async () => ({ tasks: [], nextAfterTaskId: null, unreadCount: 0 }),
 	listSessions: async () => ({ sessions, nextAfterSessionId: null }),
+	listBots: async () => ({ bots: [] }),
 	listArchivedConversations: async () => ({ conversations: [], nextCursor: null }),
 	openSession: async ({ sessionId }: { sessionId: string }) => snapshot(sessionId),
 	subscribeSession: async ({ sessionId }: { sessionId: string }) => snapshot(sessionId),

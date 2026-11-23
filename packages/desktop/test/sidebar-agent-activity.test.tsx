@@ -67,8 +67,8 @@ it("keeps parent activity and status grouping aligned while rows move, without c
 	const workspace: ComponentProps<typeof SessionSidebar>["workspace"] = {
 		busy: false,
 		newTaskOpen: false,
-		mode: "chat",
-		onModeChange: vi.fn(),
+		space: "work",
+		onSpaceChange: vi.fn(),
 		onNewTask: vi.fn(),
 		onOpen: vi.fn(),
 		onDeleteSession: vi.fn(),
@@ -97,6 +97,7 @@ it("keeps parent activity and status grouping aligned while rows move, without c
 				onSettings={vi.fn()}
 				onUpdate={vi.fn()}
 				onSkills={vi.fn()}
+				onCreateBot={vi.fn()}
 				onSchedules={vi.fn()}
 				onOpenSchedule={vi.fn()}
 				onDeleteSchedule={vi.fn()}

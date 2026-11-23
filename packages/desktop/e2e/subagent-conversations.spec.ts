@@ -22,6 +22,7 @@ import {
 	upsertFixtureRole,
 	waitForModelRequest,
 } from "./subagent-conversations.fixture.ts";
+import { selectWorkMode } from "./work-mode.ts";
 
 const PROVIDER_ID = "subagentFixture";
 const MODEL_ID = "subagent-fixture";
@@ -565,7 +566,7 @@ for (const mode of ["chat", "code"] as const) {
 			if (mode === "chat") await page.evaluate(() => localStorage.setItem("metis.session-sidebar-width.v1", "232"));
 			await page.reload({ waitUntil: "domcontentloaded", timeout: 20_000 });
 			await waitForServerReady(page);
-			if (mode === "code") await page.getByRole("button", { name: "Code", exact: true }).click();
+			if (mode === "code") await selectWorkMode(page, "code");
 			await expect(page.locator(`[data-active-session-id="${parentId}"]`)).toBeVisible();
 			await openAgentConversation(page, alpha.name);
 			await expect(page.locator(`[data-agent-id="${alpha.agentId}"]`)).toBeVisible();
@@ -751,7 +752,7 @@ for (const mode of ["chat", "code"] as const) {
 			await expect(transcript.locator(".notice-error")).toHaveText(noticeText);
 			await page.reload({ waitUntil: "domcontentloaded" });
 			await waitForServerReady(page);
-			if (mode === "code") await page.getByRole("button", { name: "Code", exact: true }).click();
+			if (mode === "code") await selectWorkMode(page, "code");
 			await expect(page.locator(`[data-active-session-id="${sessionId}"]`)).toBeVisible();
 			await expect(transcript.locator(".notice-error")).toHaveText(noticeText);
 			await expect(transcript.locator("[data-transcript-answer]")).toHaveText("provider-recovery-complete");

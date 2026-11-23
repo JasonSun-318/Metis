@@ -16,6 +16,7 @@ import {
 	stopProcess,
 	waitForServerReady,
 } from "./packaged-app-harness.ts";
+import { selectWorkMode } from "./work-mode.ts";
 
 interface ProviderPayload {
 	readonly messages?: unknown[];
@@ -118,7 +119,7 @@ function sseText(text: string): string {
 }
 
 async function createCodeSession(page: Page, sessionId: string): Promise<void> {
-	await page.getByRole("button", { name: "Code", exact: true }).click();
+	await selectWorkMode(page, "code");
 	await page.keyboard.press("Escape");
 	await page.locator(".project-list .session-button").first().click();
 	await expect(page.locator(`[data-active-session-id="${sessionId}"]`)).toBeVisible();

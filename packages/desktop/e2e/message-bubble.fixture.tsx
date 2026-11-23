@@ -1,6 +1,10 @@
-import type { ItemView } from "@metis/app-protocol";
+import type { BotView, ItemView } from "@metis/app-protocol";
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { BotConversationHeader } from "../src/renderer/components/BotConversationHeader.tsx";
+import { BotCreateDialog } from "../src/renderer/components/BotCreateDialog.tsx";
+import { BotDirectoryContext } from "../src/renderer/components/BotDirectoryContext.tsx";
+import { BotSidebar, type BotSidebarPage } from "../src/renderer/components/BotSidebar.tsx";
 import { Transcript } from "../src/renderer/components/Transcript.tsx";
 import { setLocale } from "../src/renderer/i18n.ts";
 import type { WorkMode } from "../src/renderer/work-mode.ts";
@@ -22,10 +26,23 @@ const longText = [
 ].join("\n");
 const codeLine = `printf '${"unbroken_code_token_".repeat(24)}'`;
 const shortText = "短消息 hello";
+const fixtureBot: BotView = {
+	botId: "11111111-1111-4111-8111-111111111111",
+	name: "popcorn",
+	description: "Jason 的产品经理",
+	systemPrompt: "先对齐目标，再给出清晰、可验证的产品方案。",
+	appearance: { shape: "pebble", color: "#705cff" },
+	mainSessionId: "11111111-1111-4111-8111-111111111111",
+	createdAt: "2026-10-25T00:00:00Z",
+	updatedAt: "2026-10-25T00:00:00Z",
+};
 
 function Conversation({ owner }: { readonly owner: "main" | "agent" }) {
 	const agent = owner !== "main";
 	const [copied, setCopied] = useState("");
+	const [profileOpen, setProfileOpen] = useState(false);
+	const [profilePage, setProfilePage] = useState<BotSidebarPage>("overview");
+	const showBot = owner === "main" && params.get("bots") === "1";
 	const sessionId = agent ? "22222222-2222-4222-8222-222222222222" : "11111111-1111-4111-8111-111111111111";
 	const base = { sessionId, state: "completed" as const, createdAt: "2026-10-25T00:00:00Z" };
 	const items: ItemView[] = [
@@ -53,26 +70,56 @@ function Conversation({ owner }: { readonly owner: "main" | "agent" }) {
 		},
 	];
 	return (
-		<div
-			className={`fixture-conversation conversation-column${agent ? " agent-conversation" : ""}`}
-			data-owner={owner}
-			data-copied-text={copied}
-			data-source-text={longText}
-			data-code-line={codeLine}
+		<BotDirectoryContext.Provider
+			value={{
+				botsById: new Map([[fixtureBot.botId, fixtureBot]]),
+				onOpenProfile: () => {
+					setProfilePage("overview");
+					setProfileOpen(true);
+				},
+				onUpdateBot: async () => {
+					throw new Error("Profile editing is outside this fixture.");
+				},
+			}}
 		>
-			<header className={agent ? "agent-conversation-header" : "fixture-header"}>
-				{agent ? "Child agent conversation" : "Main conversation"} · {mode}
-			</header>
-			<Transcript
-				appearance={mode}
-				hasOlder={false}
-				loadingOlder={false}
-				itemIds={items.map((item) => item.itemId)}
-				itemsById={new Map(items.map((item) => [item.itemId, item]))}
-				onLoadOlder={async () => undefined}
-				onCopy={setCopied}
-			/>
-		</div>
+			<div
+				className={`fixture-conversation conversation-column${agent ? " agent-conversation" : ""}${showBot && profileOpen ? " has-bot-sidebar" : ""}`}
+				data-owner={owner}
+				data-copied-text={copied}
+				data-source-text={longText}
+				data-code-line={codeLine}
+			>
+				<div className="fixture-conversation-content">
+					{showBot ? (
+						<BotConversationHeader bot={fixtureBot} />
+					) : (
+						<header className={agent ? "agent-conversation-header" : "fixture-header"}>
+							{agent ? "Child agent conversation" : "Main conversation"} · {mode}
+						</header>
+					)}
+					<Transcript
+						bot={showBot ? fixtureBot : undefined}
+						appearance={mode}
+						hasOlder={false}
+						loadingOlder={false}
+						itemIds={items.map((item) => item.itemId)}
+						itemsById={new Map(items.map((item) => [item.itemId, item]))}
+						onLoadOlder={async () => undefined}
+						onCopy={setCopied}
+					/>
+				</div>
+				{showBot && profileOpen && (
+					<BotSidebar
+						bot={fixtureBot}
+						onNavigate={setProfilePage}
+						onSave={async () => {
+							throw new Error("Profile saving is outside this fixture.");
+						}}
+						page={profilePage}
+					/>
+				)}
+			</div>
+		</BotDirectoryContext.Provider>
 	);
 }
 
@@ -81,6 +128,9 @@ createRoot(document.getElementById("root")!).render(
 		<main className="fixture-grid">
 			<Conversation owner="main" />
 			<Conversation owner="agent" />
+			{params.get("create") === "1" && (
+				<BotCreateDialog onClose={() => undefined} onCreate={async () => undefined} />
+			)}
 		</main>
 	</StrictMode>,
 );

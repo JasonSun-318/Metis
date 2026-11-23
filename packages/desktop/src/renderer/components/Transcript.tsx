@@ -1,4 +1,11 @@
-import type { ItemView, PlanView, RetryStatusView, SessionDeliveredFileView, TurnView } from "@metis/app-protocol";
+import type {
+	BotView,
+	ItemView,
+	PlanView,
+	RetryStatusView,
+	SessionDeliveredFileView,
+	TurnView,
+} from "@metis/app-protocol";
 import type { BotComposerInteraction } from "@metis/bot";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -23,6 +30,7 @@ import { TranscriptTurn } from "./TranscriptTurn.tsx";
 import { buildTurnPresentation, isInternalAgentCoordinationItem, messageText } from "./transcript-turn-model.ts";
 
 interface TranscriptProps {
+	readonly bot?: BotView;
 	readonly interactions?: ConversationInteractions;
 	readonly quoteSessionId?: string;
 	readonly showNavigation?: boolean;
@@ -113,6 +121,7 @@ function transcriptRows(
 }
 
 export function Transcript({
+	bot,
 	interactions,
 	quoteSessionId,
 	showNavigation = false,
@@ -761,6 +770,7 @@ export function Transcript({
 										style={{ transform: `translateY(${row.start}px)` }}
 									>
 										<SessionBotPresence
+											bot={bot}
 											items={botItems}
 											running={botRunning}
 											interaction={composerInteraction}
@@ -815,7 +825,7 @@ export function Transcript({
 										compaction
 											? "transcript-compaction-row"
 											: appearance === "chat"
-												? "transcript-turn"
+												? `transcript-turn${bot ? " bot-transcript-turn" : ""}`
 												: "code-transcript-turn"
 									}
 									data-index={row.index}
@@ -833,6 +843,7 @@ export function Transcript({
 										</div>
 									) : appearance === "chat" ? (
 										<TranscriptTurn
+											bot={bot}
 											items={items}
 											onJumpToQuote={jumpToQuote}
 											onCopy={onCopy}

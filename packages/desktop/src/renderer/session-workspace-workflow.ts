@@ -3,7 +3,7 @@ import { RPC_ERROR_CODES as ERROR_CODES } from "@metis/app-protocol";
 import type { DesktopApiEvent, MetisDesktopApi, SupervisorView } from "../shared/desktop-api.ts";
 import { type ConversationSubmission, composerPayload, composerRequestKey } from "./composer-submission.ts";
 import { rpcErrorCode, shouldReuseMutationRequest } from "./rpc-error.ts";
-import type { ProjectDeletePreview } from "./session-groups.ts";
+import { isProjectSession, type ProjectDeletePreview } from "./session-groups.ts";
 import { acquireAgentCatalog } from "./store/agent-catalog-store.ts";
 import type { AppStore, AppStoreSnapshot } from "./store/app-store.ts";
 import {
@@ -18,6 +18,12 @@ import { loadSessionGroupingPreferences, saveSessionGroupingPreferences } from "
 import { loadSessionPins, saveSessionPins, setSessionPinned } from "./store/session-pins.ts";
 
 import { ACTIVE_CONVERSATION_KEY, loadWorkMode, WORK_MODE_KEY, WORK_MODES, type WorkMode } from "./work-mode.ts";
+import {
+	loadWorkspaceSpace,
+	sessionBelongsToSpace,
+	WORKSPACE_SPACE_KEY,
+	type WorkspaceSpace,
+} from "./workspace-space.ts";
 
 type SessionWorkspaceApi = Partial<Pick<MetisDesktopApi, "setModel" | "setThinkingSelection">> &
 	Pick<
@@ -61,6 +67,7 @@ export interface SessionWorkspaceError {
 export interface SessionWorkspaceSnapshot {
 	readonly version: number;
 	readonly mode: WorkMode;
+	readonly space: WorkspaceSpace;
 	readonly draft: NewTaskDraft | null;
 	readonly draftBusy: boolean;
 	readonly draftCreatePending: boolean;
@@ -90,6 +97,10 @@ export interface SessionProjectTarget {
 
 function activeSessionKey(mode: WorkMode): string {
 	return `metis.activeSessionId.${mode}`;
+}
+
+function activeSpaceSessionKey(space: WorkspaceSpace): string {
+	return `metis.activeSessionId.${space}`;
 }
 
 function emptyDraft(mode: WorkMode): NewTaskDraft {
@@ -207,10 +218,12 @@ export class SessionWorkspaceWorkflow {
 		this.getVisibleSessionId = options.getVisibleSessionId;
 		this.requestId = options.requestId ?? (() => crypto.randomUUID());
 		const mode = loadWorkMode(this.storage);
+		const space = loadWorkspaceSpace(this.storage);
 		this.state = {
 			version: 0,
 			mode,
-			draft: emptyDraft(mode),
+			space,
+			draft: space === "work" ? emptyDraft(mode) : null,
 			draftBusy: false,
 			draftCreatePending: false,
 			bootstrapped: false,
@@ -328,7 +341,7 @@ export class SessionWorkspaceWorkflow {
 			this.reconcileLiveSessions();
 			if (session.unread) await this.markSessionRead(sessionId);
 			if (!this.isCurrentOpen(generation, lifecycle)) return;
-			this.writeRememberedSession(sessionId);
+			this.writeRememberedSession(sessionId, session.bot ? "bot" : "work");
 			this.commit({ message: "Session ready" });
 		} catch (cause) {
 			if (subscription !== null) this.store.cancelSubscription(sessionId, subscription);
@@ -343,12 +356,18 @@ export class SessionWorkspaceWorkflow {
 	}
 
 	async openVisibleSession(sessionId: string): Promise<void> {
-		this.clearDraftRequests();
-		const intent = this.intentGeneration;
+		const intent = ++this.intentGeneration;
 		const lifecycle = this.lifecycleGeneration;
 		if (!(await this.openSessionForIntent(sessionId, intent, lifecycle))) return;
-		if (!this.isCurrentIntent(intent, lifecycle)) return;
-		this.commit({ draft: null, draftCreatePending: false });
+		const session = this.store.getSnapshot().sessionsById.get(sessionId);
+		const space = session?.bot ? "bot" : "work";
+		if (space !== this.state.space) this.persistSpace(space);
+		if (space === "work") {
+			this.clearDraftRequests();
+			this.commit({ space, draft: null, draftBusy: false, draftCreatePending: false });
+		} else {
+			this.commit({ space, draftBusy: false });
+		}
 	}
 
 	resnapshotSession(sessionId: string): Promise<void> {
@@ -419,6 +438,47 @@ export class SessionWorkspaceWorkflow {
 	async selectMode(mode: WorkMode): Promise<void> {
 		this.persistWorkMode(mode);
 		this.commit({ mode, draft: this.state.draft ? { ...this.state.draft, mode } : null });
+	}
+
+	async selectSpace(space: WorkspaceSpace): Promise<void> {
+		if (space === this.state.space) return;
+		const activeSessionId = this.store.getSnapshot().activeSessionId;
+		const active = activeSessionId ? this.store.getSnapshot().sessionsById.get(activeSessionId) : undefined;
+		if (active && sessionBelongsToSpace(active, this.state.space)) this.writeRememberedSession(active.sessionId);
+		this.intentGeneration += 1;
+		this.openGeneration += 1;
+		this.persistSpace(space);
+		this.commit({ space, openingSessionId: null, draftBusy: false });
+		const intent = this.intentGeneration;
+		const lifecycle = this.lifecycleGeneration;
+		const snapshot = this.store.getSnapshot();
+		if (space === "work" && this.state.draft) {
+			if (this.state.draft.sessionId) await this.openSessionForIntent(this.state.draft.sessionId, intent, lifecycle);
+			return;
+		}
+		const rememberedId = this.readRememberedSession(space);
+		const remembered = rememberedId ? snapshot.sessionsById.get(rememberedId) : undefined;
+		const target =
+			remembered && sessionBelongsToSpace(remembered, space)
+				? remembered
+				: space === "bot"
+					? snapshot.sessionOrder
+							.map((sessionId) => snapshot.sessionsById.get(sessionId))
+							.find((session) => session?.bot?.kind === "main")
+					: undefined;
+		if (target) {
+			await this.openSessionForIntent(target.sessionId, intent, lifecycle);
+		} else if (space === "work" && this.state.draft === null) {
+			this.commit({ draft: emptyDraft(this.state.mode) });
+		}
+	}
+
+	private persistSpace(space: WorkspaceSpace): void {
+		try {
+			this.storage.setItem(WORKSPACE_SPACE_KEY, space);
+		} catch (cause) {
+			this.commit({ failure: failure("write-session-preference", cause) });
+		}
 	}
 
 	private persistWorkMode(mode: WorkMode): void {
@@ -672,8 +732,8 @@ export class SessionWorkspaceWorkflow {
 
 	async deleteProject(target: SessionProjectTarget, preview: ProjectDeletePreview): Promise<void> {
 		const lifecycle = this.lifecycleGeneration;
-		const projectSessions = [...this.store.getSnapshot().sessionsById.values()].filter(
-			(session) => session.cwd === target.cwd && session.scheduled === undefined,
+		const projectSessions = [...this.store.getSnapshot().sessionsById.values()].filter((session) =>
+			isProjectSession(session, target.cwd),
 		);
 		if (projectSessions.some((session) => this.state.dirtySessionIds.has(session.sessionId))) {
 			throw new Error("Save or close unsaved files before deleting this task or project.");
@@ -698,7 +758,7 @@ export class SessionWorkspaceWorkflow {
 				}
 				const before = this.store.getSnapshot();
 				const active = before.activeSessionId ? before.sessionsById.get(before.activeSessionId) : undefined;
-				const removedActive = active?.cwd === target.cwd && active.scheduled === undefined;
+				const removedActive = isProjectSession(active, target.cwd);
 				for (const session of projectSessions) this.setSessionPin(session.sessionId, false, false);
 				this.persistSessionPins();
 				this.queueCleanup(projectSessions.map((session) => session.sessionId));
@@ -706,7 +766,7 @@ export class SessionWorkspaceWorkflow {
 				this.store.removeProject(target.cwd);
 				const rememberedId = this.readRememberedSession();
 				const remembered = rememberedId ? before.sessionsById.get(rememberedId) : undefined;
-				if (remembered?.cwd === target.cwd && remembered.scheduled === undefined) {
+				if (remembered && isProjectSession(remembered, target.cwd)) {
 					this.clearRememberedSession(remembered.sessionId);
 				}
 				if (removedActive) this.handleActiveDeletion(active);
@@ -1022,14 +1082,18 @@ export class SessionWorkspaceWorkflow {
 			while (this.isCurrentLifecycle(lifecycle) && !sessions) sessions = await this.refreshSessions();
 			if (!sessions || !this.isCurrentLifecycle(lifecycle)) return;
 			const remembered = this.readRememberedSession();
-			if (
-				this.isCurrentIntent(intent, lifecycle) &&
-				remembered &&
-				sessions.sessions.some((session) => session.sessionId === remembered)
-			) {
-				if (await this.openSessionForIntent(remembered, intent, lifecycle)) this.commit({ draft: null });
+			const rememberedSession = sessions.sessions.find(
+				(session) => session.sessionId === remembered && sessionBelongsToSpace(session, this.state.space),
+			);
+			const target =
+				rememberedSession ??
+				(this.state.space === "bot"
+					? sessions.sessions.find((session) => session.bot?.kind === "main")
+					: undefined);
+			if (this.isCurrentIntent(intent, lifecycle) && target) {
+				if (await this.openSessionForIntent(target.sessionId, intent, lifecycle)) this.commit({ draft: null });
 			} else if (this.isCurrentIntent(intent, lifecycle)) {
-				this.commit({ message: "Start a new task" });
+				this.commit({ message: this.state.space === "bot" ? "Choose a bot" : "Start a new task" });
 			}
 		} catch (cause) {
 			if (this.isCurrentLifecycle(lifecycle)) this.commit({ failure: failure("bootstrap", cause) });
@@ -1040,17 +1104,7 @@ export class SessionWorkspaceWorkflow {
 
 	private handleDesktopEvent(event: DesktopApiEvent): void {
 		if (event.type === "open-session") {
-			this.clearDraftRequests();
-			const intent = this.intentGeneration;
-			const lifecycle = this.lifecycleGeneration;
-			void this.openSessionForIntent(event.sessionId, intent, lifecycle).then(
-				(opened) => {
-					if (opened && this.isCurrentIntent(intent, lifecycle)) {
-						this.commit({ draft: null, draftCreatePending: false });
-					}
-				},
-				() => undefined,
-			);
+			void this.openVisibleSession(event.sessionId).catch(() => undefined);
 			return;
 		}
 		if (event.type === "interaction-cancelled") {
@@ -1098,7 +1152,7 @@ export class SessionWorkspaceWorkflow {
 		const cleanup = new Set(deletedSessions.map((event) => event.sessionId));
 		for (const project of deletedProjects) {
 			for (const session of before.sessionsById.values()) {
-				if (session.cwd === project.cwd && session.scheduled === undefined) {
+				if (isProjectSession(session, project.cwd)) {
 					cleanup.add(session.sessionId);
 				}
 			}
@@ -1121,10 +1175,10 @@ export class SessionWorkspaceWorkflow {
 		const sessionInvalidation =
 			sessionInvalidations.find((event) => event.reason === "deleted") ?? sessionInvalidations[0];
 		const projectInvalidations =
-			activeBefore !== undefined && activeBefore.scheduled === undefined
+			activeBefore !== undefined
 				? events.filter(
 						(event): event is Extract<DomainEvent, { type: "project/invalidated" }> =>
-							event.type === "project/invalidated" && event.cwd === activeBefore.cwd,
+							event.type === "project/invalidated" && isProjectSession(activeBefore, event.cwd),
 					)
 				: [];
 		const projectInvalidation =
@@ -1290,7 +1344,7 @@ export class SessionWorkspaceWorkflow {
 			preferences = removeProjectPreference(preferences, project.cwd);
 			const rememberedId = this.readRememberedSession();
 			const remembered = rememberedId ? before.sessionsById.get(rememberedId) : undefined;
-			if (remembered?.cwd === project.cwd && remembered.scheduled === undefined) {
+			if (remembered && isProjectSession(remembered, project.cwd)) {
 				this.clearRememberedSession(remembered.sessionId);
 			}
 		}
@@ -1335,8 +1389,10 @@ export class SessionWorkspaceWorkflow {
 		this.commit({ busyProjectKeys: next });
 	}
 
-	private readRememberedSession(): string | null {
+	private readRememberedSession(space = this.state.space): string | null {
 		try {
+			const remembered = this.storage.getItem(activeSpaceSessionKey(space));
+			if (remembered || space === "bot") return remembered;
 			return (
 				this.storage.getItem(ACTIVE_CONVERSATION_KEY) ?? this.storage.getItem(activeSessionKey(this.state.mode))
 			);
@@ -1346,10 +1402,13 @@ export class SessionWorkspaceWorkflow {
 		}
 	}
 
-	private writeRememberedSession(sessionId: string): void {
+	private writeRememberedSession(sessionId: string, space = this.state.space): void {
 		try {
-			this.storage.setItem(ACTIVE_CONVERSATION_KEY, sessionId);
-			this.storage.setItem(activeSessionKey(this.state.mode), sessionId);
+			this.storage.setItem(activeSpaceSessionKey(space), sessionId);
+			if (space === "work") {
+				this.storage.setItem(ACTIVE_CONVERSATION_KEY, sessionId);
+				this.storage.setItem(activeSessionKey(this.state.mode), sessionId);
+			}
 		} catch (cause) {
 			this.commit({ failure: failure("write-session-preference", cause) });
 		}
@@ -1359,6 +1418,11 @@ export class SessionWorkspaceWorkflow {
 		try {
 			if (this.storage.getItem(ACTIVE_CONVERSATION_KEY) === sessionId)
 				this.storage.removeItem(ACTIVE_CONVERSATION_KEY);
+			for (const space of ["work", "bot"] as const) {
+				if (this.storage.getItem(activeSpaceSessionKey(space)) === sessionId) {
+					this.storage.removeItem(activeSpaceSessionKey(space));
+				}
+			}
 			for (const mode of WORK_MODES) {
 				if (this.storage.getItem(activeSessionKey(mode)) === sessionId) {
 					this.storage.removeItem(activeSessionKey(mode));

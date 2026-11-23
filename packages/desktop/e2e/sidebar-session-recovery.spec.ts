@@ -3,6 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, test } from "@playwright/test";
 import { launchPermissionApp } from "./fixtures/permission-app.ts";
+import { selectWorkMode } from "./work-mode.ts";
 
 // biome-ignore lint/correctness/noEmptyPattern: Playwright requires destructured fixture arguments even when no fixture is used.
 test("packaged Code sidebar reports incompatible sessions without agent retry rows or source changes", async ({}, info) => {
@@ -53,7 +54,7 @@ test("packaged Code sidebar reports incompatible sessions without agent retry ro
 	});
 	try {
 		const { page } = app;
-		await page.getByRole("button", { name: "代码", exact: true }).click();
+		await selectWorkMode(page, "code");
 		const future = page.locator('.session-button[aria-label="新格式验收会话"]');
 		await expect(future).toBeVisible();
 		await expect(future).toHaveAttribute("title", /兼容版本/u);

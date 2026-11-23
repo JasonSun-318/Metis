@@ -18,6 +18,7 @@ import {
 	stopProcess,
 	waitForServerReady,
 } from "./packaged-app-harness.ts";
+import { selectWorkMode } from "./work-mode.ts";
 
 export const SUBAGENT_FIXTURE = {
 	start: "SUBAGENT_FIXTURE_START",
@@ -519,7 +520,7 @@ export async function createSubagentSession(
 	const trust = page.getByRole("heading", { name: "Trust this project?", exact: true });
 	if (await trust.isVisible().catch(() => false))
 		await page.getByRole("button", { name: "Trust", exact: true }).click();
-	if (mode === "code") await page.getByRole("button", { name: "Code", exact: true }).click();
+	if (mode === "code") await selectWorkMode(page, "code");
 	await expect(page.locator(`[data-active-session-id="${created}"]`)).toBeVisible();
 	return created;
 }

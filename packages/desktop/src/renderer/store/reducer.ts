@@ -11,6 +11,8 @@ import type {
 	TurnView,
 } from "@metis/app-protocol";
 
+import { isProjectSession } from "../session-groups.ts";
+
 export type ProjectionSyncStatus = "empty" | "ready" | "resubscribing" | "resnapshot_required";
 export type BatchApplyResult = "applied" | "resnapshot_required";
 
@@ -190,7 +192,7 @@ export function removeProjectSessions(state: MutableProjectionState, cwd: string
 	const removed = new Set(
 		state.sessionOrder.filter((sessionId) => {
 			const session = state.sessionsById.get(sessionId);
-			return session?.cwd === cwd && session.scheduled === undefined;
+			return isProjectSession(session, cwd);
 		}),
 	);
 	if (removed.size === 0) return false;
@@ -476,19 +478,13 @@ export function eventSessionId(event: DomainEvent): string | undefined {
 			return event.sessionId;
 		case "interaction/notify":
 			return event.sessionId;
+		case "bot/updated":
 		case "project/invalidated":
 		case "server/state":
 		case "memory/changed":
 		case "memory/dreamCompleted":
 			return undefined;
 	}
-}
-
-function targetsSessionProject(
-	session: SessionSummary | undefined,
-	event: Extract<DomainEvent, { type: "project/invalidated" }>,
-): boolean {
-	return session !== undefined && session.scheduled === undefined && session.cwd === event.cwd;
 }
 
 function canApplyEvents(session: MutableSessionProjection, events: readonly DomainEvent[]): boolean {
@@ -539,6 +535,7 @@ function applyEvent(state: MutableProjectionState, session: MutableSessionProjec
 			session!.process = structuredClone(event.process);
 			return;
 		case "server/state":
+		case "bot/updated":
 			return;
 		case "interaction/notify":
 			state.notifications = [...state.notifications.slice(-99), structuredClone(event)];
@@ -742,7 +739,7 @@ export function applyConnectionEvents(state: MutableProjectionState, batch: Conn
 		if (sessionId === undefined) {
 			if (event.type === "project/invalidated" && event.reason === "reload_required") {
 				for (const [bucketId, bucket] of state.sessions) {
-					if (targetsSessionProject(state.sessionsById.get(bucketId), event)) {
+					if (isProjectSession(state.sessionsById.get(bucketId), event.cwd)) {
 						bufferOrInvalidate(bucket, cursor, event);
 					}
 				}

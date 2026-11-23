@@ -70,6 +70,8 @@ import {
 	workspaceTabs,
 } from "../workspace-tabs.ts";
 import { AgentConversation } from "./AgentConversation.tsx";
+import { useBotDirectory } from "./BotDirectoryContext.tsx";
+import { BotSidebar, type BotSidebarPage } from "./BotSidebar.tsx";
 import { BrowserPanel } from "./BrowserPanel.tsx";
 import { CodeChangesNavigationContext } from "./CodeChangesNavigationContext.ts";
 import { FilePanel } from "./FilePanel.tsx";
@@ -155,6 +157,7 @@ const TOOLS_SIDEBAR_SEPARATOR_WIDTH = 8;
 interface SessionWorkspaceViewProps {
 	readonly api: MetisDesktopApi;
 	readonly chat: ReactNode;
+	readonly draftHome?: ReactNode;
 	readonly chatCwd: string | null;
 	readonly agentFocusRequest?: { readonly nonce: number; readonly target: AgentConversationTarget } | null;
 	readonly agentRemovalRequest?: {
@@ -195,7 +198,7 @@ interface SessionWorkspaceViewProps {
 	readonly sessionsById: ReadonlyMap<
 		string,
 		Pick<SessionSummary, "sessionId" | "cwd"> &
-			Partial<Pick<SessionSummary, "state" | "unread" | "attentionRequired" | "lastTurnOutcome">>
+			Partial<Pick<SessionSummary, "state" | "unread" | "attentionRequired" | "lastTurnOutcome" | "bot">>
 	>;
 	readonly sessionTitleFor: (sessionId: string) => string;
 	readonly store: AppStore;
@@ -203,6 +206,8 @@ interface SessionWorkspaceViewProps {
 	readonly titlebarTabsSlot?: HTMLElement | null;
 	/** Titlebar region (right end) that hosts the tools strip; it owns the sidebar's width. */
 	readonly titlebarToolsSlot?: HTMLElement | null;
+	readonly botSidebarPage?: BotSidebarPage;
+	readonly onBotSidebarPageChange?: (page: BotSidebarPage) => void;
 	readonly toolsSidebarOpen?: boolean;
 	readonly toolsSidebarClosing?: boolean;
 	readonly toolsSidebarWidth?: number;
@@ -277,6 +282,7 @@ function syncChatTabs(
 export function SessionWorkspaceView({
 	api,
 	chat,
+	draftHome,
 	chatCwd,
 	chatFocusRequest,
 	agentFocusRequest,
@@ -308,6 +314,8 @@ export function SessionWorkspaceView({
 	theme,
 	titlebarTabsSlot,
 	titlebarToolsSlot,
+	botSidebarPage = "overview",
+	onBotSidebarPageChange,
 	toolsSidebarOpen,
 	toolsSidebarClosing,
 	toolsSidebarWidth = 360,
@@ -316,6 +324,7 @@ export function SessionWorkspaceView({
 	visible,
 }: SessionWorkspaceViewProps) {
 	const { t } = useTranslation();
+	const botDirectory = useBotDirectory();
 	const { workspace, setWorkspace, cancelRestore, markLayoutIntent, setLayoutResizing } = useWorkspaceLayout({
 		api,
 		sessionsById,
@@ -460,6 +469,9 @@ export function SessionWorkspaceView({
 	};
 	// The tools sidebar follows the focused pane's session.
 	const focusedChatSession = focusedChatTab(workspace)?.sessionId;
+	const focusedBinding = focusedChatSession ? sessionsById.get(focusedChatSession)?.bot : undefined;
+	const focusedBot = focusedBinding?.kind === "main" ? botDirectory?.botsById.get(focusedBinding.botId) : undefined;
+	const toolsContentVisible = !focusedBot || botSidebarPage === "browser";
 	// The aside stays mounted through the slide-out animation.
 	const sidebarOpen = toolsSidebarOpen ?? true;
 	const sidebarClosing = toolsSidebarClosing ?? false;
@@ -1296,10 +1308,18 @@ export function SessionWorkspaceView({
 	);
 
 	useEffect(() => {
-		if (!visible || !sidebarOpen || sidebarClosing || !toolsTarget.sessionId || toolsStrip.tabs.length > 0) return;
+		if (
+			!visible ||
+			!sidebarOpen ||
+			sidebarClosing ||
+			!toolsContentVisible ||
+			!toolsTarget.sessionId ||
+			toolsStrip.tabs.length > 0
+		)
+			return;
 		if (suppressEmptyStripBrowserTab.current) return;
 		addBrowser(toolsTarget, undefined, true);
-	}, [addBrowser, sidebarClosing, sidebarOpen, toolsTarget, toolsStrip.tabs.length, visible]);
+	}, [addBrowser, sidebarClosing, sidebarOpen, toolsContentVisible, toolsTarget, toolsStrip.tabs.length, visible]);
 
 	const browserProfileImported = (profile: DesktopBrowserProfile) => {
 		setBrowserProfiles((current) =>
@@ -2177,7 +2197,8 @@ export function SessionWorkspaceView({
 				break;
 			}
 		}
-		return workspace.panes.flatMap((pane) => {
+		const showDraft = Boolean(draftHome && chatIsDraft && chat === null && chatHost);
+		const panels = workspace.panes.flatMap((pane) => {
 			// The portal tab menu no longer hides pane content; only native browser
 			// surfaces need covering while it is open.
 			const panelVisible = (tabId: string) => visible && pane.activeId === tabId;
@@ -2228,7 +2249,7 @@ export function SessionWorkspaceView({
 				);
 			};
 			return [
-				host ? (
+				host && !showDraft ? (
 					<div
 						className="workspace-panel"
 						data-pane-id={pane.id}
@@ -2250,6 +2271,22 @@ export function SessionWorkspaceView({
 				),
 			];
 		});
+		return (
+			<>
+				{draftHome && (
+					<div
+						className="workspace-panel"
+						data-pane-id={chatHost?.pane.id}
+						hidden={!showDraft || !visible || chatHost?.pane.activeId !== chatHost?.tab.id}
+						onFocusCapture={(event) => chatHost && focusPaneContent(chatHost.pane.id, event.target)}
+						onPointerDownCapture={() => chatHost && focusPane(chatHost.pane.id)}
+					>
+						<div className="workspace-chat-panel">{draftHome}</div>
+					</div>
+				)}
+				{panels}
+			</>
+		);
 	};
 
 	// Every session's tool tabs stay mounted (hidden) so terminals and editors
@@ -2262,7 +2299,8 @@ export function SessionWorkspaceView({
 				(tab): tab is Extract<WorkspaceTab, { kind: "file" }> => tab.kind === "file",
 			);
 			const activeTab = strip.tabs.find((tab) => tab.id === strip.activeId);
-			const panelVisible = (tabId: string) => visible && sidebarOpen && stripFocused && strip.activeId === tabId;
+			const panelVisible = (tabId: string) =>
+				visible && sidebarOpen && toolsContentVisible && stripFocused && strip.activeId === tabId;
 			const wrap = (tabId: string, content: ReactNode) => (
 				<div className="tool-sidebar-panel" hidden={!panelVisible(tabId)} key={tabId}>
 					{content}
@@ -2610,7 +2648,9 @@ export function SessionWorkspaceView({
 						titlebarTabsSlot!,
 					)
 				: null}
-			{visible && sidebarOpen && titlebarToolsSlot ? createPortal(renderToolsStrip(), titlebarToolsSlot) : null}
+			{visible && sidebarOpen && toolsContentVisible && titlebarToolsSlot
+				? createPortal(renderToolsStrip(), titlebarToolsSlot)
+				: null}
 			<div className="session-workspace-instance">
 				<div
 					className={`session-workspace-panes${dragState ? " is-dragging" : ""}`}
@@ -2775,8 +2815,22 @@ export function SessionWorkspaceView({
 						onPointerDown={startToolsResize}
 						tabIndex={0}
 					/>
-					{titlebarToolsSlot ? null : <div className="tool-sidebar-head">{renderToolsStrip()}</div>}
-					<div className="tool-sidebar-body">{renderToolPanels()}</div>
+					{focusedBot && botDirectory ? (
+						<BotSidebar
+							bot={focusedBot}
+							headerSlot={visible && sidebarOpen ? titlebarToolsSlot : null}
+							key={focusedBot.botId}
+							onNavigate={(page) => onBotSidebarPageChange?.(page)}
+							onSave={botDirectory.onUpdateBot}
+							page={botSidebarPage}
+						/>
+					) : null}
+					{titlebarToolsSlot || !toolsContentVisible ? null : (
+						<div className="tool-sidebar-head">{renderToolsStrip()}</div>
+					)}
+					<div className="tool-sidebar-body" hidden={!toolsContentVisible}>
+						{renderToolPanels()}
+					</div>
 				</aside>
 			</div>
 			{(() => {

@@ -14,6 +14,7 @@ import {
 	sendParentPrompt,
 } from "./subagent-conversations.fixture.ts";
 import { createReplayFixture, REPEAT_TASK, REPLAY_WORKER } from "./subagent-request-replay.fixture.ts";
+import { selectWorkMode } from "./work-mode.ts";
 
 type Globals = { metis: MetisDesktopApi };
 for (const mode of ["chat", "code"] as const) {
@@ -42,7 +43,7 @@ for (const mode of ["chat", "code"] as const) {
 
 			// A new Electron/App Server process opens the same profile and child JSONL.
 			app = await launchSubagentApp(fixture.environment);
-			if (mode === "code") await app.page.getByRole("button", { name: "Code", exact: true }).click();
+			if (mode === "code") await selectWorkMode(app.page, "code");
 			await expect(app.page.locator(`[data-active-session-id="${sessionId}"]`)).toBeVisible();
 			fixture.hold();
 			await sendParentPrompt(app.page, "REPLAY_PARENT_REPEAT_AFTER_RESTART");
@@ -116,7 +117,7 @@ for (const mode of ["chat", "code"] as const) {
 			await closeSubagentApp(app);
 			app = undefined;
 			app = await launchSubagentApp(fixture.environment);
-			if (mode === "code") await app.page.getByRole("button", { name: "Code", exact: true }).click();
+			if (mode === "code") await selectWorkMode(app.page, "code");
 			const afterRestart = await app.page.evaluate(
 				(input) => (window as unknown as Globals).metis.sendAgentMessage(input),
 				input,

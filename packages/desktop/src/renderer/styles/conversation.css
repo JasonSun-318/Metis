@@ -406,7 +406,9 @@ details:has(> .transcript-drawer)::details-content { display: block; content-vis
 .queued-turn-actions .queued-turn-edit { display: flex; gap: 5px; color: var(--text-17); }
 .composer { display: grid; min-width: 0; gap: 5px; border: 1px solid var(--border-strong); border-radius: var(--composer-radius); background: var(--panel); box-shadow: var(--shadow); padding: 11px 13px 12px; transition: border-color var(--motion-duration-control) ease, box-shadow 180ms ease; }
 .composer:hover { border-color: var(--border-xstrong); box-shadow: var(--shadow); }
+.composer:focus-within { border-color: var(--focus); box-shadow: var(--shadow); }
 .new-task-home .composer:hover { border-color: var(--home-border); box-shadow: none; transform: none; }
+.new-task-home .composer:focus-within { border-color: var(--focus); box-shadow: var(--shadow); }
 .composer textarea, .composer .composer-editable-input { width: 100%; min-height: 42px; max-height: 180px; border: 0; background: transparent; color: var(--text); padding: 7px 5px 0; font-size: var(--chat-control-size); font-weight: var(--font-weight-regular); line-height: 1.5; outline: none; }
 .composer textarea::placeholder { color: var(--placeholder); }
 .composer textarea:focus-visible, .composer .composer-editable-input:focus-visible { outline: none; }

@@ -42,8 +42,8 @@ it("keeps unavailable sessions readable without fetching their agents and preser
 	const workspace: ComponentProps<typeof SessionSidebar>["workspace"] = {
 		busy: false,
 		newTaskOpen: false,
-		mode: "chat",
-		onModeChange: vi.fn(),
+		space: "work",
+		onSpaceChange: vi.fn(),
 		onNewTask: vi.fn(),
 		onOpen,
 		onDeleteSession: vi.fn(),
@@ -73,6 +73,7 @@ it("keeps unavailable sessions readable without fetching their agents and preser
 						onSettings={vi.fn()}
 						onUpdate={vi.fn()}
 						onSkills={vi.fn()}
+						onCreateBot={vi.fn()}
 						onSchedules={vi.fn()}
 						onOpenSchedule={vi.fn()}
 						onDeleteSchedule={vi.fn()}

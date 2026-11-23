@@ -1,7 +1,8 @@
-import type { ItemView, RetryStatusView, SessionDeliveredFileView, TurnView } from "@metis/app-protocol";
+import type { BotView, ItemView, RetryStatusView, SessionDeliveredFileView, TurnView } from "@metis/app-protocol";
 import type { BotComposerInteraction } from "@metis/bot";
 
 export interface TranscriptTurnProps {
+	readonly bot?: BotView;
 	readonly items: readonly ItemView[];
 	readonly running?: boolean;
 	readonly retry?: RetryStatusView;
@@ -21,6 +22,7 @@ export interface TranscriptTurnProps {
 
 export function sameTurnProps(left: TranscriptTurnProps, right: TranscriptTurnProps): boolean {
 	return (
+		left.bot === right.bot &&
 		left.running === right.running &&
 		left.retry === right.retry &&
 		left.waitingForAnswer === right.waitingForAnswer &&

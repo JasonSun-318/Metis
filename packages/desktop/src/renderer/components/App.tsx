@@ -1,4 +1,5 @@
 import type {
+	BotView,
 	InteractionResponseInput,
 	ModelOptionView,
 	ModelSettingsView,
@@ -21,8 +22,9 @@ import { useAppearancePreferences } from "../hooks/use-appearance-preferences.ts
 import { useDesktopUpdate } from "../hooks/use-desktop-update.ts";
 import { useScheduleStore } from "../hooks/use-schedule-store.ts";
 import { useSessionWorkspace } from "../hooks/use-session-workspace.ts";
-import { ArrowLeft, ArrowRight, SidebarSimple } from "../icons.tsx";
+import { ArrowLeft, ArrowRight, Plus, SidebarSimple } from "../icons.tsx";
 import { animateNewTaskComposer } from "../new-task-composer-transition.ts";
+import { useProfileIdentity } from "../profile-identity.ts";
 import type { ProjectSessionGroup } from "../session-groups.ts";
 import { firstInteractionForSession } from "../session-view-utils.ts";
 import { type NewTaskDraft, SessionWorkspaceWorkflow, sessionProjectKey } from "../session-workspace-workflow.ts";
@@ -30,6 +32,11 @@ import type { AppStore, AppStoreSnapshot } from "../store/app-store.ts";
 import { ScheduleStore } from "../store/schedule-store.ts";
 import { iconSize } from "../ui/icon-size.ts";
 import type { WorkMode } from "../work-mode.ts";
+import { sessionBelongsToSpace, type WorkspaceSpace } from "../workspace-space.ts";
+import { BotCreateDialog, type BotCreateSubmission } from "./BotCreateDialog.tsx";
+import { BotDirectoryContext, type BotDirectoryContextValue, useBotProfiles } from "./BotDirectoryContext.tsx";
+import { BotIdentityAvatar } from "./BotIdentityAvatar.tsx";
+import type { BotSidebarPage } from "./BotSidebar.tsx";
 import { CodeProjectSetup } from "./CodeProjectSetup.tsx";
 import type { ComposerSubmission } from "./Composer.tsx";
 import { ConversationScopeProvider, type PermissionRuleReference } from "./ConversationScope.tsx";
@@ -70,7 +77,7 @@ interface AppProps {
 
 type WindowsNavigationLocation =
 	| { readonly view: "settings" }
-	| { readonly view: "tasks"; readonly sessionId: string | null }
+	| { readonly view: "tasks"; readonly space: WorkspaceSpace; readonly sessionId: string | null }
 	| { readonly view: "skills"; readonly section: "skills" | "mcp" }
 	| { readonly view: "schedules"; readonly taskId: string | null };
 
@@ -115,10 +122,6 @@ function loadToolsSidebarPreferredWidth(sessionId?: string): number | undefined 
 	return undefined;
 }
 
-/**
- * Sessions-sidebar toggle shared by the macOS titlebar and the Windows
- * navigation row; the icon is one pixel smaller in the 32px overlay.
- */
 function SessionsSidebarToggle({
 	onToggle,
 	open,
@@ -144,6 +147,7 @@ function SessionsSidebarToggle({
 
 export function App({ api, store, startupWarnings }: AppProps) {
 	const { i18n, t } = useTranslation();
+	const { displayName } = useProfileIdentity();
 	const state = useAppStore(store, selectAppShell, sameAppShell);
 	const sidebarRevision = useAppStore(store, selectSidebarRevision);
 	// biome-ignore lint/correctness/useExhaustiveDependencies(sidebarRevision): The store revision invalidates sidebar projections backed by mutable maps.
@@ -185,10 +189,13 @@ export function App({ api, store, startupWarnings }: AppProps) {
 	const workspaceWorkflow = workspaceWorkflowRef.current;
 	const workspaceState = useSessionWorkspace(workspaceWorkflow);
 	const mode = workspaceState.mode;
+	const space = workspaceState.space;
 	const newTaskDraft = workspaceState.draft;
 	const bootstrapped = workspaceState.bootstrapped;
 	const draftBusy = workspaceState.draftBusy;
 	const [destination, setDestination] = useState<SidebarDestination>("tasks");
+	const [botCreateOpen, setBotCreateOpen] = useState(false);
+	const [botSidebarPage, setBotSidebarPage] = useState<BotSidebarPage>("overview");
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [imageGenerationSettingsFocus, setImageGenerationSettingsFocus] = useState(false);
 	const [permissionRuleFocus, setPermissionRuleFocus] = useState<PermissionRuleReference | null>(null);
@@ -261,8 +268,25 @@ export function App({ api, store, startupWarnings }: AppProps) {
 		if (settingsOpen) return { view: "settings" };
 		if (destination === "skills") return { view: "skills", section: pluginSection };
 		if (destination === "schedules") return { view: "schedules", taskId: selectedScheduleTaskId };
-		return { view: "tasks", sessionId: newTaskDraft ? null : state.activeSessionId };
-	}, [destination, newTaskDraft, pluginSection, selectedScheduleTaskId, settingsOpen, state.activeSessionId]);
+		const active = state.activeSessionId ? state.sessionsById.get(state.activeSessionId) : undefined;
+		return {
+			view: "tasks",
+			space,
+			sessionId:
+				(space === "work" && newTaskDraft) || !active || !sessionBelongsToSpace(active, space)
+					? null
+					: active.sessionId,
+		};
+	}, [
+		destination,
+		newTaskDraft,
+		pluginSection,
+		selectedScheduleTaskId,
+		settingsOpen,
+		space,
+		state.activeSessionId,
+		state.sessionsById,
+	]);
 	const rememberCurrentNavigation = useCallback(() => {
 		if (api.platform !== "win32") return;
 		setNavigationBack((entries) => {
@@ -324,8 +348,16 @@ export function App({ api, store, startupWarnings }: AppProps) {
 	const skillListGeneration = useRef(0);
 	const scheduleSubscriptionGeneration = useRef(0);
 	const scheduleSnapshotRequest = useRef<Promise<void> | null>(null);
+	const activeVisibleSession = state.activeSessionId ? state.sessionsById.get(state.activeSessionId) : undefined;
 	const visibleSessionId =
-		!settingsOpen && destination === "tasks" && newTaskDraft === null ? state.activeSessionId : null;
+		!settingsOpen &&
+		destination === "tasks" &&
+		(space === "bot" || newTaskDraft === null) &&
+		state.activeSessionId &&
+		activeVisibleSession &&
+		sessionBelongsToSpace(activeVisibleSession, space)
+			? state.activeSessionId
+			: null;
 	workspaceVisibleSession.current = visibleSessionId;
 	const reportError = useCallback((cause: unknown) => {
 		setError(cause instanceof Error ? cause.message : "Metis could not complete the request.");
@@ -482,6 +514,11 @@ export function App({ api, store, startupWarnings }: AppProps) {
 		[api, reportError, scheduleStore, store],
 	);
 
+	const { botsById, mergeBots } = useBotProfiles(
+		api,
+		state.supervisor.state === "ready" ? state.supervisor.serverEpoch : null,
+		reportError,
+	);
 	workspaceEventObserver.current = (event) => {
 		if (event.type === "close-tab") {
 			setCloseTabRequest((request) => request + 1);
@@ -496,6 +533,9 @@ export function App({ api, store, startupWarnings }: AppProps) {
 			return;
 		}
 		if (event.type !== "app-server" || "id" in event.envelope) return;
+		for (const change of event.envelope.params.events) {
+			if (change.type === "bot/updated") mergeBots([change.bot]);
+		}
 		scheduleStore.applyBatch(event.envelope.params);
 		if (scheduleStore.getSnapshot().syncStatus === "resnapshot_required") void requestScheduleSnapshot(true);
 	};
@@ -554,8 +594,13 @@ export function App({ api, store, startupWarnings }: AppProps) {
 					setDestination("tasks");
 					if (target.sessionId && store.getSnapshot().sessionsById.has(target.sessionId)) {
 						await workspaceWorkflow.openVisibleSession(target.sessionId);
+						requestChatFocus(target.sessionId);
 					} else {
-						workspaceWorkflow.startNewTask();
+						await workspaceWorkflow.selectSpace(target.space);
+						if (target.space === "work") {
+							if (!workspaceWorkflow.getSnapshot().draft) workspaceWorkflow.startNewTask();
+							requestChatFocus(null);
+						}
 					}
 					return;
 				}
@@ -570,7 +615,7 @@ export function App({ api, store, startupWarnings }: AppProps) {
 				setNavigationBusy(false);
 			}
 		},
-		[cancelHomeTransition, closeCodeProjectSetup, store, workspaceWorkflow],
+		[cancelHomeTransition, closeCodeProjectSetup, requestChatFocus, store, workspaceWorkflow],
 	);
 	const navigateBack = useCallback(() => {
 		const target = navigationBack.at(-1);
@@ -820,8 +865,19 @@ export function App({ api, store, startupWarnings }: AppProps) {
 		},
 		[workspaceWorkflow],
 	);
+	const changeSpace = useCallback(
+		(nextSpace: WorkspaceSpace) => {
+			if (nextSpace !== space) rememberCurrentNavigation();
+			cancelHomeTransition();
+			closeCodeProjectSetup();
+			setActiveAgentConversation(null);
+			setDestination("tasks");
+			void workspaceWorkflow.selectSpace(nextSpace).catch(reportError);
+		},
+		[cancelHomeTransition, closeCodeProjectSetup, rememberCurrentNavigation, reportError, space, workspaceWorkflow],
+	);
 
-	const visibleNewTaskDraft = destination === "tasks" ? newTaskDraft : null;
+	const visibleNewTaskDraft = destination === "tasks" && space === "work" ? newTaskDraft : null;
 	const recentHomeProjects = useMemo(
 		() => recentProjectsFromGroups(buildSessionTree(sidebarState, projectPreferences).projects),
 		[projectPreferences, sidebarState],
@@ -876,7 +932,10 @@ export function App({ api, store, startupWarnings }: AppProps) {
 		? state.sessionsById.get(workspaceState.openingSessionId)
 		: undefined;
 	const newTaskOpen = visibleNewTaskDraft !== null;
-	const visibleActiveSession = destination === "tasks" && activeSession && !newTaskOpen ? activeSession : undefined;
+	const visibleActiveSession =
+		destination === "tasks" && activeSession && !newTaskOpen && sessionBelongsToSpace(activeSession, space)
+			? activeSession
+			: undefined;
 	const toolsSession =
 		visibleActiveSession ??
 		(visibleNewTaskDraft?.sessionId
@@ -940,6 +999,27 @@ export function App({ api, store, startupWarnings }: AppProps) {
 	}, [workspaceProjectName]);
 
 	const serverReady = state.supervisor.state === "ready";
+	const updateBot = useCallback(
+		async (input: Parameters<BotDirectoryContextValue["onUpdateBot"]>[0]) => {
+			const result = await api.updateBot(input);
+			mergeBots([result.bot]);
+			store.upsertSession(result.session);
+			return result;
+		},
+		[api, mergeBots, store],
+	);
+	const openBotProfile = useCallback(() => {
+		setBotSidebarPage("overview");
+		setToolsSidebar(true);
+	}, [setToolsSidebar]);
+	const botDirectory = useMemo<BotDirectoryContextValue>(
+		() => ({
+			botsById,
+			onOpenProfile: openBotProfile,
+			onUpdateBot: updateBot,
+		}),
+		[botsById, openBotProfile, updateBot],
+	);
 	useLayoutEffect(() => {
 		if (destination !== "tasks" || settingsOpen || reducedMotion || workspaceState.failure) {
 			cancelHomeTransition();
@@ -1436,6 +1516,34 @@ export function App({ api, store, startupWarnings }: AppProps) {
 		setDestination("schedules");
 		setSelectedScheduleTaskId(null);
 	}, [currentNavigationLocation, rememberCurrentNavigation]);
+	const openBotCreator = useCallback(() => setBotCreateOpen(true), []);
+	const openBotMain = useCallback(
+		async (bot: BotView) => {
+			rememberCurrentNavigation();
+			cancelHomeTransition();
+			closeCodeProjectSetup();
+			setDestination("tasks");
+			await workspaceWorkflow.openVisibleSession(bot.mainSessionId);
+			requestChatFocus(bot.mainSessionId);
+		},
+		[cancelHomeTransition, closeCodeProjectSetup, rememberCurrentNavigation, requestChatFocus, workspaceWorkflow],
+	);
+	const createBot = useCallback(
+		async ({ name, appearance, requestId }: BotCreateSubmission) => {
+			const result = await api.createBot({
+				requestId,
+				name,
+				appearance,
+				description: "",
+				systemPrompt: "",
+				greetingContext: { displayName, language: i18n.resolvedLanguage ?? "en" },
+			});
+			mergeBots([result.bot]);
+			store.upsertSession(result.session);
+			await openBotMain(result.bot);
+		},
+		[api, displayName, i18n.resolvedLanguage, mergeBots, openBotMain, store],
+	);
 	const openSchedule = useCallback(
 		(taskId: string) => {
 			if (currentNavigationLocation.view !== "schedules" || currentNavigationLocation.taskId !== taskId) {
@@ -1500,13 +1608,13 @@ export function App({ api, store, startupWarnings }: AppProps) {
 	const sidebarWorkspace = useMemo(
 		() => ({
 			busy: !bootstrapped || draftBusy || !serverReady,
-			mode,
+			space,
 			newTaskOpen,
 			onCreateProjectSession: createEmptyProjectSession,
 			onDeleteProject: deleteProject,
 			onDeleteSession: deleteSession,
 			onArchiveSession: archiveSession,
-			onModeChange: changeMode,
+			onSpaceChange: changeSpace,
 			onNewTask: startNewTask,
 			onOpen: openVisibleSession,
 			onCopySessionTitle: copySessionTitle,
@@ -1521,14 +1629,14 @@ export function App({ api, store, startupWarnings }: AppProps) {
 		}),
 		[
 			bootstrapped,
-			changeMode,
+			changeSpace,
 			copySessionTitle,
 			createEmptyProjectSession,
 			deleteProject,
 			deleteSession,
 			archiveSession,
 			draftBusy,
-			mode,
+			space,
 			newTaskOpen,
 			openVisibleSession,
 			pinProject,
@@ -1554,7 +1662,7 @@ export function App({ api, store, startupWarnings }: AppProps) {
 	// stable so memoized chat views only re-render on their own bucket changes.
 	const chatView = useMemo<SessionChatViewContext>(
 		() => ({
-			appearance: mode,
+			appearance: space === "bot" ? "chat" : mode,
 			api,
 			bootstrapped,
 			composerFormRef: conversationComposerFormRef,
@@ -1585,6 +1693,7 @@ export function App({ api, store, startupWarnings }: AppProps) {
 			api,
 			bootstrapped,
 			mode,
+			space,
 			changeModel,
 			changePermissionPreset,
 			changeThinking,
@@ -1608,21 +1717,34 @@ export function App({ api, store, startupWarnings }: AppProps) {
 		],
 	);
 
-	const homePage = visibleNewTaskDraft ? (
+	const botHome =
+		space === "bot" ? (
+			<div className="workspace-empty bot-space-empty">
+				<BotIdentityAvatar paused size={64} />
+				<strong>{t("Your bots")}</strong>
+				<p>{t("Choose a bot or create a new one to start chatting.")}</p>
+				<button className="button-primary" disabled={!serverReady} onClick={openBotCreator} type="button">
+					<Plus aria-hidden="true" size={iconSize.md} />
+					{t("New bot")}
+				</button>
+			</div>
+		) : null;
+	const draftHome = newTaskDraft ? (
 		<>
 			<NewTaskHome
+				visible={newTaskOpen}
 				busy={draftBusy || !serverReady}
 				commandRequest={{ id: composerControl.id, open: composerControl.target === "mcp" }}
 				composerFormRef={homeComposerFormRef}
 				disabledSlashCommands={disabledSlashCommands}
 				disabledSlashReasons={disabledSlashReasons}
-				folder={visibleNewTaskDraft.folder}
-				folderLocked={visibleNewTaskDraft.sessionId !== null}
+				folder={newTaskDraft.folder}
+				folderLocked={newTaskDraft.sessionId !== null}
 				mode={mode}
 				modelControl={modelControl}
 				knowledge={{
 					api,
-					sessionId: visibleNewTaskDraft.sessionId ?? undefined,
+					sessionId: newTaskDraft.sessionId ?? undefined,
 					disabled: draftBusy || !serverReady,
 					onPrepare: () => workspaceWorkflow.prepareNewTask(),
 					onOpen: openKnowledge,
@@ -1632,8 +1754,8 @@ export function App({ api, store, startupWarnings }: AppProps) {
 				projectControl={
 					<HomeProjectPicker
 						busy={draftBusy || !serverReady}
-						folder={visibleNewTaskDraft.folder}
-						folderLocked={visibleNewTaskDraft.sessionId !== null}
+						folder={newTaskDraft.folder}
+						folderLocked={newTaskDraft.sessionId !== null}
 						mode={mode}
 						onChooseFolder={chooseNewTaskFolder}
 						onClearFolder={() => clearHomeProject(mode)}
@@ -1645,11 +1767,11 @@ export function App({ api, store, startupWarnings }: AppProps) {
 				onPickFiles={pickAttachmentFiles}
 				onResolveDroppedFiles={api.resolveDroppedFiles}
 				onSelectRecentProject={(cwd) => selectHomeProject(mode, cwd)}
-				reducedMotion={reducedMotion}
+				reducedMotion={reducedMotion || !newTaskOpen}
 				onSlashCommand={handleSlashCommand}
 				onSubmit={submitNewTaskDraft}
 				recentProjects={recentHomeProjects}
-				selectionSessionId={visibleNewTaskDraft.sessionId}
+				selectionSessionId={newTaskDraft.sessionId}
 				skills={skills}
 				thinkingControl={thinkingControl}
 			/>
@@ -1716,249 +1838,266 @@ export function App({ api, store, startupWarnings }: AppProps) {
 
 	return (
 		<FileSelectionProvider enabled={Boolean(serverReady && !visibleInteraction)} onSubmit={submitFileSelection}>
-			<ConversationScopeProvider
-				value={{ openAgent: openAgentConversation, viewPermissionRule }}
-				enabled={Boolean(serverReady && !visibleInteraction)}
-			>
-				<div
-					aria-hidden={settingsOpen || undefined}
-					className={`app-shell${isCollapsed ? " sessions-sidebar-collapsed" : ""}`}
-					data-fullscreen={fullscreen || undefined}
-					inert={settingsOpen || undefined}
-					style={{ "--sidebar-width": `${sessionSidebarWidth}px` } as CSSProperties}
+			<BotDirectoryContext.Provider value={botDirectory}>
+				<ConversationScopeProvider
+					value={{ openAgent: openAgentConversation, viewPermissionRule }}
+					enabled={Boolean(serverReady && !visibleInteraction)}
 				>
-					{isWindows && (
-						<nav aria-label={t("Window navigation")} className="windows-titlebar-navigation">
-							<button
-								aria-label={t("Go back")}
-								disabled={navigationBusy || navigationBack.length === 0}
-								onClick={navigateBack}
-								type="button"
-							>
-								<ArrowLeft aria-hidden="true" size={iconSize.lg} />
-							</button>
-							<button
-								aria-label={t("Go forward")}
-								disabled={navigationBusy || navigationForward.length === 0}
-								onClick={navigateForward}
-								type="button"
-							>
-								<ArrowRight aria-hidden="true" size={iconSize.lg} />
-							</button>
-							<SessionsSidebarToggle onToggle={toggleSessionsSidebar} open={!isCollapsed} size={iconSize.lg} />
-						</nav>
-					)}
-					{sessionsSidebarOpen && (
-						<SessionSidebar
-							agentNavigation={sidebarAgentNavigation}
-							destination={destination}
-							isClosing={sidebarClosing}
-							onDeleteSchedule={deleteScheduledTask}
-							onSettings={openSettings}
-							onUpdate={startDesktopUpdate}
-							onCheckUpdate={checkDesktopUpdate}
-							checkingUpdate={desktopUpdate.checking}
-							onSkills={openSkillsDestination}
-							onSchedules={openSchedulesDestination}
-							onOpenSchedule={openSchedule}
-							onWidthChange={updateSessionSidebarWidth}
-							loadChangelog={api.getChangelog}
-							scheduleTasks={sidebarScheduleTasks}
-							selectedScheduleTaskId={selectedScheduleTaskId}
-							state={sidebarState}
-							updateState={desktopUpdate.state}
-							width={sessionSidebarWidth}
-							workspace={sidebarWorkspace}
+					<div
+						aria-hidden={settingsOpen || undefined}
+						className={`app-shell${isCollapsed ? " sessions-sidebar-collapsed" : ""}`}
+						data-fullscreen={fullscreen || undefined}
+						inert={settingsOpen || undefined}
+						style={{ "--sidebar-width": `${sessionSidebarWidth}px` } as CSSProperties}
+					>
+						{isWindows && (
+							<nav aria-label={t("Window navigation")} className="windows-titlebar-navigation">
+								<button
+									aria-label={t("Go back")}
+									disabled={navigationBusy || navigationBack.length === 0}
+									onClick={navigateBack}
+									type="button"
+								>
+									<ArrowLeft aria-hidden="true" size={iconSize.md} />
+								</button>
+								<button
+									aria-label={t("Go forward")}
+									disabled={navigationBusy || navigationForward.length === 0}
+									onClick={navigateForward}
+									type="button"
+								>
+									<ArrowRight aria-hidden="true" size={iconSize.md} />
+								</button>
+								<SessionsSidebarToggle
+									onToggle={toggleSessionsSidebar}
+									open={!isCollapsed}
+									size={iconSize.sm}
+								/>
+							</nav>
+						)}
+						{sessionsSidebarOpen && (
+							<SessionSidebar
+								agentNavigation={sidebarAgentNavigation}
+								destination={destination}
+								isClosing={sidebarClosing}
+								onDeleteSchedule={deleteScheduledTask}
+								onSettings={openSettings}
+								onUpdate={startDesktopUpdate}
+								onCheckUpdate={checkDesktopUpdate}
+								checkingUpdate={desktopUpdate.checking}
+								onSkills={openSkillsDestination}
+								onCreateBot={openBotCreator}
+								onSchedules={openSchedulesDestination}
+								onOpenSchedule={openSchedule}
+								onWidthChange={updateSessionSidebarWidth}
+								loadChangelog={api.getChangelog}
+								scheduleTasks={sidebarScheduleTasks}
+								selectedScheduleTaskId={selectedScheduleTaskId}
+								state={sidebarState}
+								updateState={desktopUpdate.state}
+								width={sessionSidebarWidth}
+								workspace={sidebarWorkspace}
+							/>
+						)}
+						<main className="workspace">
+							{titlebar}
+							<div className="system-notice-stack">
+								<StartupWarnings local={startupWarnings} server={state.supervisor.startupWarnings} />
+								{state.supervisor.state === "failed" && (
+									<SystemNotice
+										action={{ label: "Retry", onClick: () => void api.retryServer().catch(reportError) }}
+										message={state.supervisor.failure || "App Server could not recover."}
+										title="Metis service stopped"
+										tone="error"
+									/>
+								)}
+								{state.supervisor.state === "restarting" && (
+									<SystemNotice title="App Server is recovering. Your saved session is safe." tone="info" />
+								)}
+								{visibleActiveSession && (
+									<RecoveryBanner errorCode={state.latestTurnErrorCode} session={visibleActiveSession} />
+								)}
+								{errorNotice && (
+									<SystemNotice
+										message={errorNotice.message}
+										onDismiss={clearError}
+										title={errorNotice.title}
+										tone="error"
+									/>
+								)}
+								{!errorNotice && updateNotice && (
+									<SystemNotice
+										message={updateNotice.message}
+										onDismiss={() => setUpdateNotice(null)}
+										title={updateNotice.title}
+										tone={updateNotice.tone}
+									/>
+								)}
+								{!errorNotice && !updateNotice && notice && (
+									<SystemNotice onDismiss={() => setNotice(null)} title={notice} tone="info" />
+								)}
+								{latestNotification && !errorNotice && !updateNotice && !notice && (
+									<SystemNotice
+										key={latestNotification.notificationId}
+										onDismiss={() =>
+											store.dismissNotifications(
+												visibleNotifications.map((notification) => notification.notificationId),
+											)
+										}
+										title={
+											latestNotification.translation
+												? t(latestNotification.translation.key, latestNotification.translation.values)
+												: latestNotification.message
+										}
+										tone={latestNotification.level}
+									/>
+								)}
+							</div>
+							{!bootstrapped ? (
+								<DelayedPlaceholder>
+									<output className="app-bootstrap-loading">
+										<span aria-hidden="true" className="turn-runtime-spinner" />
+										{t(message)}
+									</output>
+								</DelayedPlaceholder>
+							) : destination === "skills" ? (
+								<PluginsPanel
+									api={api}
+									initialSection={pluginSection}
+									onCreateSkillWithMetis={createSkillWithMetis}
+									onSkillsChanged={() => setSkillCatalogEpoch((value) => value + 1)}
+									preferences={projectPreferences}
+									serverReady={serverReady}
+									state={state}
+								/>
+							) : destination === "schedules" ? (
+								<ScheduledTasksPanel
+									api={api}
+									onCreateWithMetis={createScheduleWithMetis}
+									onOpenSession={openScheduledSession}
+									onSelectTask={setSelectedScheduleTaskId}
+									selectedTaskId={selectedScheduleTaskId}
+									serverReady={serverReady}
+									sessions={state.sessionOrder
+										.map((id) => state.sessionsById.get(id))
+										.filter((session): session is SessionSummary => session !== undefined)}
+									store={scheduleStore}
+								/>
+							) : null}
+							{bootstrapped ? (
+								<SessionWorkspaceView
+									agentFocusRequest={agentFocusRequest}
+									onAgentConversationFocus={focusAgentConversation}
+									agentRemovalRequest={agentRemovalRequest}
+									agentRenameRequest={agentRenameRequest}
+									api={api}
+									chat={visibleActiveSession ? null : botHome}
+									draftHome={draftHome}
+									chatView={chatView}
+									chatCwd={toolsSession?.cwd ?? null}
+									chatFocusRequest={chatFocusRequest}
+									inlineInteractions={inlineInteractions}
+									chatIsDraft={newTaskOpen || (space === "bot" && !visibleActiveSession)}
+									chatSessionId={toolsSession?.sessionId ?? null}
+									cleanupSessionIds={toolCleanupSessionIds}
+									closeTabRequest={closeTabRequest}
+									mode={space === "bot" ? "chat" : mode}
+									onActivateSession={activateBrowserSession}
+									onChatSession={focusWorkspaceSession}
+									onCleanupSessionIdsHandled={handleToolCleanupHandled}
+									onDirtySessionIdsChange={handleDirtySessionIdsChange}
+									onError={reportError}
+									onLiveSessionsChange={handleLiveSessionsChange}
+									onNewSession={(target) => {
+										if (space === "bot") openBotCreator();
+										else if (target) void createEmptySessionInProject(target.cwd);
+										else startNewTask();
+									}}
+									planPreviewRequest={planPreviewRequest}
+									previewRequest={previewRequest}
+									knowledgeRequest={knowledgeRequest}
+									process={
+										visibleActiveSession?.sessionId === state.activeSessionId ? state.process : undefined
+									}
+									projectFor={projectFor}
+									sessionsById={state.sessionsById}
+									sessionTitleFor={sessionTitleFor}
+									store={store}
+									theme={resolvedTheme}
+									titlebarTabsSlot={titlebarTabsSlot}
+									titlebarToolsSlot={toolsSidebarAvailable ? titlebarToolsSlot : null}
+									botSidebarPage={botSidebarPage}
+									onBotSidebarPageChange={setBotSidebarPage}
+									toolsSidebarOpen={toolsSidebarAvailable && toolsSidebarOpen}
+									toolsSidebarClosing={toolsSidebarAvailable && toolsSidebarClosing}
+									toolsSidebarWidth={toolsSidebarWidth}
+									onToolsSidebarOpenChange={setToolsSidebar}
+									onToolsSidebarWidthChange={updateToolsSidebarWidth}
+									visible={
+										!settingsOpen &&
+										destination === "tasks" &&
+										(space === "bot" ||
+											newTaskOpen ||
+											visibleActiveSession !== undefined ||
+											activeAgentConversation !== null)
+									}
+								/>
+							) : null}
+							<div className="sr-only" aria-live="polite">
+								{bootstrapped ? t(message) : ""}
+							</div>
+						</main>
+						<InteractionHost
+							interaction={globalInteraction}
+							key={globalInteraction?.interactionId ?? "none"}
+							onRespond={respond}
+							sandboxHealth={
+								globalInteraction
+									? state.sessions.get(globalInteraction.sessionId)?.sandboxHealth
+									: state.sandboxHealth
+							}
 						/>
-					)}
-					<main className="workspace">
-						{titlebar}
-						<div className="system-notice-stack">
-							<StartupWarnings local={startupWarnings} server={state.supervisor.startupWarnings} />
-							{state.supervisor.state === "failed" && (
-								<SystemNotice
-									action={{ label: "Retry", onClick: () => void api.retryServer().catch(reportError) }}
-									message={state.supervisor.failure || "App Server could not recover."}
-									title="Metis service stopped"
-									tone="error"
-								/>
-							)}
-							{state.supervisor.state === "restarting" && (
-								<SystemNotice title="App Server is recovering. Your saved session is safe." tone="info" />
-							)}
-							{visibleActiveSession && (
-								<RecoveryBanner errorCode={state.latestTurnErrorCode} session={visibleActiveSession} />
-							)}
-							{errorNotice && (
-								<SystemNotice
-									message={errorNotice.message}
-									onDismiss={clearError}
-									title={errorNotice.title}
-									tone="error"
-								/>
-							)}
-							{!errorNotice && updateNotice && (
-								<SystemNotice
-									message={updateNotice.message}
-									onDismiss={() => setUpdateNotice(null)}
-									title={updateNotice.title}
-									tone={updateNotice.tone}
-								/>
-							)}
-							{!errorNotice && !updateNotice && notice && (
-								<SystemNotice onDismiss={() => setNotice(null)} title={notice} tone="info" />
-							)}
-							{latestNotification && !errorNotice && !updateNotice && !notice && (
-								<SystemNotice
-									key={latestNotification.notificationId}
-									onDismiss={() =>
-										store.dismissNotifications(
-											visibleNotifications.map((notification) => notification.notificationId),
-										)
-									}
-									title={
-										latestNotification.translation
-											? t(latestNotification.translation.key, latestNotification.translation.values)
-											: latestNotification.message
-									}
-									tone={latestNotification.level}
-								/>
-							)}
-						</div>
-						{!bootstrapped ? (
-							<DelayedPlaceholder>
-								<output className="app-bootstrap-loading">
-									<span aria-hidden="true" className="turn-runtime-spinner" />
-									{t(message)}
-								</output>
-							</DelayedPlaceholder>
-						) : destination === "skills" ? (
-							<PluginsPanel
-								api={api}
-								initialSection={pluginSection}
-								onCreateSkillWithMetis={createSkillWithMetis}
-								onSkillsChanged={() => setSkillCatalogEpoch((value) => value + 1)}
-								preferences={projectPreferences}
-								serverReady={serverReady}
-								state={state}
-							/>
-						) : destination === "schedules" ? (
-							<ScheduledTasksPanel
-								api={api}
-								onCreateWithMetis={createScheduleWithMetis}
-								onOpenSession={openScheduledSession}
-								onSelectTask={setSelectedScheduleTaskId}
-								selectedTaskId={selectedScheduleTaskId}
-								serverReady={serverReady}
-								sessions={state.sessionOrder
-									.map((id) => state.sessionsById.get(id))
-									.filter((session): session is SessionSummary => session !== undefined)}
-								store={scheduleStore}
-							/>
-						) : null}
-						{bootstrapped ? (
-							<SessionWorkspaceView
-								agentFocusRequest={agentFocusRequest}
-								onAgentConversationFocus={focusAgentConversation}
-								agentRemovalRequest={agentRemovalRequest}
-								agentRenameRequest={agentRenameRequest}
-								api={api}
-								chat={newTaskOpen || !visibleActiveSession ? homePage : null}
-								chatView={chatView}
-								chatCwd={toolsSession?.cwd ?? null}
-								chatFocusRequest={chatFocusRequest}
-								inlineInteractions={inlineInteractions}
-								chatIsDraft={newTaskOpen}
-								chatSessionId={toolsSession?.sessionId ?? null}
-								cleanupSessionIds={toolCleanupSessionIds}
-								closeTabRequest={closeTabRequest}
-								mode={mode}
-								onActivateSession={activateBrowserSession}
-								onChatSession={focusWorkspaceSession}
-								onCleanupSessionIdsHandled={handleToolCleanupHandled}
-								onDirtySessionIdsChange={handleDirtySessionIdsChange}
-								onError={reportError}
-								onLiveSessionsChange={handleLiveSessionsChange}
-								onNewSession={(target) => {
-									if (target) void createEmptySessionInProject(target.cwd);
-									else startNewTask();
-								}}
-								planPreviewRequest={planPreviewRequest}
-								previewRequest={previewRequest}
-								knowledgeRequest={knowledgeRequest}
-								process={visibleActiveSession?.sessionId === state.activeSessionId ? state.process : undefined}
-								projectFor={projectFor}
-								sessionsById={state.sessionsById}
-								sessionTitleFor={sessionTitleFor}
-								store={store}
-								theme={resolvedTheme}
-								titlebarTabsSlot={titlebarTabsSlot}
-								titlebarToolsSlot={toolsSidebarAvailable ? titlebarToolsSlot : null}
-								toolsSidebarOpen={toolsSidebarAvailable && toolsSidebarOpen}
-								toolsSidebarClosing={toolsSidebarAvailable && toolsSidebarClosing}
-								toolsSidebarWidth={toolsSidebarWidth}
-								onToolsSidebarOpenChange={setToolsSidebar}
-								onToolsSidebarWidthChange={updateToolsSidebarWidth}
-								visible={
-									!settingsOpen &&
-									destination === "tasks" &&
-									(newTaskOpen || visibleActiveSession !== undefined || activeAgentConversation !== null)
-								}
-							/>
-						) : null}
-						<div className="sr-only" aria-live="polite">
-							{bootstrapped ? t(message) : ""}
-						</div>
-					</main>
-					<InteractionHost
-						interaction={globalInteraction}
-						key={globalInteraction?.interactionId ?? "none"}
-						onRespond={respond}
-						sandboxHealth={
-							globalInteraction
-								? state.sessions.get(globalInteraction.sessionId)?.sandboxHealth
-								: state.sandboxHealth
-						}
-					/>
-				</div>
-				{settingsOpen ? (
-					<SettingsDialog
-						api={api}
-						desktopUpdate={desktopUpdate}
-						workMode={mode}
-						onWorkModeChange={changeMode}
-						generalPreferences={generalPreferences}
-						onClose={closeSettings}
-						onGeneralPreferencesChange={setGeneralPreferences}
-						onThemeChange={setTheme}
-						serverReady={serverReady}
-						sessionId={state.activeSessionId ?? undefined}
-						permissionPreset={
-							state.activeSessionId ? state.sessions.get(state.activeSessionId)?.permissionPreset : undefined
-						}
-						permissionRuleFocus={permissionRuleFocus}
-						focusImageGeneration={imageGenerationSettingsFocus}
-						onDeleteSession={deleteSession}
-						onDeleteAgent={deleteArchivedAgent}
-						onRestoreConversation={restoreArchivedConversation}
-						sessionCwd={state.activeSessionId ? state.sessionsById.get(state.activeSessionId)?.cwd : undefined}
-						sessionTitle={
-							state.activeSessionId
-								? (() => {
-										const summary = state.sessionsById.get(state.activeSessionId);
-										return summary ? sessionDisplayTitle(summary) : undefined;
-									})()
-								: undefined
-						}
-						sandboxHealth={
-							state.activeSessionId
-								? state.sessions.get(state.activeSessionId)?.sandboxHealth
-								: state.sandboxHealth
-						}
-						theme={theme}
-					/>
-				) : null}
-			</ConversationScopeProvider>
+					</div>
+					{botCreateOpen && <BotCreateDialog onClose={() => setBotCreateOpen(false)} onCreate={createBot} />}
+					{settingsOpen ? (
+						<SettingsDialog
+							api={api}
+							desktopUpdate={desktopUpdate}
+							workMode={mode}
+							onWorkModeChange={changeMode}
+							generalPreferences={generalPreferences}
+							onClose={closeSettings}
+							onGeneralPreferencesChange={setGeneralPreferences}
+							onThemeChange={setTheme}
+							serverReady={serverReady}
+							sessionId={state.activeSessionId ?? undefined}
+							permissionPreset={
+								state.activeSessionId ? state.sessions.get(state.activeSessionId)?.permissionPreset : undefined
+							}
+							permissionRuleFocus={permissionRuleFocus}
+							focusImageGeneration={imageGenerationSettingsFocus}
+							onDeleteSession={deleteSession}
+							onDeleteAgent={deleteArchivedAgent}
+							onRestoreConversation={restoreArchivedConversation}
+							sessionCwd={state.activeSessionId ? state.sessionsById.get(state.activeSessionId)?.cwd : undefined}
+							sessionTitle={
+								state.activeSessionId
+									? (() => {
+											const summary = state.sessionsById.get(state.activeSessionId);
+											return summary ? sessionDisplayTitle(summary) : undefined;
+										})()
+									: undefined
+							}
+							sandboxHealth={
+								state.activeSessionId
+									? state.sessions.get(state.activeSessionId)?.sandboxHealth
+									: state.sandboxHealth
+							}
+							theme={theme}
+						/>
+					) : null}
+				</ConversationScopeProvider>
+			</BotDirectoryContext.Provider>
 		</FileSelectionProvider>
 	);
 }

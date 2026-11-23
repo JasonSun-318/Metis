@@ -1,6 +1,7 @@
 import path from "node:path";
 import { expect, type Locator, test } from "@playwright/test";
 import { launchPermissionApp } from "./fixtures/permission-app.ts";
+import { selectWorkMode } from "./work-mode.ts";
 
 async function expectCustomAnswerAligned(card: Locator) {
 	const offset = await card.locator(".ask-user-custom").evaluate((row) => {
@@ -246,7 +247,7 @@ for (const mode of ["chat", "code"] as const) {
 				localStorage.setItem("metis.general-preferences.v1", JSON.stringify({ motion: "reduced" }));
 			});
 			await app.page.reload();
-			if (mode === "code") await app.page.getByRole("button", { name: "Code", exact: true }).click();
+			if (mode === "code") await selectWorkMode(app.page, "code");
 			await app.page.setViewportSize({ width: 900, height: 740 });
 			await expect
 				.poll(() =>

@@ -38,7 +38,7 @@ test.beforeAll(async () => {
 	});
 	await writeFile(
 		path.join(directory, "index.html"),
-		`<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/fixture.css"><style>body{font-family:Inter,-apple-system,sans-serif}#root{height:100%}.fixture-grid{display:grid;grid-template-columns:repeat(var(--fixture-columns),minmax(0,1fr));gap:12px;padding:12px;height:100%}.fixture-conversation{min-width:0;height:100%;border:1px solid var(--border);background:var(--conversation-bg)}.fixture-header{flex:none;padding:10px 24px;border-bottom:1px solid var(--border);font-size:12px}</style></head><body><div id="root"></div><script type="module" src="/fixture.js"></script></body></html>`,
+		`<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/fixture.css"><style>body{font-family:Inter,-apple-system,sans-serif}#root{height:100%}.fixture-grid{display:grid;grid-template-columns:repeat(var(--fixture-columns),minmax(0,1fr));gap:12px;padding:12px;height:100%}.fixture-conversation{min-width:0;height:100%;border:1px solid var(--border);background:var(--conversation-bg)}.fixture-conversation-content{display:flex;min-width:0;min-height:0;flex:1;flex-direction:column}.fixture-conversation.has-bot-sidebar{display:grid;grid-template-columns:minmax(0,1fr) 340px}.fixture-header{flex:none;padding:10px 24px;border-bottom:1px solid var(--border);font-size:12px}</style></head><body><div id="root"></div><script type="module" src="/fixture.js"></script></body></html>`,
 	);
 	server = createServer((request, response) => {
 		const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
@@ -182,3 +182,57 @@ for (const mode of ["chat", "code"] as const)
 			expect(errors).toEqual([]);
 		});
 	}
+
+test("bot creation offers a live built-in shape and color picker", async ({ page }, info) => {
+	await page.setViewportSize({ width: 900, height: 900 });
+	await page.goto(`${url}/?mode=chat&create=1`);
+	const dialog = page.getByRole("dialog");
+	await expect(dialog).toBeVisible();
+	await expect(dialog.locator(".bot-shape-options > button")).toHaveCount(18);
+	await dialog.getByRole("button", { name: "Cloud", exact: true }).click();
+	await dialog.getByRole("button", { name: "Signal blue", exact: true }).click();
+	const preview = dialog.locator(".bot-appearance-preview metis-bot");
+	await expect(preview).toHaveAttribute("shape", "cloud");
+	await expect(preview).toHaveAttribute("color", "#3c82f6");
+	await page.screenshot({ path: info.outputPath("bot-create-appearance.png"), animations: "disabled" });
+});
+
+test("bot identity frames bubbled replies and opens its organized profile sidebar", async ({ page }, info) => {
+	await page.setViewportSize({ width: 1600, height: 900 });
+	await page.goto(`${url}/?mode=chat&bots=1`);
+	const conversation = page.locator('[data-owner="main"]');
+	const trigger = page.getByRole("button", { name: "Open popcorn bot profile" });
+	await expect(trigger).toBeVisible();
+	await expect(conversation.locator(".bot-message-row")).toHaveCount(1);
+	const avatar = await conversation.locator(".bot-message-row > .bot-identity-avatar").boundingBox();
+	const answer = await conversation.locator(".turn-answer").boundingBox();
+	const user = await conversation.locator(".turn-user").first().boundingBox();
+	expect(answer!.x).toBeGreaterThan(avatar!.x + avatar!.width);
+	expect(Math.abs(answer!.y - avatar!.y)).toBeLessThan(4);
+	expect(user!.x).toBeLessThan(answer!.x);
+	expect(
+		await conversation.locator(".turn-answer").evaluate((node) => getComputedStyle(node).backgroundColor),
+	).not.toBe("rgba(0, 0, 0, 0)");
+	await trigger.click();
+	const panel = page.locator(".bot-profile-panel");
+	await expect(panel).toBeVisible();
+	await expect(panel.getByRole("button", { name: "Close", exact: true })).toHaveCount(0);
+	await expect(panel.locator(".bot-profile-menu")).toHaveCSS("border-radius", "12px");
+	await page.screenshot({ path: info.outputPath("bot-conversation-overview.png"), animations: "disabled" });
+	await panel.getByRole("button", { name: "Profile details" }).click();
+	await expect(panel.locator("label input").first()).toHaveValue("popcorn");
+	await expect(panel.locator("textarea").first()).toHaveValue("Jason 的产品经理");
+	await panel.getByRole("button", { name: "Back to Bot profile" }).click();
+	await panel.getByRole("button", { name: "Bot appearance", exact: true }).click();
+	await panel.getByRole("button", { name: "Hexagon", exact: true }).click();
+	await panel.getByRole("button", { name: "Mint", exact: true }).click();
+	const preview = panel.locator(".bot-appearance-preview metis-bot");
+	await expect(preview).toHaveAttribute("shape", "hex");
+	await expect(preview).toHaveAttribute("color", "#27b98b");
+	const save = panel.getByRole("button", { name: "Save changes" });
+	await expect(save).toBeVisible();
+	await expect(save).toBeEnabled();
+	const [saveBox, panelBox] = await Promise.all([save.boundingBox(), panel.boundingBox()]);
+	expect(saveBox!.y + saveBox!.height).toBeLessThanOrEqual(panelBox!.y + panelBox!.height);
+	await page.screenshot({ path: info.outputPath("bot-conversation-profile.png"), animations: "disabled" });
+});

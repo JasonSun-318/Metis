@@ -27,6 +27,8 @@ import { emptyProjection } from "../store/reducer.ts";
 import { iconSize } from "../ui/icon-size.ts";
 import type { WorkMode } from "../work-mode.ts";
 import type { AskUserDraft } from "./AskUserPanel.tsx";
+import { BotConversationHeader } from "./BotConversationHeader.tsx";
+import { useBotDirectory } from "./BotDirectoryContext.tsx";
 import { Composer, type ComposerPrefillRequest } from "./Composer.tsx";
 import { GoalBar } from "./GoalBar.tsx";
 import { type ImageGenerationActions, ImageGenerationContext } from "./ImageGenerationContext.tsx";
@@ -126,6 +128,8 @@ export const SessionChatView = memo(function SessionChatView({
 	const { t } = useTranslation();
 	const chat = useSessionProjection(store, sessionId, focused);
 	const session = chat.session;
+	const botDirectory = useBotDirectory();
+	const bot = session?.bot?.kind === "main" ? botDirectory?.botsById.get(session.bot.botId) : undefined;
 	const bucket = chat.bucket;
 	const projection = bucket ?? EMPTY_PROJECTION;
 	const syncReady = bucket?.syncStatus === "ready";
@@ -735,8 +739,10 @@ export const SessionChatView = memo(function SessionChatView({
 	return (
 		<div className="workspace-body">
 			<div className="conversation-column" data-mode={appearance}>
+				{bot && appearance === "chat" && <BotConversationHeader bot={bot} />}
 				<ImageGenerationContext.Provider value={imageGenerationActions}>
 					<Transcript
+						bot={bot}
 						interactions={{
 							requests: inlineInteractions,
 							onRespond,
@@ -763,7 +769,7 @@ export const SessionChatView = memo(function SessionChatView({
 						loadingOlder={loadingOlder}
 						onCancelPlan={cancelPlanAction}
 						onCopy={copyText}
-						onFork={forkItem}
+						onFork={session?.bot ? undefined : forkItem}
 						onLoadOlder={loadOlder}
 						onOpenDeliveredFile={openDeliveredFile}
 						onOpenPlan={openPlan}

@@ -43,21 +43,27 @@ describe("Sidebar geometry and workspace grid styles", () => {
 	});
 
 	it("uses two Windows titlebar rows and moves the mode switch to the sidebar top", () => {
-		expect(rule(':root[data-platform="win32"] #root').paddingTop).toBe("var(--space-32)");
+		const overlayHeight = "var(--windows-titlebar-height)";
+		expect(rule(':root[data-platform="win32"] #root').paddingTop).toBe(overlayHeight);
 		expect(rule(':root[data-platform="win32"] .workspace').paddingTop).toBe("var(--titlebar-height)");
-		expect(rule(':root[data-platform="win32"] body::before').height).toBe("32px");
+		expect(rule(':root[data-platform="win32"] body::before').height).toBe(overlayHeight);
 
 		// Row two spans the window and hosts session and tool tabs.
 		const row = rule(':root[data-platform="win32"] .workspace-titlebar.windows-titlebar-row');
 		expect(row.position).toBe("fixed");
-		expect(row.top).toBe("32px");
+		expect(row.top).toBe(overlayHeight);
 		expect(row.left).toBe("var(--windows-sidebar-offset, 0px)");
 		expect(row.right).toBe("0px");
-		expect(rule(".windows-titlebar-navigation").position).toBe("fixed");
-		expect(rule(".windows-titlebar-navigation").top).toBe("0px");
-		expect(rule(".windows-titlebar-navigation").height).toBe("32px");
-		expect(rule(".windows-titlebar-navigation button").width).toBe("28px");
-		expect(rule(".windows-titlebar-navigation button").height).toBe("28px");
+		const navigation = rule(".windows-titlebar-navigation");
+		expect(navigation.position).toBe("fixed");
+		expect(navigation.left).toBe("8px");
+		expect(navigation.top).toBe("1px");
+		expect(navigation.height).toBe(`calc(${overlayHeight} - 1px)`);
+		expect(navigation.alignItems).toBe("center");
+		expect(navigation.gap).toBe("2px");
+		const navigationButton = rule(".windows-titlebar-navigation button");
+		expect(navigationButton.width).toBe("28px");
+		expect(navigationButton.height).toBe("28px");
 		expect(
 			rule(
 				':root[data-platform="win32"] .windows-titlebar-row.is-sidebar-collapsed .workspace-titlebar-cell:first-child .workspace-tabbar',

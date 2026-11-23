@@ -48,7 +48,7 @@ export function MemorySessionSettings({
 				});
 				if (generation.current !== requestGeneration) return;
 				for (const session of result.sessions) {
-					if (!session.scheduled) all.set(session.sessionId, session);
+					if (!session.scheduled && !session.bot) all.set(session.sessionId, session);
 				}
 				afterSessionId = result.nextAfterSessionId;
 				if (afterSessionId && cursors.has(afterSessionId)) throw new Error("Repeated session cursor");

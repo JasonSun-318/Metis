@@ -23,6 +23,7 @@ import {
 	upsertSubagentRole,
 	waitForModelRequest,
 } from "./subagent-conversations.fixture.ts";
+import { selectWorkMode } from "./work-mode.ts";
 
 const REAL_START = "SUBAGENT_REAL_START";
 const REAL_FINAL = "SUBAGENT_REAL_FINAL";
@@ -322,7 +323,7 @@ When both children are complete, integrate their results and finish with exactly
 			const beforeColdRead = proxy.requests.length;
 			await page.reload({ waitUntil: "domcontentloaded", timeout: 20_000 });
 			await waitForServerReady(page);
-			if (mode === "code") await page.getByRole("button", { name: "Code", exact: true }).click();
+			if (mode === "code") await selectWorkMode(page, "code");
 			await expect(page.locator(`[data-active-session-id="${parentId}"]`)).toBeVisible();
 			await openAgentConversation(page, runningChild!.name);
 			await expect(page.locator(`[data-agent-id="${runningChild!.agentId}"]`)).toBeVisible();

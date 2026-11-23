@@ -111,6 +111,7 @@ export function recentProjectsFromGroups(projects: readonly ProjectSessionGroup[
 }
 
 interface NewTaskHomeProps {
+	readonly visible?: boolean;
 	readonly busy: boolean;
 	readonly commandRequest?: { readonly id: number; readonly open: boolean };
 	readonly composerFormRef?: Ref<HTMLFormElement>;
@@ -143,6 +144,7 @@ function folderName(folder: string): string {
 }
 
 export function NewTaskHome({
+	visible = true,
 	busy,
 	commandRequest,
 	composerFormRef,
@@ -247,6 +249,7 @@ export function NewTaskHome({
 							<div className="new-task-home-composer">
 								<Composer
 									appearance="chat"
+									inputId={visible ? "composer-input" : "composer-input-work-draft"}
 									commandRequest={commandRequest}
 									disabled={busy}
 									disabledSlashCommands={disabledSlashCommands}

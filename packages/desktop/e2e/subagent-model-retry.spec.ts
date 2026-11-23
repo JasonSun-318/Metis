@@ -20,6 +20,7 @@ import {
 	retryFixture,
 	rootRetrySnapshot,
 } from "./subagent-model-retry.fixture.ts";
+import { selectWorkMode } from "./work-mode.ts";
 
 const cases: readonly ["chat" | "code", RetryScenario][] = [
 	["chat", "recover"],
@@ -114,7 +115,7 @@ for (const [mode, scenario] of cases) {
 				if (scenario !== "stop") {
 					await page.reload({ waitUntil: "domcontentloaded" });
 					await waitForServerReady(page);
-					if (mode === "code") await page.getByRole("button", { name: "Code", exact: true }).click();
+					if (mode === "code") await selectWorkMode(page, "code");
 					await expect(transcript.locator(".notice-error")).toHaveCount(scenario === "exhaust" ? 1 : 0);
 					if (scenario !== "exhaust") await expect(transcript).toContainText(RETRY_SUCCESS);
 				}

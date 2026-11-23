@@ -20,6 +20,7 @@ import {
 	waitForServerReady,
 	writeOfflineProviderConfig,
 } from "./packaged-app-harness.ts";
+import { selectWorkMode } from "./work-mode.ts";
 
 interface SeedSession {
 	readonly id: string;
@@ -502,7 +503,7 @@ test("compact tabs and release notes stay usable when the sidebar is clipped and
 	const workspace = await launchWorkspace({ sessions: [{ id: sessionId, name: "Polish Alpha" }] });
 	const { page } = workspace;
 	try {
-		await page.getByRole("button", { name: "Code", exact: true }).click();
+		await selectWorkMode(page, "code");
 		await page.getByRole("button", { name: "Polish Alpha", exact: true }).click();
 		const codeIcon = page.getByRole("tab", { name: "Polish Alpha", exact: true }).locator('svg[data-mode="code"]');
 		await expect(codeIcon).toBeVisible();
@@ -650,7 +651,7 @@ test("compact tabs and release notes stay usable when the sidebar is clipped and
 		await page.screenshot({ path: testInfo.outputPath("new-task-full-width.png"), animations: "disabled" });
 		await page.getByRole("tab", { name: "Polish Alpha", exact: true }).click();
 		await expect(page.locator('.terminal-panel[aria-hidden="false"]')).toHaveAttribute("id", terminalId!);
-		await page.getByRole("button", { name: "Chat", exact: true }).click();
+		await selectWorkMode(page, "chat");
 		await page.getByRole("button", { name: "New task", exact: true }).click();
 		const chatIcon = page.getByRole("tab", { name: "New task", exact: true }).locator('svg[data-mode="chat"]');
 		await expect(chatIcon).toBeVisible();
@@ -804,7 +805,7 @@ test("browser-style sidebar opens pages, preserves tools, and keeps sessions ind
 	});
 	const { page } = workspace;
 	try {
-		await page.getByRole("button", { name: "Code", exact: true }).click();
+		await selectWorkMode(page, "code");
 		await page.getByRole("button", { name: "Browser Alpha", exact: true }).click();
 		await page.locator(".details-sidebar-toggle").click();
 		const strip = page.locator(".tool-sidebar-tabbar");
@@ -1174,7 +1175,7 @@ test("a file tab keeps workspace authorization after another session is opened",
 	});
 	const { consoleErrors, diagnostics, page, projectDir } = workspace;
 	try {
-		await page.locator(".mode-switch").getByRole("button", { name: "Code", exact: true }).click();
+		await selectWorkMode(page, "code");
 		await page.locator('.session-button[aria-label="Files Alpha"]').click();
 		await page.locator(`[data-active-session-id="${alphaId}"]`).waitFor({ state: "visible" });
 

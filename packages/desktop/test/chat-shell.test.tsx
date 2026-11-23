@@ -3,6 +3,8 @@
 import { EditorView } from "@codemirror/view";
 import type {
 	AgentSummaryView,
+	BotView,
+	ClientParams,
 	ClientResult,
 	McpServerSummaryView,
 	ModelSettingsView,
@@ -10,10 +12,12 @@ import type {
 	SessionSnapshot,
 	SessionSummary,
 } from "@metis/app-protocol";
+import { DEFAULT_BOT_APPEARANCE } from "@metis/app-protocol";
 import { act, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App, sessionDisplayTitle } from "../src/renderer/components/App.tsx";
+import { BotSidebar } from "../src/renderer/components/BotSidebar.tsx";
 import { PluginsPanel } from "../src/renderer/components/PluginsPanel.tsx";
 import { RELEASE_NOTES_READ_VERSION_STORAGE_KEY } from "../src/renderer/components/ReleaseNotesDialog.tsx";
 import { buildSessionTree, clampSessionSidebarWidth } from "../src/renderer/components/SessionSidebar.tsx";
@@ -237,6 +241,20 @@ async function flush() {
 	});
 }
 
+async function selectWorkMode(container: HTMLElement, mode: "chat" | "code"): Promise<void> {
+	const account = container.querySelector<HTMLButtonElement>(".account-menu-trigger")!;
+	if (account.getAttribute("aria-expanded") !== "true") await act(async () => account.click());
+	await act(async () =>
+		container.querySelector<HTMLButtonElement>(".account-menu-popover .account-menu-item")!.click(),
+	);
+	await flush();
+	await act(async () => container.querySelector<HTMLButtonElement>('[data-settings-page="general"]')!.click());
+	const options = container.querySelectorAll<HTMLButtonElement>(".work-mode-segmented button");
+	await act(async () => options[mode === "chat" ? 0 : 1]!.click());
+	await act(async () => container.querySelector<HTMLButtonElement>(".settings-back-button")!.click());
+	await flush();
+}
+
 function changeTextarea(textarea: HTMLElement, value: string) {
 	if (textarea instanceof HTMLTextAreaElement) {
 		Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(textarea, value);
@@ -319,6 +337,7 @@ function createHarness(
 		loseFirstStartResponse?: boolean;
 		scheduleTasks?: readonly ScheduleTaskView[];
 		sessions?: readonly SessionSummary[];
+		bots?: readonly BotView[];
 		mcpLists?: readonly (readonly McpServerSummaryView[])[];
 		changelog?: DesktopChangelog;
 		updateState?: DesktopUpdateState;
@@ -328,6 +347,7 @@ function createHarness(
 	const chat = session("chat-existing", "/work/chat-project", "Chat project task");
 	const code = session("code-existing", "/work/code-project", "Code project task");
 	let sessions = options.sessions ? [...options.sessions] : [chat, code];
+	let bots: BotView[] = [...(options.bots ?? [])];
 	let failFirstOpen = options.failFirstOpen ?? false;
 	let loseFirstCreateResponse = options.loseFirstCreateResponse ?? false;
 	let loseFirstStartResponse = options.loseFirstStartResponse ?? false;
@@ -359,6 +379,57 @@ function createHarness(
 		listSessions: vi.fn(async () => {
 			order.push("list");
 			return { sessions, nextAfterSessionId: null };
+		}),
+		listBots: vi.fn(async () => ({ bots })),
+		createBot: vi.fn(async (input) => {
+			const existing = bots.find((bot) => bot.botId === input.requestId);
+			if (existing) {
+				return {
+					bot: existing,
+					session: sessions.find((session) => session.sessionId === existing.mainSessionId)!,
+				};
+			}
+			const now = new Date().toISOString();
+			const mainSessionId = `bot-main-${input.requestId}`;
+			const bot: BotView = {
+				botId: input.requestId,
+				name: input.name,
+				description: input.description ?? "",
+				systemPrompt: input.systemPrompt ?? "",
+				appearance: input.appearance ?? DEFAULT_BOT_APPEARANCE,
+				mainSessionId,
+				createdAt: now,
+				updatedAt: now,
+			};
+			const main = {
+				...session(mainSessionId, input.cwd ?? "/managed/bot", input.name),
+				cwdOrigin: input.cwd ? ("user-selected" as const) : ("managed" as const),
+				useMemory: false,
+				contributeMemory: false,
+				bot: { botId: bot.botId, kind: "main" as const },
+			};
+			bots = [bot, ...bots];
+			sessions = [main, ...sessions];
+			return { bot, session: main };
+		}),
+		updateBot: vi.fn(async (input: ClientParams<"bot/update">) => {
+			const existing = bots.find((bot) => bot.botId === input.botId)!;
+			const bot: BotView = {
+				...existing,
+				name: input.changes.name?.value ?? existing.name,
+				description: input.changes.description?.value ?? existing.description,
+				systemPrompt: input.changes.systemPrompt?.value ?? existing.systemPrompt,
+				appearance: {
+					shape: input.changes.shape?.value ?? existing.appearance.shape,
+					color: input.changes.color?.value ?? existing.appearance.color,
+				},
+				updatedAt: new Date(Date.parse(existing.updatedAt) + 1).toISOString(),
+			};
+			bots = bots.map((candidate) => (candidate.botId === bot.botId ? bot : candidate));
+			let main = sessions.find((session) => session.sessionId === bot.mainSessionId)!;
+			main = { ...main, name: bot.name };
+			sessions = sessions.map((session) => (session.sessionId === main.sessionId ? main : session));
+			return { bot, session: main };
 		}),
 		listSkills: vi.fn().mockResolvedValue({
 			skills: [
@@ -695,6 +766,23 @@ function createHarness(
 	} as unknown as MetisDesktopApi;
 	return {
 		api,
+		emitBotUpdated: (bot: BotView, cursor: number) => {
+			bots = bots.map((previous) => (previous.botId === bot.botId ? bot : previous));
+			for (const listener of subscribers)
+				listener({
+					type: "app-server",
+					envelope: {
+						jsonrpc: "2.0",
+						method: "connection/events",
+						params: {
+							serverEpoch: EPOCH,
+							fromCursor: cursor,
+							toCursor: cursor,
+							events: [{ type: "bot/updated", bot }],
+						},
+					},
+				});
+		},
 		emitBrowser: (
 			event: Parameters<MetisDesktopApi["subscribeBrowser"]>[0] extends (event: infer Event) => void ? Event : never,
 		) => {
@@ -732,7 +820,7 @@ async function mountWorkspaceFileEditor() {
 	await act(async () => root.render(<App api={api} store={new AppStore()} />));
 	await flush();
 
-	await act(async () => button(container, "Code").click());
+	await selectWorkMode(container, "code");
 	await act(async () => button(container, "Code project task").click());
 	await flush();
 	await addTool(container, "Files");
@@ -1313,10 +1401,10 @@ describe("Chat desktop shell", () => {
 		await act(async () => button(container, "Group sessions").click());
 		await act(async () => menuOption(document.body, "Project").click());
 		expect(projectRow(container, "/work/shared")).toBeTruthy();
-		expect(container.querySelector(".session-grouping-label")?.textContent).toBe("Projects");
+		expect(container.querySelector(".ordinary-session-heading")?.textContent).toBe("Projects");
 		expect(localStorage.getItem("metis.session-grouping.v2")).toBe("project");
 
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await flush();
 		expect(button(container, "Group sessions")).toBeTruthy();
 		expect(container.querySelector(".project-heading")).not.toBeNull();
@@ -1324,7 +1412,9 @@ describe("Chat desktop shell", () => {
 
 		await act(async () => button(container, "Group sessions").click());
 		await act(async () => menuOption(document.body, "None").click());
-		expect(container.querySelector(".session-section")).toBeNull();
+		expect(
+			container.querySelector('.session-section:not([data-sidebar-motion-key="unified:section:bots"])'),
+		).toBeNull();
 		expect(container.querySelectorAll(".session-row")).toHaveLength(3);
 		expect(localStorage.getItem("metis.session-grouping.v2")).toBe("none");
 
@@ -1385,6 +1475,289 @@ describe("Chat desktop shell", () => {
 		await act(async () => root.unmount());
 	});
 
+	it.each([false, true])(
+		"keeps an unsent Work draft across space changes (existing Bot = %s)",
+		async (existingBot) => {
+			(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+			const { api } = createHarness();
+			if (existingBot) {
+				localStorage.setItem("metis.active-conversation.v1", "chat-existing");
+				await api.createBot({ requestId: "11111111-1111-4111-8111-111111111111", name: "Existing Bot" });
+			}
+			const container = document.createElement("div");
+			document.body.append(container);
+			const root = createRoot(container);
+			try {
+				await act(async () => root.render(<App api={api} store={new AppStore()} />));
+				await flush();
+				if (existingBot) {
+					await act(async () => button(container, "New task").click());
+					await flush();
+				}
+				const editor = container.querySelector<HTMLElement>(".new-task-home #composer-input")!;
+				await act(async () => changeTextarea(editor, "Review the attachment"));
+				await act(async () => button(container, "Add to message").click());
+				await act(async () =>
+					button(container.querySelector<HTMLElement>(".composer-add-menu")!, "Add files or photos").click(),
+				);
+				await act(async () => button(container, "Bot").click());
+				await flush();
+				const botPage = container.querySelector<HTMLElement>(
+					existingBot ? ".bot-conversation-header" : ".bot-space-empty",
+				)!;
+				expect(botPage.closest("[hidden]")).toBeNull();
+				expect(editor.closest("[hidden]")).not.toBeNull();
+				await act(async () => button(container, "Work").click());
+				await flush();
+				expect(container.querySelector("#composer-input")).toBe(editor);
+				expect(composerText(editor)).toBe("Review the attachment");
+				expect(editor.closest("form")?.querySelector(".composer-file-card")?.textContent).toContain("report.pdf");
+				expect(api.createSession).not.toHaveBeenCalled();
+			} finally {
+				await act(async () => root.unmount());
+			}
+		},
+	);
+
+	it("opens Bot history without a fork action, and Windows Back returns to its Work session", async () => {
+		(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+		const work = session("ordinary", "/shared", "Original task");
+		const main = {
+			...session("bot-main", "/shared", "Shell Bot"),
+			bot: { kind: "main" as const, botId: "shell-bot" },
+		};
+		const bot: BotView = {
+			botId: "shell-bot",
+			mainSessionId: main.sessionId,
+			name: "Shell Bot",
+			description: "",
+			systemPrompt: "",
+			appearance: DEFAULT_BOT_APPEARANCE,
+			createdAt: main.createdAt,
+			updatedAt: main.updatedAt,
+		};
+		localStorage.setItem("metis.active-conversation.v1", work.sessionId);
+		const { api, emitEvent } = createHarness({ sessions: [work, main], bots: [bot] });
+		vi.mocked(api.openSession).mockImplementation(async ({ sessionId }) => ({
+			...snapshot(sessionId === main.sessionId ? main : work),
+			recentItems: [
+				{
+					itemId: "reply",
+					sessionId,
+					role: "assistant",
+					state: "completed",
+					content: [{ type: "text", text: "A completed reply" }],
+					createdAt: main.createdAt,
+				},
+			],
+		}));
+		const store = new AppStore();
+		const container = document.createElement("div");
+		document.body.append(container);
+		const root = createRoot(container);
+		try {
+			await act(async () => root.render(<App api={api} store={store} />));
+			await flush();
+			const visiblePanel = () => container.querySelector<HTMLElement>(".workspace-panel:not([hidden])")!;
+			expect(visiblePanel().querySelector(".turn-fork-button")).not.toBeNull();
+			await act(async () => button(container, "Bot").click());
+			await flush();
+			expect(visiblePanel().textContent).toContain("A completed reply");
+			expect(visiblePanel().querySelector(".turn-fork-button")).toBeNull();
+			await act(async () => button(container, "Go back").click());
+			await flush();
+			expect(store.getSnapshot().activeSessionId).toBe(work.sessionId);
+			expect(container.querySelector(".mode-switch")?.getAttribute("data-mode")).toBe("work");
+			await act(async () => button(container, "Go forward").click());
+			await flush();
+			expect(store.getSnapshot().activeSessionId).toBe(main.sessionId);
+			expect(container.querySelector(".mode-switch")?.getAttribute("data-mode")).toBe("bot");
+			await act(async () =>
+				emitEvent({
+					type: "app-server",
+					envelope: {
+						jsonrpc: "2.0",
+						method: "connection/events",
+						params: {
+							serverEpoch: EPOCH,
+							fromCursor: 1,
+							toCursor: 1,
+							events: [{ type: "project/invalidated", cwd: "/shared", reason: "deleted" }],
+						},
+					},
+				}),
+			);
+			expect(store.getSnapshot().sessionsById.has(main.sessionId)).toBe(true);
+			expect(store.getSnapshot().sessionsById.has(work.sessionId)).toBe(false);
+			expect(api.listBots).toHaveBeenCalledTimes(1);
+		} finally {
+			await act(async () => root.unmount());
+		}
+	});
+
+	it("creates a named bot from the conversation sidebar and opens its main session", async () => {
+		(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+		saveProfileIdentity({ displayName: "Jason", avatarDataUrl: null });
+		const { api, emitBotUpdated } = createHarness();
+		const store = new AppStore();
+		const container = document.createElement("div");
+		document.body.append(container);
+		const root = createRoot(container);
+		try {
+			await act(async () => root.render(<App api={api} store={store} />));
+			await flush();
+			expect(container.querySelector(".bot-session-row")).toBeNull();
+			await act(async () => button(container, "Bot").click());
+			await flush();
+			expect(container.querySelector(".new-task-button")).toBeNull();
+			expect(container.querySelector(".session-sidebar .sidebar-nav-button")).toBeNull();
+			expect(container.querySelector(".bot-space-empty")).not.toBeNull();
+			const newBotButton = button(container, "New bot");
+			expect(newBotButton.closest(".session-section")?.textContent).toContain("Bots");
+			expect(container.querySelector(".new-bot-button")).toBeNull();
+			await act(async () => newBotButton.click());
+			expect(container.querySelectorAll(".bot-create-dialog input")).toHaveLength(1);
+			expect(container.querySelectorAll(".bot-create-dialog textarea")).toHaveLength(0);
+			await act(async () =>
+				changeInput(container.querySelector<HTMLInputElement>(".bot-create-dialog input")!, "Shell Bot"),
+			);
+			expect(container.querySelectorAll(".bot-shape-options > button")).toHaveLength(18);
+			await act(async () => button(container, "Hexagon").click());
+			await act(async () => button(container, "Mint").click());
+			await act(async () => button(container, "Create bot").click());
+			await flush();
+
+			expect(api.createBot).toHaveBeenCalledWith({
+				requestId: expect.any(String),
+				name: "Shell Bot",
+				appearance: { shape: "hex", color: "#27b98b" },
+				description: "",
+				systemPrompt: "",
+				greetingContext: { displayName: "Jason", language: "en" },
+			});
+			const created = (await vi.mocked(api.createBot).mock.results[0]!.value) as ClientResult<"bot/create">;
+			expect(api.openSession).toHaveBeenCalledWith({ sessionId: created.bot.mainSessionId });
+			expect(store.getSnapshot().activeSessionId).toBe(created.bot.mainSessionId);
+			const row = container.querySelector(".bot-session-row");
+			expect(row).not.toBeNull();
+			expect(row?.querySelector(".bot-session-avatar")).not.toBeNull();
+			expect(row?.textContent).toContain("Shell Bot");
+			expect(row?.querySelector(".bot-session-preview")?.textContent).toBe("No messages yet.");
+			expect(row?.closest(".session-section")).toBe(newBotButton.closest(".session-section"));
+			await act(async () => button(container, "Open Shell Bot bot profile").click());
+			const panel = container.querySelector<HTMLElement>(".tool-sidebar .bot-profile-panel");
+			expect(panel).not.toBeNull();
+			expect(container.querySelectorAll(".bot-profile-panel")).toHaveLength(1);
+			expect(panel?.querySelector(".bot-profile-heading")).toBeNull();
+			expect(container.querySelector(".workspace-titlebar-tools-slot .bot-profile-heading")).not.toBeNull();
+			expect(container.querySelectorAll('.bot-profile-panel [aria-label="Close"]')).toHaveLength(0);
+			expect(container.querySelectorAll(".details-sidebar-toggle")).toHaveLength(1);
+			await act(async () => button(panel!, "Profile details").click());
+			await act(async () => changeInput(panel!.querySelector("label input")!, "Product Bot"));
+			await act(async () => changeTextarea(panel!.querySelector("textarea")!, "Product manager"));
+			const remote = {
+				...created.bot,
+				updatedAt: new Date(Date.parse(created.bot.updatedAt) + 1).toISOString(),
+				systemPrompt: "Instructions from this Bot's tool",
+			};
+			await act(async () => emitBotUpdated(remote, 1));
+			await act(async () => button(panel!, "Save changes").click());
+			await flush();
+			expect(api.updateBot).toHaveBeenCalledWith({
+				requestId: expect.any(String),
+				botId: created.bot.botId,
+				changes: {
+					name: { expected: "Shell Bot", value: "Product Bot" },
+					description: { expected: "", value: "Product manager" },
+				},
+			});
+			const saved = await vi.mocked(api.updateBot).mock.results[0]!.value;
+			expect(saved.bot.systemPrompt).toBe(remote.systemPrompt);
+			expect(store.getSnapshot().sessionsById.get(created.bot.mainSessionId)?.name).toBe("Product Bot");
+			expect(row?.textContent).toContain("Product Bot");
+			expect(panel?.textContent).toContain("Bot profile saved.");
+			await act(async () => button(container, "Back to Bot profile").click());
+			await act(async () => button(panel!, "Browser").click());
+			expect(panel?.getAttribute("data-page")).toBe("browser");
+			expect(container.querySelector(".tool-sidebar-body")?.hasAttribute("hidden")).toBe(false);
+			await act(async () => button(container, "Work").click());
+			await flush();
+			await act(async () => button(container, "Chat project task").click());
+			await flush();
+			expect(container.querySelector(".bot-profile-panel")).toBeNull();
+			expect(container.querySelector(".tool-sidebar-body")?.hasAttribute("hidden")).toBe(false);
+			await act(async () => button(container, "Bot").click());
+			await flush();
+			const restoredPanel = container.querySelector<HTMLElement>(".tool-sidebar .bot-profile-panel");
+			expect(restoredPanel).not.toBeNull();
+			await act(async () => button(container, "Back to Bot profile").click());
+			expect(restoredPanel?.textContent).toContain("Product Bot");
+			await act(async () => button(container, "Work").click());
+			await flush();
+			expect(container.querySelector(".bot-session-row")).toBeNull();
+			expect(container.querySelector(".new-task-button")).not.toBeNull();
+			expect(localStorage.getItem("metis.activeSessionId.bot")).toBe(created.bot.mainSessionId);
+			await act(async () => button(container, "Bot").click());
+			await flush();
+			expect(container.querySelector(".bot-session-row")?.textContent).toContain("Product Bot");
+			expect(container.querySelector(".bot-conversation-header")?.textContent).toContain("Product Bot");
+			expect(localStorage.getItem("metis.work-mode.v1")).toBe("chat");
+		} finally {
+			await act(async () => root.unmount());
+			saveProfileIdentity(DEFAULT_PROFILE_IDENTITY);
+		}
+	});
+
+	it.each(["Keep my edits", "Use latest values"] as const)(
+		"resolves a Bot profile field conflict with '%s'",
+		async (choice) => {
+			(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+			const { api } = createHarness();
+			const { bot } = await api.createBot({
+				requestId: "11111111-1111-4111-8111-111111111111",
+				name: "Review Bot",
+				systemPrompt: "Original instructions",
+			});
+			const container = document.createElement("div");
+			document.body.append(container);
+			const root = createRoot(container);
+			const render = (profile: BotView) =>
+				act(async () =>
+					root.render(<BotSidebar bot={profile} page="prompt" onSave={api.updateBot} onNavigate={vi.fn()} />),
+				);
+			const latest = {
+				...bot,
+				systemPrompt: "Instructions from the Bot",
+				updatedAt: new Date(Date.parse(bot.updatedAt) + 1).toISOString(),
+			};
+			try {
+				await render(bot);
+				const textarea = container.querySelector("textarea")!;
+				await act(async () => changeTextarea(textarea, "My instructions"));
+				await render(latest);
+				const save = button(container, "Save changes");
+				expect(save.disabled).toBe(true);
+				expect(textarea.value).toBe("My instructions");
+				expect(container.querySelector('[role="alert"]')).not.toBeNull();
+				await act(async () => button(container, choice).click());
+				if (choice === "Keep my edits") {
+					await act(async () => save.click());
+					expect(api.updateBot).toHaveBeenCalledWith({
+						requestId: expect.any(String),
+						botId: bot.botId,
+						changes: { systemPrompt: { expected: latest.systemPrompt, value: "My instructions" } },
+					});
+				} else {
+					expect(textarea.value).toBe(latest.systemPrompt);
+					expect(save.disabled).toBe(true);
+					expect(api.updateBot).not.toHaveBeenCalled();
+				}
+			} finally {
+				await act(async () => root.unmount());
+			}
+		},
+	);
+
 	it("restores Keep Awake during bootstrap without opening Scheduled tasks", async () => {
 		localStorage.setItem("metis.scheduleKeepAwake.v1", "true");
 		const { api } = createHarness();
@@ -1406,7 +1779,7 @@ describe("Chat desktop shell", () => {
 		await act(async () => root.render(<App api={api} store={new AppStore()} />));
 		await flush();
 		expect(button(container, "Scheduled tasks")).toBeTruthy();
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		expect(
 			[...container.querySelectorAll("button")].some(
 				(candidate) => candidate.textContent?.trim() === "Scheduled tasks",
@@ -2058,7 +2431,7 @@ describe("Chat desktop shell", () => {
 		expect(
 			[
 				...sessionList.querySelectorAll(
-					":scope > .session-grouping-label, :scope > .sidebar-list-motion > .loose-tasks > h2, :scope > .sidebar-list-motion > .scheduled-task-quick-list > h2",
+					":scope > .sidebar-list-motion > .ordinary-session-heading, :scope > .sidebar-list-motion > .loose-tasks > h2, :scope > .sidebar-list-motion > .scheduled-task-quick-list > h2",
 				),
 			].map((element) => element.textContent),
 		).toEqual(["Projects", "Tasks", "Scheduled tasks"]);
@@ -2419,13 +2792,13 @@ describe("Chat desktop shell", () => {
 		chatGroup = projectRow(container, "/work/shared");
 		expect(chatGroup.querySelector(".project-heading > span:not([aria-hidden])")?.textContent).toBe("Chat alias");
 		await act(async () => button(chatGroup, "Pin").click());
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await flush();
 		const codeGroup = projectRow(container, "/work/shared");
 		expect(codeGroup.querySelector(".project-heading > span:not([aria-hidden])")?.textContent).toBe("Chat alias");
 		await act(async () => button(codeGroup, "Project actions").click());
 		expect(button(codeGroup, "Unpin")).not.toBeNull();
-		await act(async () => button(container, "Chat").click());
+		await selectWorkMode(container, "chat");
 		await flush();
 		chatGroup = projectRow(container, "/work/shared");
 		expect(chatGroup.querySelector(".project-heading > span:not([aria-hidden])")?.textContent).toBe("Chat alias");
@@ -2508,7 +2881,7 @@ describe("Chat desktop shell", () => {
 		expect([...loadProjectPreferences(localStorage).values()]).toEqual([]);
 		expect(loadSessionPins(localStorage)).toEqual(new Set());
 		expect(api.deleteProject).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/work/shared" }));
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		expect(container.textContent).not.toContain("Code preserved");
 		await act(async () => root.unmount());
 	});
@@ -3032,7 +3405,7 @@ describe("Chat desktop shell", () => {
 		await act(async () => menuOption(container, "Full").click());
 		const pendingTrigger = button(container, "Select permissions, current Ask");
 		expect(pendingTrigger.disabled).toBe(true);
-		for (const label of ["Chat", "Code", "New task", "Customize", "Chat project task"]) {
+		for (const label of ["Work", "Bot", "New task", "Customize", "Chat project task"]) {
 			expect(button(container, label).disabled, label).toBe(false);
 		}
 
@@ -3466,7 +3839,7 @@ describe("Chat desktop shell", () => {
 		await act(async () => root.render(<App api={api} store={new AppStore()} />));
 		await flush();
 
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await flush();
 		await act(async () => button(container, "New task").click());
 
@@ -3530,7 +3903,7 @@ describe("Chat desktop shell", () => {
 		await act(async () => root.render(<App api={api} store={new AppStore()} />));
 		await flush();
 
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await flush();
 		expect(container.querySelector('[role="dialog"]')).toBeNull();
 		expect(container.querySelector(".new-task-home")).not.toBeNull();
@@ -3567,7 +3940,7 @@ describe("Chat desktop shell", () => {
 			);
 			expect(container.textContent).toContain("report.pdf");
 
-			await act(async () => button(container, "Code").click());
+			await selectWorkMode(container, "code");
 			await flush();
 
 			expect(container.querySelector<HTMLElement>(".new-task-home")?.dataset.mode).toBe("code");
@@ -3592,7 +3965,7 @@ describe("Chat desktop shell", () => {
 		const root = createRoot(container);
 		await act(async () => root.render(<App api={api} store={new AppStore()} />));
 		await flush();
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await flush();
 		await act(async () => button(container, "New task").click());
 		const draftEditor = container.querySelector<HTMLElement>("#composer-input")!;
@@ -3661,7 +4034,7 @@ describe("Chat desktop shell", () => {
 		const root = createRoot(container);
 		await act(async () => root.render(<App api={api} store={new AppStore()} />));
 		await flush();
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await flush();
 		await act(async () => button(container, "New task").click());
 		await act(async () => button(container, "Create a new project").click());
@@ -3672,9 +4045,9 @@ describe("Chat desktop shell", () => {
 		await act(async () => container.querySelector<HTMLFormElement>(".code-project-form")!.requestSubmit());
 		await flush();
 
-		await act(async () => button(container, "Chat").click());
+		await selectWorkMode(container, "chat");
 		await flush();
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await flush();
 		expect(container.querySelector(".new-task-home")).not.toBeNull();
 		expect(container.textContent).not.toContain("Stale Project");
@@ -3697,7 +4070,7 @@ describe("Chat desktop shell", () => {
 		await flush();
 		vi.mocked(api.listSkills).mockClear();
 
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await act(async () => button(container, "Code project task").click());
 		await flush();
 
@@ -3733,8 +4106,8 @@ describe("Chat desktop shell", () => {
 		expect(container.querySelector(".composer-skill-menu")?.textContent).toContain("pdf");
 		await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
 
+		await selectWorkMode(container, "code");
 		vi.mocked(api.listSkills).mockImplementationOnce(() => new Promise(() => undefined));
-		await act(async () => button(container, "Code").click());
 		await act(async () => button(container, "Code project task").click());
 		await flush();
 		await act(async () => button(container, "Add to message").click());
@@ -4277,7 +4650,7 @@ describe("Chat desktop shell", () => {
 		const root = createRoot(container);
 		await act(async () => root.render(<App api={api} store={new AppStore()} />));
 		await flush();
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await act(async () => button(container, "Code project task").click());
 		await flush();
 
@@ -4345,7 +4718,7 @@ describe("Chat desktop shell", () => {
 		const root = createRoot(container);
 		await act(async () => root.render(<App api={api} store={new AppStore()} />));
 		await flush();
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await act(async () => button(container, "Code project task").click());
 		await flush();
 
@@ -4963,7 +5336,7 @@ describe("Chat desktop shell", () => {
 		const root = createRoot(container);
 		await act(async () => root.render(<App api={api} store={new AppStore()} />));
 		await flush();
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await act(async () => button(container, "Code project task").click());
 		await flush();
 
@@ -5072,7 +5445,7 @@ describe("Chat desktop shell", () => {
 		const root = createRoot(container);
 		await act(async () => root.render(<App api={api} store={new AppStore()} />));
 		await flush();
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await flush();
 		await act(async () => button(container, "New task").click());
 		await act(async () => button(container, "Choose workspace").click());
@@ -5284,7 +5657,7 @@ describe("Chat desktop shell", () => {
 
 		expect(button(container, "Select model").disabled).toBe(true);
 		expect(container.querySelectorAll(".session-sidebar button:disabled")).toHaveLength(0);
-		for (const label of ["Chat", "Code", "New task", "Customize", "Chat project task"]) {
+		for (const label of ["Work", "Bot", "New task", "Customize", "Chat project task"]) {
 			expect(button(container, label).disabled, label).toBe(false);
 		}
 
@@ -5317,7 +5690,7 @@ describe("Chat desktop shell", () => {
 
 		expect(container.textContent).toContain("Chat project task");
 		expect(container.querySelectorAll(".session-sidebar button:disabled")).toHaveLength(0);
-		for (const label of ["Chat", "Code", "New task", "Customize", "Chat project task"]) {
+		for (const label of ["Work", "Bot", "New task", "Customize", "Chat project task"]) {
 			expect(button(container, label).disabled, label).toBe(false);
 		}
 
@@ -5379,14 +5752,8 @@ describe("Chat desktop shell", () => {
 		await act(async () => root.render(<App api={api} store={new AppStore()} />));
 		await flush();
 		localStorage.setItem("metis.activeSessionId.chat", "chat-existing");
-		expect(container.querySelector(".mode-switch")?.getAttribute("data-mode")).toBe("chat");
+		expect(container.querySelector(".mode-switch")?.getAttribute("data-mode")).toBe("work");
 		expect(container.querySelectorAll(".mode-switch-indicator")).toHaveLength(1);
-
-		await act(async () => button(container, "Code").click());
-		await flush();
-		expect(container.querySelector(".mode-switch")?.getAttribute("data-mode")).toBe("code");
-		await act(async () => button(container, "Chat").click());
-		await flush();
 
 		expect(container.textContent).toContain("open failed once");
 		expect(container.querySelector(".new-task-home")).not.toBeNull();
@@ -5408,7 +5775,7 @@ describe("Chat desktop shell", () => {
 
 		const editor = container.querySelector("#composer-input");
 		const calls = vi.mocked(api.openSession).mock.calls.length;
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		expect(api.openSession).toHaveBeenCalledTimes(calls);
 		expect(container.querySelector("#composer-input")).toBe(editor);
 		expect(container.querySelector(".new-task-home")).toBeNull();
@@ -5498,7 +5865,7 @@ describe("Chat desktop shell", () => {
 		await flush();
 		localStorage.setItem("metis.activeSessionId.chat", "chat-existing");
 
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await act(async () => button(container, "Code project task").click());
 		await flush();
 		expect(container.textContent).toContain("Code project task");
@@ -5535,7 +5902,7 @@ describe("Chat desktop shell", () => {
 			backendCalls,
 		);
 
-		await act(async () => button(container, "Chat").click());
+		await selectWorkMode(container, "chat");
 		await act(async () => button(container, "Chat project task").click());
 		await flush();
 		expect(api.openSession).toHaveBeenLastCalledWith({ sessionId: "chat-existing" });
@@ -5584,11 +5951,10 @@ describe("Chat desktop shell", () => {
 		expect(container.querySelector(".plugins-catalog-page")).not.toBeNull();
 		expect(button(container, "Go back").disabled).toBe(false);
 
-		await act(async () => button(container, "Code").click());
 		await act(async () => button(container, "Go back").click());
 		await flush();
 		expect(container.querySelector(".new-task-home")).not.toBeNull();
-		expect(container.querySelector(".mode-switch")?.getAttribute("data-mode")).toBe("code");
+		expect(container.querySelector(".mode-switch")?.getAttribute("data-mode")).toBe("work");
 		expect(button(container, "Go forward").disabled).toBe(false);
 
 		await act(async () => button(container, "Go forward").click());
@@ -5739,10 +6105,10 @@ describe("Chat desktop shell", () => {
 			),
 		).toEqual(["tool-tabs-scroll", "tool-add"]);
 
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await act(async () => button(container, "Code project task").click());
 		await flush();
-		await act(async () => button(container, "Chat").click());
+		await selectWorkMode(container, "chat");
 		await act(async () => button(container, "Chat project task").click());
 		await flush();
 		expect(api.createTerminal).toHaveBeenCalledTimes(1);
@@ -6270,7 +6636,7 @@ describe("Chat desktop shell", () => {
 		await act(async () => root.render(<App api={api} store={new AppStore()} />));
 		await flush();
 
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await act(async () => button(container, "Code project task").click());
 		await flush();
 		await act(async () => button(container, "Other task").click());
@@ -6400,7 +6766,7 @@ describe("Chat desktop shell", () => {
 		try {
 			await act(async () => root.render(<App api={api} store={new AppStore()} />));
 			await flush();
-			await act(async () => button(container, "Code").click());
+			await selectWorkMode(container, "code");
 			await act(async () => button(container, "Code project task").click());
 			await flush();
 			await act(async () => button(container, "Mode race worker").click());
@@ -6480,7 +6846,7 @@ describe("Chat desktop shell", () => {
 		await act(async () => root.render(<App api={api} store={new AppStore()} />));
 		await flush();
 
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await act(async () => button(container, "Code project task").click());
 		await flush();
 		await addTool(container, "Knowledge");
@@ -6812,7 +7178,7 @@ describe("Chat desktop shell", () => {
 				await act(async () => root.render(<App api={api} store={new AppStore()} />));
 				await flush();
 				if (mode === "code") {
-					await act(async () => button(container, "Code").click());
+					await selectWorkMode(container, "code");
 					await act(async () => button(container, "Code project task").click());
 					await flush();
 				}
@@ -6882,7 +7248,7 @@ describe("Chat desktop shell", () => {
 		await act(async () => root.render(<App api={api} store={new AppStore()} />));
 		await flush();
 
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await act(async () => button(container, "Code project task").click());
 		await flush();
 		await addTool(container, "Review");
@@ -6913,7 +7279,7 @@ describe("Chat desktop shell", () => {
 		const root = createRoot(container);
 		await act(async () => root.render(<App api={api} store={new AppStore()} />));
 		await flush();
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await act(async () => button(container, "Code project task").click());
 		await flush();
 		await addTool(container, "Terminal");
@@ -6968,7 +7334,7 @@ describe("Chat desktop shell", () => {
 		await flush();
 		Object.defineProperty(container.querySelector(".workspace"), "clientWidth", { configurable: true, value: 1_200 });
 
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await act(async () => button(container, "Code project task").click());
 		await flush();
 		await addTool(container, "Files");
@@ -7026,10 +7392,10 @@ describe("Chat desktop shell", () => {
 		expect(container.querySelector('.file-tree-row [title="docs/guide.md"]')).not.toBeNull();
 
 		expect(container.querySelectorAll(".cm-editor")).toHaveLength(1);
-		await act(async () => button(container, "Chat").click());
+		await selectWorkMode(container, "chat");
 		await flush();
 		expect(container.querySelectorAll(".cm-editor")).toHaveLength(1);
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await act(async () => button(container, "Code project task").click());
 		await flush();
 		await act(async () => button(activeWorkspace(container), "README.md").click());
@@ -7040,7 +7406,7 @@ describe("Chat desktop shell", () => {
 		root = createRoot(container);
 		await act(async () => root.render(<App api={api} store={new AppStore()} />));
 		await flush();
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await act(async () => button(container, "Code project task").click());
 		await flush();
 		await addTool(container, "Files");
@@ -7077,7 +7443,7 @@ describe("Chat desktop shell", () => {
 		const root = createRoot(container);
 		await act(async () => root.render(<App api={api} store={new AppStore()} />));
 		await flush();
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await act(async () => button(container, "Code project task").click());
 		await flush();
 		await addTool(container, "Files");
@@ -7125,10 +7491,10 @@ describe("Chat desktop shell", () => {
 		await act(async () => button(fileTabbar, "README.md").click());
 		editor = codeEditor(container, "Edit README.md");
 		expect(editor.state.doc.toString()).toBe("# Edited README");
-		await act(async () => button(container, "Chat").click());
+		await selectWorkMode(container, "chat");
 		await flush();
 		expect([...container.querySelectorAll(".cm-editor")].filter((node) => !node.closest("[hidden]"))).toHaveLength(1);
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await act(async () => button(container, "Code project task").click());
 		await flush();
 		await act(async () => button(fileTabbar, "README.md").click());
@@ -7330,7 +7696,7 @@ describe("Chat desktop shell", () => {
 		const root = createRoot(container);
 		await act(async () => root.render(<App api={api} store={new AppStore()} />));
 		await flush();
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await act(async () => button(container, "Code project task").click());
 		await flush();
 		await addTool(container, "Files");
@@ -7495,7 +7861,7 @@ describe("Chat desktop shell", () => {
 		await act(async () => root.render(<App api={api} store={new AppStore()} />));
 		await flush();
 
-		await act(async () => button(container, "Code").click());
+		await selectWorkMode(container, "code");
 		await act(async () => button(container, "Code project task").click());
 		await flush();
 		await addTool(container, "Files");
@@ -7810,7 +8176,7 @@ describe("Chat desktop shell", () => {
 		await flush();
 
 		expect(api.openSession).toHaveBeenLastCalledWith({ sessionId: target.sessionId });
-		expect(container.querySelector(".mode-switch")?.getAttribute("data-mode")).toBe("chat");
+		expect(container.querySelector(".mode-switch")?.getAttribute("data-mode")).toBe("work");
 		expect(api.setWorkspaceEditState).toHaveBeenLastCalledWith({
 			dirty: false,
 			language: "en",

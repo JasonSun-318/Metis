@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 
-import type { ItemContentBlockView, ItemView } from "@metis/app-protocol";
+import type { BotView, ItemContentBlockView, ItemView } from "@metis/app-protocol";
 import type { FileDiffMetadata } from "@pierre/diffs";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CodeTranscriptTurn } from "../src/renderer/components/CodeTranscriptTurn.tsx";
+import { ConversationInteractionContext } from "../src/renderer/components/ConversationInteractionCards.tsx";
 import {
 	shouldAdjustTranscriptScroll,
 	shouldFollowTranscript,
@@ -114,6 +115,101 @@ const turnItems: ItemView[] = [
 afterEach(() => document.body.replaceChildren());
 
 describe("TranscriptTurn", () => {
+	it("uses bubbled bot messages without exposing execution details and keeps ordinary turns unchanged", async () => {
+		const bot: BotView = {
+			botId: SESSION_ID,
+			name: "popcorn",
+			description: "Product manager",
+			systemPrompt: "Clarify goals first.",
+			appearance: { shape: "hex", color: "#705cff" },
+			mainSessionId: SESSION_ID,
+			createdAt: "2026-07-22T00:00:00.000Z",
+			updatedAt: "2026-07-22T00:00:00.000Z",
+		};
+		const container = document.createElement("div");
+		document.body.append(container);
+		const root = createRoot(container);
+		try {
+			await act(async () => root.render(<TranscriptTurn bot={bot} items={turnItems} />));
+			const messages = container.querySelectorAll(".bot-message-row");
+			expect(messages).toHaveLength(2);
+			expect(messages[0]?.querySelector(".bot-message-content > .turn-intermediate")).not.toBeNull();
+			expect(messages[1]?.querySelector(".bot-message-content > .turn-answer")).not.toBeNull();
+			expect(container.querySelector(".execution-chain")).toBeNull();
+			expect(container.querySelector(".transcript-tool-group")).toBeNull();
+			expect(container.textContent).not.toContain(LONG_THINKING);
+			const user = container.querySelector(".turn-user")!;
+			expect(user.compareDocumentPosition(messages[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+			await act(async () => root.render(<TranscriptTurn items={turnItems} />));
+			expect(container.querySelector(".bot-message-row")).toBeNull();
+			expect(container.querySelector(".execution-chain")).not.toBeNull();
+		} finally {
+			await act(async () => root.unmount());
+		}
+	});
+
+	it("keeps required Bot questions interactive while hiding the tool execution chain", async () => {
+		const bot: BotView = {
+			botId: SESSION_ID,
+			name: "popcorn",
+			description: "",
+			systemPrompt: "",
+			appearance: { shape: "blob", color: "#705cff" },
+			mainSessionId: SESSION_ID,
+			createdAt: "2026-07-22T00:00:00.000Z",
+			updatedAt: "2026-07-22T00:00:00.000Z",
+		};
+		const container = document.createElement("div");
+		document.body.append(container);
+		const root = createRoot(container);
+		try {
+			await act(async () =>
+				root.render(
+					<ConversationInteractionContext.Provider
+						value={{
+							requests: [
+								{
+									interactionId: "22222222-2222-4222-8222-222222222222",
+									sessionId: SESSION_ID,
+									kind: "ask_user",
+									toolCallId: "ask-1",
+									title: "Bot has a question",
+									message: "Answer to continue.",
+									createdAt: "2026-07-22T00:00:00.000Z",
+									questions: [
+										{
+											id: "question:0",
+											question: "Which direction should I take?",
+											multiple: false,
+											choices: [{ id: "choice:0", label: "Product" }],
+										},
+									],
+								},
+							],
+							onRespond: async () => undefined,
+							receipts: new Map(),
+						}}
+					>
+						<TranscriptTurn
+							bot={bot}
+							items={[
+								item("ask-1", "assistant", [
+									{ type: "tool_call", toolCallId: "ask-1", name: "ask_user", state: "running" },
+								]),
+							]}
+						/>
+					</ConversationInteractionContext.Provider>,
+				),
+			);
+			expect(container.querySelector("[data-interaction-id]")?.textContent).toContain(
+				"Which direction should I take?",
+			);
+			expect(container.querySelector(".execution-chain")).toBeNull();
+		} finally {
+			await act(async () => root.unmount());
+		}
+	});
+
 	it.each([
 		["chat", TranscriptTurn],
 		["code", CodeTranscriptTurn],

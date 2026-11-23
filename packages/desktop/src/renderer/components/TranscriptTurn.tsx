@@ -1,9 +1,10 @@
 import type { ItemContentBlockView } from "@metis/app-protocol";
-import { memo, useContext, useEffect, useRef, useState } from "react";
+import { memo, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { GitFork, ImageSquare } from "../icons.tsx";
 import { iconSize } from "../ui/icon-size.ts";
 import { AgentReportMessage } from "./AgentReportMessage.tsx";
+import { BotIdentityAvatar } from "./BotIdentityAvatar.tsx";
 import { ChatExecutionChain } from "./ChatExecutionChain.tsx";
 import {
 	ConversationInteractionContext,
@@ -77,6 +78,7 @@ export function TurnCopyButton({ onCopy, text }: { readonly onCopy: (text: strin
 // Rows are re-created per render, so items compare element-wise — item objects
 // are replaced (never mutated) when the reducer applies an event.
 export const TranscriptTurn = memo(function TranscriptTurn({
+	bot,
 	waitingForAnswer = false,
 	items,
 	running: runtimeRunning = false,
@@ -113,18 +115,29 @@ export const TranscriptTurn = memo(function TranscriptTurn({
 		}
 	}
 
+	const withBotAvatar = (node: ReactNode, key: string) => {
+		if (!bot) return node;
+		return (
+			<div className="bot-message-row" key={key}>
+				<BotIdentityAvatar bot={bot} size={32} state={runtimeRunning ? "thinking" : "idle"} />
+				<div className="bot-message-content">{node}</div>
+			</div>
+		);
+	};
+
 	return (
 		<>
 			{segments.map((segment, index) => {
 				if (segment.type === "image_generation")
-					return (
+					return withBotAvatar(
 						<GeneratedImageResult
 							key={segment.toolCallId}
 							call={segment.call}
 							result={segment.result}
 							sessionId={items[0]!.sessionId}
 							running={runtimeRunning}
-						/>
+						/>,
+						`bot-image-${segment.toolCallId}`,
 					);
 				if (segment.type === "notice")
 					return (
@@ -171,7 +184,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
 					);
 				}
 				if (segment.type === "answer") {
-					return (
+					return withBotAvatar(
 						<div
 							className="turn-answer"
 							data-quote-item={segment.item.itemId}
@@ -185,11 +198,12 @@ export const TranscriptTurn = memo(function TranscriptTurn({
 									<StaticBlock block={block} key={`${block.type}-${blockIndex}`} />
 								),
 							)}
-						</div>
+						</div>,
+						`bot-answer-${segment.item.itemId}`,
 					);
 				}
 				if (segment.type === "intermediate") {
-					return (
+					return withBotAvatar(
 						/* biome-ignore lint/suspicious/noArrayIndexKey: Transcript blocks are append-only; positional keys preserve drawer state as the active block streams. */
 						<div className="turn-intermediate" key={`intermediate-${index}`}>
 							{segment.blocks.map((block, blockIndex) => (
@@ -202,10 +216,21 @@ export const TranscriptTurn = memo(function TranscriptTurn({
 									}
 								/>
 							))}
-						</div>
+						</div>,
+						`bot-intermediate-${index}`,
 					);
 				}
-				return (
+				if (bot) {
+					const pendingCalls = segment.calls.filter((call) => pendingToolIds.has(call.toolCallId));
+					if (pendingCalls.length === 0) return null;
+					return withBotAvatar(
+						<div className="bot-interaction-card">
+							<ConversationToolCards calls={pendingCalls} allCalls={allCalls} results={results} />
+						</div>,
+						`bot-interaction-${index}`,
+					);
+				}
+				return withBotAvatar(
 					/* biome-ignore lint/suspicious/noArrayIndexKey: Transcript blocks are append-only; positional keys preserve drawer state as the active block streams. */
 					<div className="transcript-tool-group" key={`activity-${index}`}>
 						<ChatExecutionChain
@@ -225,7 +250,8 @@ export const TranscriptTurn = memo(function TranscriptTurn({
 							replyVisible={final?.state === "streaming"}
 						/>
 						<ConversationToolCards calls={segment.calls} allCalls={allCalls} results={results} />
-					</div>
+					</div>,
+					`bot-activity-${index}`,
 				);
 			})}
 			{deliveredFiles.length > 0 && !runtimeRunning && onOpenDeliveredFile ? (
@@ -251,7 +277,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
 					{onCopy && finalCopyText.trim() !== "" && <TurnCopyButton onCopy={onCopy} text={finalCopyText} />}
 				</div>
 			)}
-			{runtimeRunning && !botActive && (
+			{runtimeRunning && !botActive && !bot && (
 				<TurnRuntimeStatus
 					items={items}
 					running
@@ -262,8 +288,14 @@ export const TranscriptTurn = memo(function TranscriptTurn({
 					replyVisible={final?.state === "streaming"}
 				/>
 			)}
-			{botActive && (
-				<SessionBotPresence items={items} running={runtimeRunning} interaction={composerInteraction} turn={turn} />
+			{botActive && (!bot || runtimeRunning) && (
+				<SessionBotPresence
+					bot={bot}
+					items={items}
+					running={runtimeRunning}
+					interaction={composerInteraction}
+					turn={turn}
+				/>
 			)}
 		</>
 	);

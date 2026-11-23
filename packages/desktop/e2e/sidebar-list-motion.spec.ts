@@ -184,7 +184,7 @@ test("unread sessions travel between groups, keep focus and remove the final emp
 
 test("status groups preserve focus while outcomes move and unread changes stay in place", async ({ page }, info) => {
 	await open(page, "grouping=status&locale=en");
-	await expect(page.locator(".session-section-heading")).toHaveCount(5);
+	await expect(page.locator(".session-section-heading")).toHaveCount(6);
 	const pending = page.locator(`${item("a1")} .session-button`);
 	const pendingSection = await pending.locator("xpath=ancestor::section[1]").getAttribute("data-sidebar-motion-key");
 	await pending.click();
@@ -199,7 +199,7 @@ test("status groups preserve focus while outcomes move and unread changes stay i
 	await page.getByTestId("finish-a2").evaluate((button: HTMLButtonElement) => button.click());
 	expectTravel(await frames(page), "session");
 	await expect(active).toBeFocused();
-	await expect(page.locator(".session-section-heading")).toHaveCount(4);
+	await expect(page.locator(".session-section-heading")).toHaveCount(5);
 	const completedSection = await active.locator("xpath=ancestor::section[1]").getAttribute("data-sidebar-motion-key");
 	expect(completedSection).not.toBe(pendingSection);
 	expect(
@@ -494,7 +494,7 @@ test("content updates preserve entering header and exiting remnant opacity anima
 				const root = document.querySelector(".sidebar-list-motion")!;
 				document.querySelector<HTMLButtonElement>(actionSelector)!.click();
 				const selector = enteringHeader
-					? '[data-sidebar-motion-key="chat:status:running:header"]'
+					? '[data-sidebar-motion-key="unified:status:running:header"]'
 					: '[data-sidebar-motion-exit][aria-hidden="true"]';
 				// Wait for the animation clock to start rather than assuming a fixed
 				// frame count: under CI load the second frame can still be time 0.
@@ -737,4 +737,55 @@ test("left sidebar, tool shell, knowledge pane and its open titlebar share each 
 		expect(colors.conversation).not.toBe(colors.left);
 		expect(colors.conversation).toBe(theme === "dark" ? "rgb(20, 20, 20)" : "rgb(250, 249, 246)");
 	}
+});
+
+test("bot rows place the name and latest reply beside the avatar", async ({ page }, info) => {
+	await open(page, "bots=1&motion=reduced");
+	const ordinaryBox = await page.locator(".session-row:not(.bot-session-row) .session-button").first().boundingBox();
+	await page.getByRole("button", { name: "Bot", exact: true }).click();
+	const row = page.locator(".bot-session-row");
+	const button = row.locator(".session-button");
+	const avatar = row.locator(".bot-session-avatar");
+	const name = row.locator(".bot-session-title");
+	const preview = row.locator(".bot-session-preview");
+	await expect(name).toHaveText("popcorn");
+	await expect(preview).toHaveText("好，那就这么说定了——从现在起我是你的产品经理。");
+	const [buttonBox, avatarBox, nameBox, previewBox] = await Promise.all([
+		button.boundingBox(),
+		avatar.boundingBox(),
+		name.boundingBox(),
+		preview.boundingBox(),
+	]);
+	expect(buttonBox?.height).toBe(62);
+	expect(ordinaryBox?.height).toBe(28);
+	expect(nameBox!.x).toBeGreaterThanOrEqual(avatarBox!.x + avatarBox!.width);
+	expect(previewBox!.y).toBeGreaterThan(nameBox!.y);
+	expect(Math.abs(previewBox!.x - nameBox!.x)).toBeLessThan(1);
+	await expect(name).toHaveCSS("font-size", "13px");
+	await expect(preview).toHaveCSS("font-size", "12px");
+	await expect(row.locator("metis-bot")).toHaveAttribute("paused", "");
+	await expect(row.locator("metis-bot")).not.toHaveAttribute("follow-pointer");
+	await page.screenshot({ path: info.outputPath("bot-two-line-row.png") });
+});
+
+test("bot sidebar avatars stay still until the pointer moves over them", async ({ page }) => {
+	await open(page, "bots=1&motion=full");
+	await page.getByRole("button", { name: "Bot", exact: true }).click();
+	const bot = page.locator(".bot-session-avatar metis-bot");
+	await expect(bot).toHaveAttribute("paused", "");
+	await expect(bot).toHaveAttribute("follow-pointer", "");
+	const eyeTransform = () =>
+		bot.evaluate((element) => element.shadowRoot?.querySelector(".eye-path")?.getAttribute("transform") ?? null);
+	await expect.poll(eyeTransform).not.toBeNull();
+	await page.mouse.move(800, 500);
+	const initial = await eyeTransform();
+	await page.waitForTimeout(120);
+	expect(await eyeTransform()).toBe(initial);
+
+	const bounds = await bot.boundingBox();
+	await page.mouse.move(bounds!.x + bounds!.width - 4, bounds!.y + 8);
+	await expect.poll(eyeTransform).not.toBe(initial);
+	const followed = await eyeTransform();
+	await page.mouse.move(800, 500);
+	await expect.poll(eyeTransform).not.toBe(followed);
 });

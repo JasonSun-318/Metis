@@ -25,6 +25,7 @@ import {
 	stopProcess,
 	waitForServerReady,
 } from "./packaged-app-harness.ts";
+import { selectWorkMode } from "./work-mode.ts";
 
 async function appServerLogTail(userDataDir: string): Promise<string> {
 	const log = await readFile(path.join(userDataDir, "logs", "app-server.log"), "utf8").catch(() => "");
@@ -561,7 +562,7 @@ test("packaged task list uses the Metis composer UI in Chat and Code", async ({}
 		await waitForServerReady(page);
 
 		phase = "checking expanded Chat task list";
-		await page.getByRole("button", { name: "Chat", exact: true }).click();
+		await selectWorkMode(page, "chat");
 		await page.getByRole("button", { name: "Task list Chat fixture", exact: true }).click();
 		await expect(page.locator(".workspace-titlebar")).toHaveAttribute("data-active-session-id", CHAT_ACTIVE_ID);
 		// Answers arrive as their own summary card; ask_user is not part of the
@@ -724,7 +725,7 @@ test("packaged task list uses the Metis composer UI in Chat and Code", async ({}
 		expect(longestTaskListFrame).toBeLessThan(LONG_TASK_BUDGET_MS);
 
 		phase = "checking Code task list";
-		await page.getByRole("button", { name: "Code", exact: true }).click();
+		await selectWorkMode(page, "code");
 		const codeSession = page.getByRole("button", { name: "Task list Code fixture", exact: true });
 		await expect(codeSession).toBeVisible();
 		await codeSession.click();
@@ -750,7 +751,7 @@ test("packaged task list uses the Metis composer UI in Chat and Code", async ({}
 		});
 
 		phase = "checking persisted completed task list stays closed";
-		await page.getByRole("button", { name: "Chat", exact: true }).click();
+		await selectWorkMode(page, "chat");
 		await page.getByRole("button", { name: "Completed task list fixture", exact: true }).click();
 		await expect(page.locator(".workspace-titlebar")).toHaveAttribute("data-active-session-id", COMPLETED_TASK_ID);
 		panel = page.getByRole("region", { name: "Tasks", exact: true });
@@ -3314,7 +3315,7 @@ test("packaged Code session tree lists durable agents and opens their conversati
 		page.on("pageerror", (error) => consoleErrors.push(error.stack ?? error.message));
 		await page.setViewportSize({ width: 1280, height: 1000 });
 		await waitForServerReady(page);
-		await page.getByRole("button", { name: "Code", exact: true }).click();
+		await selectWorkMode(page, "code");
 		await page.keyboard.press("Escape");
 		await page.getByRole("button", { name: "Agent fixture", exact: true }).click();
 		await expect(page.locator(".workspace-titlebar")).toHaveAttribute("data-active-session-id", CODE_ID);
@@ -3408,7 +3409,7 @@ test("packaged Code session tree lists durable agents and opens their conversati
 		page.on("pageerror", (error) => consoleErrors.push(error.stack ?? error.message));
 		await page.setViewportSize({ width: 1280, height: 840 });
 		await waitForServerReady(page);
-		await page.getByRole("button", { name: "Code", exact: true }).click();
+		await selectWorkMode(page, "code");
 		await page.keyboard.press("Escape");
 		await page.getByRole("button", { name: "Agent fixture", exact: true }).click();
 		await expect(page.locator(`[data-active-session-id="${CODE_ID}"]`)).toBeVisible();
@@ -3608,7 +3609,7 @@ test("packaged Code files edit the authorized workspace with safe saves and prev
 		});
 		await page.setViewportSize({ width: 1304, height: 1000 });
 		await waitForServerReady(page);
-		await page.getByRole("button", { name: "Code", exact: true }).click();
+		await selectWorkMode(page, "code");
 		await page.keyboard.press("Escape");
 		await page.getByRole("button", { name: "File browser fixture", exact: true }).click();
 		await expect(page.locator(".workspace-titlebar")).toHaveAttribute("data-active-session-id", CODE_ID);
@@ -3892,7 +3893,7 @@ reviewPerformanceTest(
 			});
 			await page.setViewportSize({ width: 1280, height: 840 });
 			await waitForServerReady(page);
-			await page.getByRole("button", { name: "Code", exact: true }).click();
+			await selectWorkMode(page, "code");
 			await page.keyboard.press("Escape");
 			await page.getByRole("button", { name: "Review fixture", exact: true }).click();
 			page.on("pageerror", (error) => consoleErrors.push(error.stack ?? error.message));
@@ -5361,7 +5362,7 @@ test("packaged Code project setup creates and opens a project", async () => {
 		const parentExisted = existsSync(codeProjectRoot);
 		const codeProjectDir = path.join(codeProjectRoot, codeProjectName);
 		await page.evaluate((location) => localStorage.setItem("metis.codeProjectLocation", location), codeProjectRoot);
-		await page.getByRole("button", { name: "Code", exact: true }).click();
+		await selectWorkMode(page, "code");
 		await page.getByRole("button", { name: "Create a new project", exact: true }).click();
 		await expect(page.getByRole("dialog", { name: "Start a new project" })).toBeVisible();
 		await page.getByRole("button", { name: "Back", exact: true }).click();
@@ -5610,7 +5611,7 @@ test("packaged project actions keep shared project data", async () => {
 
 		phase = "checking shared preferences across work modes";
 		await page.evaluate((sessionId) => localStorage.setItem("metis.activeSessionId.code", sessionId), CODE_ID);
-		await page.getByRole("button", { name: "Code", exact: true }).click();
+		await selectWorkMode(page, "code");
 		await expect(page.locator(".workspace-titlebar")).toHaveAttribute("data-active-session-id", CODE_ID);
 		await page.getByRole("button", { name: "Group sessions", exact: true }).click();
 		await expect(
@@ -5636,7 +5637,7 @@ test("packaged project actions keep shared project data", async () => {
 		await page.getByRole("option", { name: "Project", exact: true }).click();
 		await expect(page.getByText("shared-project-skill", { exact: true })).toBeVisible();
 		await page.keyboard.press("Escape");
-		await page.getByRole("button", { name: "Chat", exact: true }).click();
+		await selectWorkMode(page, "chat");
 
 		phase = "creating an empty session in the project";
 		group = projectGroup(page, "Pinned Project");
