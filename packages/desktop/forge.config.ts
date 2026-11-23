@@ -41,6 +41,7 @@ class CompleteFusesPlugin extends PluginBase<FuseConfig> {
 const desktopRoot = import.meta.dirname;
 const repoRoot = path.resolve(desktopRoot, "../..");
 const appServerRuntime = path.join(repoRoot, "node_modules", ".cache", "metis-desktop", "app-server");
+const macosIcon = path.join(desktopRoot, "assets", "metis.icns");
 
 function completeCredentialGroup(names: readonly string[]): Record<string, string> | undefined {
 	const values = names.map((name) => process.env[name]);
@@ -83,10 +84,11 @@ const windowsSign = windowsCertificate
 // declaration omits the property.
 const apfsDmgConfig = {
 	background: path.join(desktopRoot, "assets", "dmg-background.png"),
+	icon: macosIcon,
 	iconSize: 88,
 	contents: (options: { appPath: string }) => [
-		{ x: 178, y: 278, type: "file", path: options.appPath },
-		{ x: 480, y: 278, type: "link", path: "/Applications" },
+		{ x: 178, y: 210, type: "file", path: options.appPath },
+		{ x: 480, y: 210, type: "link", path: "/Applications" },
 	],
 	additionalDMGOptions: { filesystem: "APFS" },
 } as unknown as MakerDMGConfig;
@@ -216,7 +218,7 @@ const config: ForgeConfig = {
 		appCategoryType: "public.app-category.developer-tools",
 		// macOS uses extraResource + CFBundleIconFile below instead of this option.
 		icon: process.platform === "win32" ? path.join(desktopRoot, "assets", "metis.ico") : undefined,
-		extraResource: process.platform === "darwin" ? [path.join(desktopRoot, "assets", "metis.icns")] : [],
+		extraResource: process.platform === "darwin" ? [macosIcon] : [],
 		name: "Metis",
 		executableName: "Metis",
 		extendInfo: {
