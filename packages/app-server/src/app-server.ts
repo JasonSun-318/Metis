@@ -22,6 +22,7 @@ import {
 	VERSION,
 } from "@metis/coding-agent/host";
 import { AgentSessionRuntimeHost } from "./agent-session-runtime-host.ts";
+import { BotService } from "./bot-service.ts";
 import { AppServerConnection } from "./connection.ts";
 import { CredentialCoordinator } from "./credential-coordinator.ts";
 import { Dispatcher } from "./dispatcher.ts";
@@ -60,6 +61,7 @@ export interface AppServerOptions
 export class AppServer {
 	readonly serverEpoch = randomUUID();
 	readonly catalog: SessionCatalog;
+	private readonly bots: BotService;
 	readonly registry: SessionRegistry;
 	readonly plugins: PluginService;
 	readonly dispatcher: Dispatcher;
@@ -79,6 +81,25 @@ export class AppServer {
 	private constructor(options: AppServerOptions) {
 		this.serverVersion = options.serverVersion ?? VERSION;
 		this.catalog = new SessionCatalog({ agentDir: options.agentDir, sessionsRoot: options.sessionsRoot });
+		this.bots = new BotService({
+			agentDir: options.agentDir,
+			catalog: this.catalog,
+			onUpdated: (bot, created) => {
+				if (created) this.subscriptions.publishSessionUpdated(created);
+				this.subscriptions.publishConnectionEvent({ type: "bot/updated", bot });
+			},
+			renameSession: async (sessionId, name) => {
+				if (this.registry.has(sessionId)) {
+					const renamed = await this.registry.run(this.catalog.get(sessionId), (runtime) =>
+						runtime.renameSession(name),
+					);
+					return this.catalog.updateSummary(sessionId, renamed);
+				}
+				const session = await this.catalog.renameClosedSession(sessionId, name);
+				this.subscriptions.publishSessionUpdated(session);
+				return session;
+			},
+		});
 		this.scheduleManager =
 			options.scheduleManager ??
 			ScheduleManager.create({
@@ -134,6 +155,7 @@ export class AppServer {
 					interactions: this.interactions,
 					credentials,
 					scheduleManager: this.scheduleManager,
+					bots: this.bots,
 					memoryEvents: memorySettings.events,
 				}),
 			{
@@ -153,6 +175,7 @@ export class AppServer {
 			modelRegistry,
 			modelSettings,
 			personalization,
+			this.bots,
 			permissionRules,
 			permissionAutoSettings,
 			webSearch,
@@ -186,6 +209,7 @@ export class AppServer {
 			];
 		}
 		await server.catalog.refresh();
+		await server.bots.recoverRenames();
 		await server.scheduleManager.start();
 		try {
 			server.scheduleUnsubscribe = server.scheduleManager.subscribe((event) => {

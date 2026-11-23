@@ -464,6 +464,7 @@ function sessionsContext() {
 			hydrateScheduledSession: async () => ref,
 			assertMutableSession: vi.fn(),
 			allowRetainedScheduledDelete: async () => true,
+			startBotGreeting: async () => undefined,
 			...replayTracker(),
 		},
 	};

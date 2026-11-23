@@ -2,17 +2,19 @@ import { createHash } from "node:crypto";
 import { type Dir, constants as fsConstants } from "node:fs";
 import { type FileHandle, lstat, open, opendir, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { type CwdOrigin, MAX_NAME_UTF16_UNITS, type SessionSummary } from "@metis/app-protocol";
+import { type BotSessionBinding, type CwdOrigin, MAX_NAME_UTF16_UNITS, type SessionSummary } from "@metis/app-protocol";
 import {
 	assertValidSessionId,
 	CURRENT_SESSION_VERSION,
 	canonicalizePathForCreation,
 	MAX_SESSION_RECORD_BYTES,
 	migrateSessionDisplayMetadata,
+	readBotSessionBinding,
 	readSessionDisplayMetadata,
 	readSessionUnreadState,
 	UnsupportedSessionVersionError,
 } from "@metis/coding-agent/host";
+import { botMessagePreviewEntry } from "./bot-message-preview.ts";
 import { AppServerError } from "./session-runtime-host.ts";
 
 const MAX_HEADER_BYTES = 64 * 1024;
@@ -43,6 +45,8 @@ interface ScannedSession {
 		readonly cwdOrigin: CwdOrigin;
 		readonly lastTurnOutcome?: "completed" | "failed";
 		readonly scheduled?: { readonly taskId: string; readonly runId: string };
+		readonly bot?: BotSessionBinding;
+		readonly botMessagePreview?: string;
 		/** Set when the header parses but was written by a newer Metis; body records are never parsed. */
 		readonly unsupportedVersion?: number;
 	};
@@ -57,6 +61,7 @@ export interface CachedSessionName {
 	readonly scannedBytes: number;
 	readonly updatedAt: string;
 	readonly lastTurnOutcome?: "completed" | "failed";
+	readonly botMessagePreview?: string;
 	readonly name?: string;
 }
 
@@ -104,9 +109,10 @@ export function isSessionActivityEntry(entry: unknown): boolean {
 interface SessionTailMetadata {
 	readonly updatedAt?: string;
 	readonly lastTurnOutcome?: "completed" | "failed";
+	readonly botMessagePreview?: string;
 }
 
-function eventMetadata(bytes: Buffer): SessionTailMetadata {
+function eventMetadata(bytes: Buffer, includeBotPreview: boolean): SessionTailMetadata {
 	const line = bytes.toString("utf8").trim();
 	if (!line) return {};
 	try {
@@ -117,25 +123,33 @@ function eventMetadata(bytes: Buffer): SessionTailMetadata {
 				: value.type === "runtime_turn" && value.state === "interrupted"
 					? "failed"
 					: undefined;
+		const botMessagePreview = includeBotPreview ? botMessagePreviewEntry(value) : undefined;
 		return {
 			...(isSessionActivityEntry(value) && safeIsoTimestamp(value.timestamp) ? { updatedAt: value.timestamp } : {}),
 			...(lastTurnOutcome ? { lastTurnOutcome } : {}),
+			...(botMessagePreview ? { botMessagePreview } : {}),
 		};
 	} catch {
 		return {};
 	}
 }
 
-async function readSessionTailMetadata(handle: FileHandle, size: number): Promise<SessionTailMetadata> {
+async function readSessionTailMetadata(
+	handle: FileHandle,
+	size: number,
+	includeBotPreview = false,
+): Promise<SessionTailMetadata> {
 	let position = size;
 	let suffixBytes = 0;
 	let suffixChunks: Buffer[] = [];
 	let updatedAt: string | undefined;
 	let lastTurnOutcome: "completed" | "failed" | undefined;
+	let botMessagePreview: string | undefined;
 	const inspect = (line: Buffer) => {
-		const metadata = eventMetadata(line);
+		const metadata = eventMetadata(line, includeBotPreview && !botMessagePreview);
 		updatedAt ??= metadata.updatedAt;
 		lastTurnOutcome ??= metadata.lastTurnOutcome;
+		botMessagePreview ??= metadata.botMessagePreview;
 	};
 	while (position > 0) {
 		const length = Math.min(position, LAST_EVENT_READ_BUFFER_BYTES);
@@ -151,7 +165,9 @@ async function readSessionTailMetadata(handle: FileHandle, size: number): Promis
 				const line =
 					suffixBytes > 0 ? Buffer.concat([segment, ...suffixChunks], segment.byteLength + suffixBytes) : segment;
 				inspect(line);
-				if (updatedAt && lastTurnOutcome) return { updatedAt, lastTurnOutcome };
+				if (updatedAt && lastTurnOutcome && (!includeBotPreview || botMessagePreview)) {
+					return { updatedAt, lastTurnOutcome, ...(botMessagePreview ? { botMessagePreview } : {}) };
+				}
 			}
 			suffixBytes = 0;
 			suffixChunks = [];
@@ -174,6 +190,7 @@ async function readSessionTailMetadata(handle: FileHandle, size: number): Promis
 	return {
 		...(updatedAt ? { updatedAt } : {}),
 		...(lastTurnOutcome ? { lastTurnOutcome } : {}),
+		...(botMessagePreview ? { botMessagePreview } : {}),
 	};
 }
 
@@ -196,6 +213,7 @@ function corruptSummary(
 		readonly cwd: string | null;
 		readonly cwdOrigin: CwdOrigin;
 		readonly createdAt?: string;
+		readonly bot?: BotSessionBinding;
 		readonly name?: string;
 		readonly scheduled?: { readonly taskId: string; readonly runId: string };
 	} = { cwd: null, cwdOrigin: "user-selected" },
@@ -212,6 +230,7 @@ function corruptSummary(
 		recoveryNotice: "Session journal could not be opened safely.",
 		useMemory: scanned.useMemory,
 		contributeMemory: scanned.contributeMemory,
+		...(known.bot ? { bot: known.bot } : {}),
 		...(known.name ? { name: known.name } : {}),
 		...(known.scheduled ? { scheduled: known.scheduled } : {}),
 	};
@@ -233,6 +252,7 @@ export function scannedSummary(sessionId: string, scanned: ScannedSession, dupli
 						createdAt: header.timestamp,
 						...(scanned.name ? { name: scanned.name } : {}),
 						...(header.scheduled ? { scheduled: header.scheduled } : {}),
+						...(header.bot ? { bot: header.bot } : {}),
 					}
 				: undefined,
 		);
@@ -253,6 +273,8 @@ export function scannedSummary(sessionId: string, scanned: ScannedSession, dupli
 		...(header.lastTurnOutcome ? { lastTurnOutcome: header.lastTurnOutcome } : {}),
 		...(scanned.name ? { name: scanned.name } : {}),
 		...(header.scheduled ? { scheduled: header.scheduled } : {}),
+		...(header.bot ? { bot: header.bot } : {}),
+		...(header.botMessagePreview ? { botMessagePreview: header.botMessagePreview } : {}),
 	};
 }
 
@@ -279,6 +301,8 @@ export async function readHeader(
 	name?: string;
 	nameScannedThrough: number;
 	scheduled?: { taskId: string; runId: string };
+	bot?: BotSessionBinding;
+	botMessagePreview?: string;
 	unsupportedVersion?: number;
 }> {
 	const before = await lstat(path);
@@ -334,11 +358,20 @@ export async function readHeader(
 			assertValidSessionId(marker.runId);
 			scheduled = { taskId: marker.taskId, runId: marker.runId };
 		}
+
 		if (!safeIsoTimestamp(value.timestamp)) throw new Error("Session header timestamp is invalid");
 		if (typeof value.cwd !== "string" || Buffer.byteLength(value.cwd, "utf8") > 32 * 1024) {
 			throw new Error("Session header cwd is invalid");
 		}
-		if (typeof value.version === "number" && value.version > CURRENT_SESSION_VERSION) {
+		let bot: BotSessionBinding | undefined;
+		const unsupported = typeof value.version === "number" && value.version > CURRENT_SESSION_VERSION;
+		try {
+			bot = readBotSessionBinding(value, path);
+		} catch (cause) {
+			// Future formats may introduce new Bot kinds. Their journals still belong in the unsupported state.
+			if (!unsupported) throw cause;
+		}
+		if (unsupported) {
 			const current = await lstat(path);
 			if (!current.isFile() || current.nlink !== 1 || current.dev !== opened.dev || current.ino !== opened.ino) {
 				throw new Error("Session journal identity changed while reading its header");
@@ -350,7 +383,8 @@ export async function readHeader(
 				cwd: value.cwd,
 				cwdOrigin: value.cwdOrigin === "managed" ? "managed" : "user-selected",
 				nameScannedThrough: 0,
-				unsupportedVersion: value.version,
+				unsupportedVersion: value.version as number,
+				...(bot ? { bot } : {}),
 				...(scheduled ? { scheduled } : {}),
 			};
 		}
@@ -419,7 +453,7 @@ export async function readHeader(
 				position += chunkLength;
 			}
 		}
-		const tail = cachedTail ?? (await readSessionTailMetadata(handle, opened.size));
+		const tail = cachedTail ?? (await readSessionTailMetadata(handle, opened.size, bot?.kind === "main"));
 		const updatedAt = tail.updatedAt ?? value.timestamp;
 		const current = await lstat(path);
 		if (!current.isFile() || current.nlink !== 1 || current.dev !== opened.dev || current.ino !== opened.ino) {
@@ -436,6 +470,8 @@ export async function readHeader(
 			...(name ? { name } : {}),
 			nameScannedThrough,
 			...(scheduled ? { scheduled } : {}),
+			...(bot ? { bot } : {}),
+			...(tail.botMessagePreview ? { botMessagePreview: tail.botMessagePreview } : {}),
 		};
 	} finally {
 		await handle.close();
@@ -515,6 +551,7 @@ async function scanOne(
 			? {
 					updatedAt: cachedName.updatedAt,
 					...(cachedName.lastTurnOutcome ? { lastTurnOutcome: cachedName.lastTurnOutcome } : {}),
+					...(cachedName.botMessagePreview ? { botMessagePreview: cachedName.botMessagePreview } : {}),
 				}
 			: undefined;
 		let metadata = await readHeader(path, nameStart, cachedTail, true);
@@ -557,6 +594,7 @@ async function scanOne(
 				scannedBytes: nameScannedThrough,
 				updatedAt,
 				...(header.lastTurnOutcome ? { lastTurnOutcome: header.lastTurnOutcome } : {}),
+				...(header.botMessagePreview ? { botMessagePreview: header.botMessagePreview } : {}),
 				...(name ? { name } : {}),
 			});
 		}

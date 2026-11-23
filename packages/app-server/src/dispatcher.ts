@@ -3,8 +3,10 @@ import { type ClientParams, type ClientRpcRequest, MAX_HISTORY_ITEMS } from "@me
 import { type ModelRegistry, ScheduleError, type ScheduleManager } from "@metis/coding-agent/host";
 import { AgentCatalog } from "./agent-catalog.ts";
 import { ArchivedConversationCatalog } from "./archived-conversations.ts";
+import type { BotService } from "./bot-service.ts";
 import { dispatchAgentTypeRequest, isAgentTypeRequest } from "./dispatch/agent-types.ts";
 import { dispatchAgentsRequest, isAgentsRequest } from "./dispatch/agents.ts";
+import { dispatchBotsRequest, isBotsRequest } from "./dispatch/bots.ts";
 import { dispatchHooksRequest, isHooksRequest } from "./dispatch/hooks.ts";
 import { dispatchKnowledgeRequest, isKnowledgeRequest } from "./dispatch/knowledge.ts";
 import { dispatchMcpRequest, isMcpRequest } from "./dispatch/mcp.ts";
@@ -54,6 +56,7 @@ interface ReplayEntry {
 	readonly fingerprint: string;
 	readonly result: Promise<unknown>;
 	settled: boolean;
+	retryAfterFailure?: boolean;
 }
 
 function canonicalJson(value: unknown): string {
@@ -94,6 +97,7 @@ export class Dispatcher {
 	private readonly modelRegistry: ModelRegistry;
 	private readonly modelSettings: ModelSettingsService;
 	private readonly personalization: PersonalizationService;
+	private readonly bots: BotService;
 	private readonly permissionRules: PermissionRulesService;
 	private readonly permissionAutoSettings: PermissionAutoSettingsService;
 	private readonly webSearch: WebSearchService;
@@ -113,6 +117,7 @@ export class Dispatcher {
 		modelRegistry: ModelRegistry,
 		modelSettings: ModelSettingsService,
 		personalization: PersonalizationService,
+		bots: BotService,
 		permissionRules: PermissionRulesService,
 		permissionAutoSettings: PermissionAutoSettingsService,
 		webSearch: WebSearchService,
@@ -132,6 +137,7 @@ export class Dispatcher {
 		this.modelRegistry = modelRegistry;
 		this.modelSettings = modelSettings;
 		this.personalization = personalization;
+		this.bots = bots;
 		this.permissionRules = permissionRules;
 		this.permissionAutoSettings = permissionAutoSettings;
 		this.webSearch = webSearch;
@@ -139,6 +145,20 @@ export class Dispatcher {
 		this.hooks = hooks;
 		this.plugins = plugins;
 		this.titleGenerator = titleGenerator;
+	}
+
+	private async startBotGreeting(botId: string): Promise<void> {
+		try {
+			const greeting = this.bots.beginGreeting(botId);
+			if (!greeting) return;
+			const ref = this.runtimeRef(this.bots.get(botId).mainSessionId);
+			const started = await this.registry.run(ref, (runtime) => runtime.startBotGreeting?.({ botId, ...greeting }));
+			if (await started?.completion) await this.bots.completeGreeting(botId);
+			else this.bots.cancelGreeting(botId);
+		} catch (cause) {
+			this.bots.cancelGreeting(botId);
+			console.error("Bot initialization failed", cause);
+		}
 	}
 
 	private dropRuntimeSubscriptions(sessionIds: readonly string[]): void {
@@ -284,7 +304,8 @@ export class Dispatcher {
 		const existing = this.replay.get(key);
 		if (existing) {
 			if (existing.fingerprint !== digest) throw new AppServerError("REQUEST_ID_REUSED", { requestId: id });
-			return existing.result;
+			if (!existing.retryAfterFailure) return existing.result;
+			this.replay.delete(key);
 		}
 
 		if (this.replay.size >= MAX_REPLAY_ENTRIES) {
@@ -304,6 +325,7 @@ export class Dispatcher {
 			},
 			() => {
 				entry.settled = true;
+				entry.retryAfterFailure = request.method === "bot/create" || request.method === "bot/update";
 			},
 		);
 		return entry.result;
@@ -336,6 +358,7 @@ export class Dispatcher {
 			hydrateScheduledSession: (sessionId) => this.hydrateScheduledSession(sessionId),
 			assertMutableSession: (sessionId) => this.assertMutableSession(sessionId),
 			allowRetainedScheduledDelete: (sessionId) => this.allowRetainedScheduledDelete(sessionId),
+			startBotGreeting: (botId) => this.startBotGreeting(botId),
 			replayMutation: (replayRequest, run) => this.replayMutation(replayRequest, run),
 		};
 	}
@@ -344,6 +367,13 @@ export class Dispatcher {
 		if (isKnowledgeRequest(request)) {
 			return await dispatchKnowledgeRequest(request, {
 				knowledge: this.knowledge,
+				replayMutation: (replayRequest, run) => this.replayMutation(replayRequest, run),
+			});
+		}
+		if (isBotsRequest(request)) {
+			return await dispatchBotsRequest(request, {
+				bots: this.bots,
+				startGreeting: (botId) => this.startBotGreeting(botId),
 				replayMutation: (replayRequest, run) => this.replayMutation(replayRequest, run),
 			});
 		}

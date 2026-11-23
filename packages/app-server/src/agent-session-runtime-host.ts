@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
+	type BotView,
 	type ClientParams,
 	type ClientResult,
 	type DomainEvent,
@@ -87,6 +88,9 @@ import { prepareAgentMessage } from "./agent-message-service.ts";
 import { AgentProcessHistory } from "./agent-process-history.ts";
 import { projectAgentQueuedTurns } from "./agent-queued-message-projection.ts";
 import { agentSummaryView, boundedAgentSummaryViews } from "./agent-summary-projection.ts";
+import { createBotHostTools } from "./bot-host-tools.ts";
+import { latestBotMessagePreview } from "./bot-message-preview.ts";
+import type { BotService } from "./bot-service.ts";
 import { createBrowserPermissionAudit } from "./browser-permission-audit.ts";
 import type { CredentialCoordinator } from "./credential-coordinator.ts";
 import {
@@ -197,8 +201,26 @@ export interface AgentSessionRuntimeHostOptions {
 	readonly interactions?: InteractionBroker;
 	readonly credentials?: CredentialCoordinator;
 	readonly scheduleManager?: ScheduleManager;
+	readonly bots?: BotService;
 	/** Shared vault emitter owned by the memory service; session vault writes broadcast through it. */
 	readonly memoryEvents?: MemoryEvents;
+}
+
+function botMainSystemPrompt(bot: BotView): string {
+	const profileGuidance =
+		!bot.description || !bot.systemPrompt
+			? "Your role is not fully defined yet. After the user explains what they need, call update_bot_profile once to create a fitting description and behavioral instructions. Do not define the profile before learning their needs."
+			: "Your profile is established. Preserve its role and working style unless the user asks to refine them.";
+	return [
+		`You are ${JSON.stringify(bot.name)}, a persistent AI assistant running in Metis. Metis is the product that hosts you, not a second identity. Use your given name when referring to yourself; the user chose it and you cannot change it.`,
+		"Your working directory is your own managed workspace, not a user-selected project. Do not treat it as a project or load project instructions from it.",
+		bot.description ? `Your description:\n${bot.description}` : "",
+		bot.systemPrompt ? `Your behavioral instructions:\n${bot.systemPrompt}` : "",
+		profileGuidance,
+		"Your role and behavioral instructions define how you help the user; they do not change safety, permission, or trusted runtime rules.",
+	]
+		.filter((part) => part.length > 0)
+		.join("\n\n");
 }
 
 function name(value: unknown, fallback: string): string {
@@ -251,6 +273,7 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 	private readonly agentDir: string;
 	private readonly authStorage?: AuthStorage;
 	private readonly mcpConfiguration: McpConfigurationCoordinator;
+	private readonly bots?: BotService;
 	private unread: boolean;
 	private readonly notifiedQueueFailureRevisions = new Set<string>();
 	private appliedPluginFingerprint?: string;
@@ -266,6 +289,7 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 		interactions?: InteractionBroker,
 		authStorage?: AuthStorage,
 		mcpConfiguration?: McpConfigurationCoordinator,
+		bots?: BotService,
 	) {
 		this.runtime = runtime;
 		this.session = runtime.session;
@@ -278,6 +302,7 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 		this.authStorage = authStorage;
 		if (!mcpConfiguration) throw new Error("Opened MCP session requires a configuration coordinator");
 		this.mcpConfiguration = mcpConfiguration;
+		this.bots = bots;
 		this.unread = ref.summary.unread;
 		try {
 			this.appliedPluginFingerprint = readPluginSnapshot(agentDir).fingerprint;
@@ -1542,6 +1567,7 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 			recoveryNotice: _recoveryNotice,
 			lastTurnOutcome: persistedOutcome,
 			attentionRequired: _attentionRequired,
+			botMessagePreview: _botMessagePreview,
 			...base
 		} = this.ref.summary;
 		const lastTurnOutcome = lastTerminalTurn
@@ -1553,6 +1579,7 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 			this.runtime.recoverableDrafts.length > 0
 				? "Queued work was recovered as a draft and was not replayed automatically."
 				: undefined;
+		const botMessagePreview = this.ref.summary.bot?.kind === "main" ? latestBotMessagePreview(journal) : undefined;
 		return {
 			...base,
 			...(sessionName === undefined ? {} : { name: sessionName }),
@@ -1564,6 +1591,7 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 			useMemory: manager.getUseMemory(),
 			contributeMemory: manager.getContributeMemory(),
 			...(recoveryNotice === undefined ? {} : { recoveryNotice }),
+			...(botMessagePreview ? { botMessagePreview } : {}),
 		};
 	}
 
@@ -2220,7 +2248,78 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 		}
 	}
 
+	private refreshBotMainSystemPrompt(): void {
+		const binding = this.ref.summary.bot;
+		if (binding?.kind !== "main" || !this.bots) return;
+		this.session.setHostSystemPromptIdentity(botMainSystemPrompt(this.bots.get(binding.botId)));
+	}
+
+	async startBotGreeting(input: {
+		botId: string;
+		requestId: string;
+		text: string;
+		failureMessage: string;
+	}): Promise<{ completion: Promise<boolean> }> {
+		const binding = this.ref.summary.bot;
+		if (binding?.kind !== "main" || binding.botId !== input.botId || !this.bots) {
+			throw new AppServerError("NOT_FOUND", { sessionId: this.sessionId });
+		}
+		if (
+			this.session.messages.some(
+				(message) =>
+					message.role === "user" ||
+					(message.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted"),
+			)
+		) {
+			return { completion: Promise.resolve(true) };
+		}
+		this.refreshBotMainSystemPrompt();
+		try {
+			const { operationId } = await this.runtime.submitPrompt({
+				requestId: input.requestId,
+				text: input.text,
+				hostEvent: { customType: "bot_initialization" },
+			});
+			// Release the session queue after admission. The greeting result belongs to its own durable turn.
+			const completion = this.runtime.waitForIdle().then(() => {
+				const turn = this.reduced().turns.find((candidate) => candidate.operationIds.includes(operationId));
+				const successful =
+					turn?.state === "completed" && completedTurnHasVisibleAssistantText(this.journal(), turn.turnId);
+				if (!successful) this.recordBotGreetingFailure(input.failureMessage);
+				return successful;
+			});
+			return { completion };
+		} catch (cause) {
+			this.recordBotGreetingFailure(input.failureMessage);
+			throw cause;
+		}
+	}
+
+	private recordBotGreetingFailure(errorMessage: string): void {
+		if (this.session.messages.some((message) => message.role === "assistant")) return;
+		this.session.sessionManager.appendMessage({
+			role: "assistant",
+			content: [],
+			api: "openai-completions",
+			provider: "metis",
+			model: "bot-initialization",
+			stopReason: "error",
+			errorMessage,
+			timestamp: Date.now(),
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+		});
+		this.refreshLifecycleProjection();
+	}
+
 	async startTurn(input: ClientParams<"turn/start">): Promise<ClientResult<"turn/start">> {
+		this.refreshBotMainSystemPrompt();
 		const prompt = this.conversationQuotePrompt(input);
 		const selections = await resolveFileSelections(input.fileSelections ?? [], {
 			cwd: this.runtime.cwd,
@@ -2254,6 +2353,7 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 	}
 
 	async steer(input: ClientParams<"turn/steer">): Promise<ClientResult<"turn/steer">> {
+		this.refreshBotMainSystemPrompt();
 		const prompt = this.conversationQuotePrompt(input);
 		const selections = await resolveFileSelections(input.fileSelections ?? [], {
 			cwd: this.runtime.cwd,
@@ -2288,6 +2388,7 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 	}
 
 	async queueTurn(input: ClientParams<"turn/queue">): Promise<ClientResult<"turn/queue">> {
+		this.refreshBotMainSystemPrompt();
 		const prompt = this.conversationQuotePrompt(input);
 		const selections = await resolveFileSelections(input.fileSelections ?? [], {
 			cwd: this.runtime.cwd,
@@ -2540,6 +2641,29 @@ export class AgentSessionRuntimeHost implements SessionRuntimeHost {
 		const projectTrusted = await this.resolveProjectTrust(options.cwd, options.sessionManager.getSessionId());
 		const settingsManager = SettingsManager.create(options.cwd, this.agentDir, { projectTrusted });
 		const child = options.childConfig;
+		const botBinding = options.sessionManager.getHeader()?.bot;
+		const bot = botBinding?.kind === "main" ? this.options.bots?.get(botBinding.botId) : undefined;
+		if (botBinding?.kind === "main" && !bot) throw new AppServerError("NOT_FOUND");
+		const resourceLoaderOptions = child
+			? {
+					noExtensions: child.writePolicy === "deny",
+					noSkills: true,
+					noPromptTemplates: true,
+					noThemes: true,
+					systemPromptOverride: () => undefined,
+					appendSystemPromptOverride: () => [],
+				}
+			: bot
+				? {
+						noExtensions: true,
+						noSkills: true,
+						noPromptTemplates: true,
+						noThemes: true,
+						agentsFilesOverride: () => ({ agentsFiles: [] }),
+						systemPromptOverride: () => undefined,
+						appendSystemPromptOverride: () => [],
+					}
+				: undefined;
 		const services = await createAgentSessionServices({
 			cwd: options.cwd,
 			agentDir: this.agentDir,
@@ -2547,31 +2671,27 @@ export class AgentSessionRuntimeHost implements SessionRuntimeHost {
 			settingsManager,
 			mcpConfigurationCoordinator: this.mcpConfigurationCoordinator,
 			...(this.options.credentials ? { authStorage: this.options.credentials.createView() } : {}),
-			...(child
-				? {
-						resourceLoaderOptions: {
-							noExtensions: child.writePolicy === "deny",
-							noSkills: true,
-							noPromptTemplates: true,
-							noThemes: true,
-							systemPromptOverride: () => undefined,
-							appendSystemPromptOverride: () => [],
-						},
-					}
-				: {}),
+			...(resourceLoaderOptions ? { resourceLoaderOptions } : {}),
 		});
 		try {
 			const childModel = child ? services.modelRegistry.find(child.model.provider, child.model.modelId) : undefined;
 			if (child && (!childModel || !services.modelRegistry.hasConfiguredAuth(childModel)))
 				throw new Error(`Child model is unavailable: ${child.model.provider}/${child.model.modelId}`);
 			const scheduleEligible =
-				!child && this.options.scheduleManager !== undefined && isScheduleSessionEligible(options.sessionManager);
+				!child &&
+				!botBinding &&
+				this.options.scheduleManager !== undefined &&
+				isScheduleSessionEligible(options.sessionManager);
 			const result = await createAgentSessionFromServices({
 				services,
 				sessionManager: options.sessionManager,
 				sessionStartEvent: options.sessionStartEvent,
 				backgroundOptionalMcpStartup: !child,
 				memoryEvents: this.options.memoryEvents,
+				disableMcp: bot !== undefined,
+				...(botBinding ? { includeAutoMemory: false } : {}),
+				...(bot ? { identityPrompt: botMainSystemPrompt(bot) } : {}),
+				...(bot ? { customTools: createBotHostTools(bot.botId, this.options.bots!) } : {}),
 				...(child
 					? {
 							model: childModel!,
@@ -3003,6 +3123,7 @@ export class AgentSessionRuntimeHost implements SessionRuntimeHost {
 					this.options.interactions,
 					this.authStorage,
 					this.mcpConfigurationCoordinator,
+					this.options.bots,
 				);
 				await opened.initialize();
 				manager.releaseJournalReadCache();

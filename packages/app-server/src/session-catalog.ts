@@ -45,6 +45,10 @@ export interface SessionCatalogOptions {
 	readonly sessionsRoot?: string;
 }
 
+type SessionCreateInput = ClientParams<"session/create"> & {
+	readonly bot?: NonNullable<SessionSummary["bot"]>;
+};
+
 export interface ProjectSnapshot {
 	readonly cwd: string;
 	readonly refs: readonly SessionRef[];
@@ -287,6 +291,7 @@ export class SessionCatalog {
 		const refs = [...this.sessions.values()].filter(
 			(ref) =>
 				!ref.scheduled &&
+				!ref.summary.bot &&
 				ref.summary.state !== "corrupt" &&
 				ref.summary.state !== "unsupported" &&
 				ref.summary.cwdOrigin === "user-selected" &&
@@ -384,7 +389,12 @@ export class SessionCatalog {
 			const current = this.get(sessionId);
 			if (current.summary.state === "unsupported")
 				throw new AppServerError("SESSION_VERSION_UNSUPPORTED", { sessionId });
-			if (!current.scheduled && current.summary.cwdOrigin === "user-selected" && current.summary.cwd) {
+			if (
+				!current.scheduled &&
+				!current.summary.bot &&
+				current.summary.cwdOrigin === "user-selected" &&
+				current.summary.cwd
+			) {
 				const key = projectKey(canonicalProjectCwd(current.summary.cwd));
 				if (this.blockedProjectKeys.has(key)) throw new AppServerError("BUSY", { sessionId });
 			}
@@ -409,6 +419,7 @@ export class SessionCatalog {
 			if (
 				ref.summary.state === "unsupported" &&
 				!ref.scheduled &&
+				!ref.summary.bot &&
 				ref.summary.cwdOrigin === "user-selected" &&
 				ref.summary.cwd &&
 				isSameProjectCwd(ref.summary.cwd, canonicalCwd, canonicalCwds)
@@ -419,6 +430,7 @@ export class SessionCatalog {
 		const refs = [...this.sessions.values()].filter(
 			(ref) =>
 				!ref.scheduled &&
+				!ref.summary.bot &&
 				ref.summary.state !== "corrupt" &&
 				ref.summary.state !== "unsupported" &&
 				ref.summary.cwdOrigin === "user-selected" &&
@@ -482,8 +494,12 @@ export class SessionCatalog {
 		return [...new Set([...this.sessions.values()].map((ref) => ref.path))];
 	}
 
+	find(sessionId: string): SessionRef | undefined {
+		return this.sessions.get(sessionId);
+	}
+
 	get(sessionId: string): SessionRef {
-		const ref = this.sessions.get(sessionId);
+		const ref = this.find(sessionId);
 		if (!ref) throw new AppServerError("NOT_FOUND", { sessionId });
 		return ref;
 	}
@@ -513,7 +529,7 @@ export class SessionCatalog {
 		};
 	}
 
-	create(input: ClientParams<"session/create">): Promise<SessionSummary> {
+	create(input: SessionCreateInput): Promise<SessionSummary> {
 		return this.mutate(async () => {
 			const projectCwd = input.cwd === undefined ? null : canonicalProjectCwd(input.cwd);
 			if (projectCwd && this.blockedProjectKeys.has(projectKey(projectCwd))) {
@@ -533,6 +549,7 @@ export class SessionCatalog {
 					...(input.permissionPreset === undefined ? {} : { permissionPreset: input.permissionPreset }),
 					...(input.useMemory === undefined ? {} : { useMemory: input.useMemory }),
 					...(input.contributeMemory === undefined ? {} : { contributeMemory: input.contributeMemory }),
+					...(input.bot === undefined ? {} : { bot: input.bot }),
 				},
 			};
 			const existing = this.sessions.get(input.requestId);
@@ -547,6 +564,14 @@ export class SessionCatalog {
 				}
 				if (existing.summary.state === "corrupt") {
 					throw new AppServerError("SESSION_CORRUPT", { requestId: input.requestId });
+				}
+				const existingBot = existing.summary.bot;
+				if (
+					existingBot?.botId !== input.bot?.botId ||
+					existingBot?.kind !== input.bot?.kind ||
+					existingBot?.sourceSessionId !== input.bot?.sourceSessionId
+				) {
+					throw new AppServerError("REQUEST_ID_REUSED", { requestId: input.requestId });
 				}
 				const manager = SessionManager.open(existing.path);
 				try {
@@ -606,6 +631,7 @@ export class SessionCatalog {
 						...(input.permissionPreset === undefined ? {} : { permissionPreset: input.permissionPreset }),
 						...(input.useMemory === undefined ? {} : { useMemory: input.useMemory }),
 						...(input.contributeMemory === undefined ? {} : { contributeMemory: input.contributeMemory }),
+						...(input.bot === undefined ? {} : { bot: input.bot }),
 					});
 				} catch (error) {
 					if (workspace.cwdOrigin === "managed") {
@@ -743,7 +769,7 @@ export class SessionCatalog {
 			let ref = this.get(sessionId);
 			if (ref.summary.state === "unsupported")
 				throw new AppServerError("SESSION_VERSION_UNSUPPORTED", { sessionId });
-			if (!ref.scheduled && ref.summary.cwdOrigin === "user-selected" && ref.summary.cwd) {
+			if (!ref.scheduled && !ref.summary.bot && ref.summary.cwdOrigin === "user-selected" && ref.summary.cwd) {
 				const key = projectKey(canonicalProjectCwd(ref.summary.cwd));
 				if (this.blockedProjectKeys.has(key)) throw new AppServerError("BUSY", { sessionId });
 			}

@@ -26,11 +26,16 @@ export interface SessionsDispatchContext {
 	hydrateScheduledSession(sessionId: string): Promise<SessionRef>;
 	assertMutableSession(sessionId: string): void;
 	allowRetainedScheduledDelete(sessionId: string): Promise<boolean>;
+	startBotGreeting(botId: string): Promise<void>;
 	replayMutation(request: ClientRpcRequest, run: () => Promise<unknown>): Promise<unknown>;
 }
 
 export function isSessionsRequest(request: ClientRpcRequest): boolean {
 	return request.method.startsWith("session/");
+}
+
+function assertNotBotSession(ref: SessionRef): void {
+	if (ref.summary.bot) throw new AppServerError("READ_ONLY_SESSION", { sessionId: ref.summary.sessionId });
 }
 
 export async function dispatchSessionsRequest(
@@ -80,6 +85,7 @@ export async function dispatchSessionsRequest(
 			try {
 				const runtime = await context.registry.open(ref);
 				const session = context.catalog.updateSummary(request.params.sessionId, runtime.getSummary());
+				if (session.bot?.kind === "main") void context.startBotGreeting(session.bot.botId);
 				return { session };
 			} catch (error) {
 				context.interactions.release(request.params.sessionId, context.interactionPeer);
@@ -196,6 +202,7 @@ export async function dispatchSessionsRequest(
 		case "session/setMemoryFlags":
 			return await context.replayMutation(request, async () => {
 				const ref = context.runtimeRef(request.params.sessionId);
+				assertNotBotSession(ref);
 				return await context.registry.run(ref, (runtime) => runtime.setMemoryFlags(request.params));
 			});
 		case "session/setModel":
@@ -207,6 +214,7 @@ export async function dispatchSessionsRequest(
 			return await context.replayMutation(request, async () => {
 				context.assertMutableSession(request.params.sessionId);
 				return await context.catalog.withSessionProjectMutable(request.params.sessionId, async (ref) => {
+					assertNotBotSession(ref);
 					if (ref.summary.state === "unsupported") {
 						throw new AppServerError("SESSION_VERSION_UNSUPPORTED", {
 							sessionId: request.params.sessionId,
@@ -229,12 +237,9 @@ export async function dispatchSessionsRequest(
 			return await context.replayMutation(request, async () => {
 				const targetSessionId = forkedSessionId(request.params.sessionId, request.params.requestId);
 				await context.catalog.refresh();
-				let persisted: SessionRef | undefined;
-				try {
-					persisted = context.catalog.get(targetSessionId);
-				} catch (cause) {
-					if (!(cause instanceof AppServerError) || cause.code !== "NOT_FOUND") throw cause;
-				}
+				const source = context.catalog.find(request.params.sessionId);
+				if (source) assertNotBotSession(source);
+				const persisted = context.catalog.find(targetSessionId);
 				if (persisted) {
 					validatePersistedFork(persisted, request.params);
 					return { session: persisted.summary, entryId: request.params.entryId };
@@ -267,6 +272,7 @@ export async function dispatchSessionsRequest(
 				result = await context.replayMutation(request, async () => {
 					const allowRetainedScheduled = await context.allowRetainedScheduledDelete(request.params.sessionId);
 					return await context.catalog.withSessionProjectMutable(request.params.sessionId, async (ref) => {
+						assertNotBotSession(ref);
 						if (ref.summary.state === "unsupported") {
 							throw new AppServerError("SESSION_VERSION_UNSUPPORTED", {
 								sessionId: request.params.sessionId,
@@ -379,7 +385,8 @@ export async function dispatchSessionsRequest(
 		case "session/archive":
 			return await context.replayMutation(request, async () => {
 				context.assertMutableSession(request.params.sessionId);
-				return await context.catalog.withSessionProjectMutable(request.params.sessionId, async () => {
+				return await context.catalog.withSessionProjectMutable(request.params.sessionId, async (ref) => {
+					assertNotBotSession(ref);
 					context.registry.assertClosed(request.params.sessionId);
 					return {
 						session: await context.catalog.archive(request.params.sessionId, request.params.requestId),
@@ -389,7 +396,8 @@ export async function dispatchSessionsRequest(
 		case "session/unarchive":
 			return await context.replayMutation(request, async () => {
 				context.assertMutableSession(request.params.sessionId);
-				return await context.catalog.withSessionProjectMutable(request.params.sessionId, async () => {
+				return await context.catalog.withSessionProjectMutable(request.params.sessionId, async (ref) => {
+					assertNotBotSession(ref);
 					context.registry.assertClosed(request.params.sessionId);
 					return {
 						session: await context.catalog.unarchive(request.params.sessionId, request.params.requestId),

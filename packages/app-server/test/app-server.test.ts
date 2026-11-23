@@ -619,6 +619,131 @@ describe("AppServer", () => {
 		}
 	});
 
+	it("retries a failed bot rename with the original request id", async () => {
+		const server = await createTestServer({ agentDir, sessionsRoot, runtimeHost: new FakeHost() });
+		const connection = server.connect();
+		await connection.handle(initialize());
+		const created = await connection.handle({
+			jsonrpc: "2.0",
+			id: "create",
+			method: "bot/create",
+			params: { requestId: REQUEST_A, name: "Original", greeting: "Hello" },
+		});
+		const { bot } = (created as { result: ClientResult<"bot/create"> }).result;
+		const update = {
+			jsonrpc: "2.0",
+			id: "rename",
+			method: "bot/update",
+			params: {
+				requestId: REQUEST_B,
+				botId: bot.botId,
+				changes: { name: { expected: bot.name, value: "Renamed" } },
+			},
+		} as const;
+		vi.spyOn(server.catalog, "renameClosedSession").mockRejectedValueOnce(new Error("simulated rename failure"));
+		expect(await connection.handle(update)).toHaveProperty("error");
+		expectError(
+			await connection.handle({
+				...update,
+				params: { ...update.params, changes: { name: { expected: bot.name, value: "Different request" } } },
+			}),
+			RPC_ERROR_CODES.REQUEST_ID_REUSED,
+		);
+		expect(await connection.handle(update)).toMatchObject({
+			result: { bot: { name: "Renamed" }, session: { name: "Renamed" } },
+		});
+	});
+
+	it("creates, opens, and restores a bot through real RPC without exposing memory controls", async () => {
+		const firstHost = new FakeHost();
+		const firstServer = await createTestServer({ agentDir, sessionsRoot, runtimeHost: firstHost });
+		const connection = firstServer.connect();
+		await connection.handle(initialize());
+		const create = {
+			jsonrpc: "2.0" as const,
+			id: "bot-create",
+			method: "bot/create" as const,
+			params: {
+				requestId: REQUEST_A,
+				cwd: projectDir,
+				name: "RPC Bot",
+				description: "Bot created through RPC",
+				systemPrompt: "Use the bot runtime.",
+			},
+		};
+		const createdResponse = await connection.handle(create);
+		const created = (createdResponse as { result: ClientResult<"bot/create"> }).result;
+		expect(created.session.bot).toEqual({ botId: REQUEST_A, kind: "main" });
+		expect(await connection.handle({ ...create, id: "bot-create-replay" })).toMatchObject({
+			result: (createdResponse as { result: unknown }).result,
+		});
+		expect(await connection.handle({ jsonrpc: "2.0", id: "bot-list", method: "bot/list", params: {} })).toMatchObject(
+			{ result: { bots: [{ botId: REQUEST_A, mainSessionId: created.bot.mainSessionId }] } },
+		);
+		expect(
+			await connection.handle({
+				jsonrpc: "2.0",
+				id: "bot-update",
+				method: "bot/update",
+				params: {
+					requestId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+					botId: created.bot.botId,
+					changes: {
+						name: { expected: created.bot.name, value: "Renamed RPC Bot" },
+						description: { expected: created.bot.description, value: "Updated through RPC" },
+					},
+				},
+			}),
+		).toMatchObject({
+			result: {
+				bot: { botId: REQUEST_A, name: "Renamed RPC Bot" },
+				session: { sessionId: created.bot.mainSessionId, name: "Renamed RPC Bot" },
+			},
+		});
+		expect(
+			await connection.handle({
+				jsonrpc: "2.0",
+				id: "bot-open",
+				method: "session/open",
+				params: { sessionId: created.bot.mainSessionId },
+			}),
+		).toMatchObject({ result: { session: { sessionId: created.bot.mainSessionId } } });
+		expect(
+			await connection.handle({
+				jsonrpc: "2.0",
+				id: "bot-turn",
+				method: "turn/start",
+				params: {
+					sessionId: created.bot.mainSessionId,
+					requestId: REQUEST_B,
+					text: "Hello bot",
+					attachments: [],
+				},
+			}),
+		).toMatchObject({ result: { status: "accepted" } });
+		expectError(
+			await connection.handle({
+				jsonrpc: "2.0",
+				id: "bot-memory",
+				method: "session/setMemoryFlags",
+				params: { sessionId: created.bot.mainSessionId, requestId: REQUEST_C, useMemory: true },
+			}),
+			RPC_ERROR_CODES.READ_ONLY_SESSION,
+		);
+
+		firstServer.beginShutdown();
+		await firstServer.waitForShutdown();
+		servers.delete(firstServer);
+		const secondServer = await createTestServer({ agentDir, sessionsRoot, runtimeHost: new FakeHost() });
+		const restored = secondServer.connect();
+		await restored.handle(initialize("initialize-restored"));
+		expect(
+			await restored.handle({ jsonrpc: "2.0", id: "bot-list-restored", method: "bot/list", params: {} }),
+		).toMatchObject({
+			result: { bots: [{ botId: REQUEST_A, mainSessionId: created.bot.mainSessionId, name: "Renamed RPC Bot" }] },
+		});
+	});
+
 	it("fails startup visibly when interrupted project Trash recovery is ambiguous", async () => {
 		const recovery = vi.spyOn(SessionManager, "recoverInterruptedProjectTrash").mockImplementation(() => {
 			throw new Error("ambiguous project Trash manifest");
@@ -3016,7 +3141,7 @@ describe("AppServer", () => {
 			path,
 			`${JSON.stringify({
 				type: "session",
-				version: 16,
+				version: 17,
 				id: futureId,
 				timestamp: "2026-01-05T00:00:00.000Z",
 				cwd: projectDir,
@@ -3032,7 +3157,7 @@ describe("AppServer", () => {
 		const scheduledFile = join(directory, `${scheduledId}.jsonl`);
 		writeFileSync(
 			scheduledFile,
-			`${JSON.stringify({ type: "session", version: 16, id: scheduledId, timestamp: "2026-01-05T00:00:00.000Z", cwd: projectDir, cwdOrigin: "user-selected", scheduled: { taskId: REQUEST_B, runId: REQUEST_C } })}\nfuture body`,
+			`${JSON.stringify({ type: "session", version: 17, id: scheduledId, timestamp: "2026-01-05T00:00:00.000Z", cwd: projectDir, cwdOrigin: "user-selected", scheduled: { taskId: REQUEST_B, runId: REQUEST_C } })}\nfuture body`,
 		);
 		const before = readFileSync(path);
 		const host = new FakeHost();
