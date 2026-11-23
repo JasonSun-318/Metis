@@ -8,6 +8,7 @@ export {
 	hasConfiguredManualThinkingLevel,
 	normalizeManualThinkingLevelMap,
 } from "./core/custom-model-reasoning.ts";
+export { ensureRealDirectoryDurablySync } from "./core/durable-file.ts";
 export {
 	IMAGE_GENERATION_AUTH_KEY,
 	type ImageGenerationApi,
@@ -75,6 +76,7 @@ export type { DurablePromptInput } from "./core/runtime-recovery.ts";
 export { trashScheduledTaskData } from "./core/schedules/delete.ts";
 export { resolveDeliveredFilePath } from "./core/session-attachments.ts";
 export { resolveSessionDeliveredArtifact } from "./core/session-delivered-artifacts.ts";
+export { readBotSessionBinding } from "./core/session-record-validation.ts";
 export { agentSummaryFromRecord } from "./core/subagents/manager.ts";
 export { queuedAdmissionRequestId, queuedAgentMessages } from "./core/subagents/queued-messages.ts";
 export { type AgentCatalogMetadata, AgentStore } from "./core/subagents/store.ts";

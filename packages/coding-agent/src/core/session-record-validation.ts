@@ -27,6 +27,43 @@ export function validateRawSessionRecord(record: unknown, index: number, filePat
 	return record;
 }
 
+export function readBotSessionBinding(record: Record<string, unknown>, filePath: string): SessionHeader["bot"] {
+	const bot = record.bot;
+	if (bot === undefined) return undefined;
+	if (typeof record.version !== "number" || record.version < 16) {
+		corruptSession(filePath, 1, "Bot header fields require a v16 session header");
+	}
+	if (
+		!isJsonObject(bot) ||
+		Object.keys(bot).some((key) => key !== "botId" && key !== "kind" && key !== "sourceSessionId")
+	) {
+		corruptSession(filePath, 1, "Session header has an invalid bot marker");
+	}
+	if (bot.kind !== "main" && bot.kind !== "worker")
+		corruptSession(filePath, 1, "Session header has an invalid bot kind");
+	if (
+		typeof bot.botId !== "string" ||
+		(bot.sourceSessionId !== undefined && typeof bot.sourceSessionId !== "string")
+	) {
+		corruptSession(filePath, 1, "Session header has an invalid bot id");
+	}
+	try {
+		assertValidSessionId(bot.botId);
+		if (bot.sourceSessionId !== undefined) assertValidSessionId(bot.sourceSessionId);
+	} catch (cause) {
+		throw new CorruptSessionError(filePath, 1, "Session header has an invalid bot id", { cause });
+	}
+	if (bot.sourceSessionId === record.id) corruptSession(filePath, 1, "Bot session cannot be its own source");
+	if (record.agent !== undefined || record.scheduled !== undefined) {
+		corruptSession(filePath, 1, "Bot session cannot also be an agent or scheduled session");
+	}
+	return {
+		kind: bot.kind,
+		botId: bot.botId,
+		...(bot.sourceSessionId === undefined ? {} : { sourceSessionId: bot.sourceSessionId }),
+	};
+}
+
 export function validateSessionHeader(record: Record<string, unknown>, filePath: string): SessionHeader {
 	const header = record as unknown as SessionHeader;
 	const headerFields = new Set([
@@ -40,6 +77,7 @@ export function validateSessionHeader(record: Record<string, unknown>, filePath:
 		"parentSession",
 		"agent",
 		"scheduled",
+		"bot",
 	]);
 	if (Object.keys(record).some((field) => !headerFields.has(field))) {
 		corruptSession(filePath, 1, "Session header contains an unsupported field");
@@ -189,6 +227,7 @@ export function validateSessionHeader(record: Record<string, unknown>, filePath:
 	if (version < 13 && header.agent !== undefined) {
 		corruptSession(filePath, 1, "Agent header fields require a v13 session header");
 	}
+	if (header.bot !== undefined) readBotSessionBinding(record, filePath);
 	return header;
 }
 

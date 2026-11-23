@@ -139,7 +139,11 @@ import {
 	migrateToCurrentVersion,
 	validateFirstJournalRecord,
 } from "./session-migrations.ts";
-import { validateSessionGraph, validateSessionRecordEnvelopes } from "./session-record-validation.ts";
+import {
+	readBotSessionBinding,
+	validateSessionGraph,
+	validateSessionRecordEnvelopes,
+} from "./session-record-validation.ts";
 import { type CwdOrigin, getOwnedManagedWorkspace, publishManagedWorkspaceCopy } from "./session-workspace.ts";
 
 export { CURRENT_SESSION_VERSION };
@@ -252,6 +256,12 @@ export function moveSessionFileWithLease(sourcePath: string, destinationPath: st
 
 import type { AgentRoleSnapshot } from "./subagents/agent-type-registry.ts";
 
+export interface SessionBotBinding {
+	botId: string;
+	kind: "main" | "worker";
+	sourceSessionId?: string;
+}
+
 export interface SessionHeader {
 	type: "session";
 	version?: number; // v1 sessions don't have this
@@ -284,6 +294,7 @@ export interface SessionHeader {
 		taskId: string;
 		runId: string;
 	};
+	bot?: SessionBotBinding;
 }
 
 export type { CwdOrigin } from "./session-workspace.ts";
@@ -295,6 +306,7 @@ export interface NewSessionOptions {
 	permissionPreset?: PermissionPreset;
 	agent?: SessionHeader["agent"];
 	scheduled?: SessionHeader["scheduled"];
+	bot?: SessionHeader["bot"];
 	/** Opt the session out of the memory snapshot and memory tools. Defaults to true. */
 	useMemory?: boolean;
 	/** Opt the session out of memory writes and dream mining. Defaults to true. */
@@ -1367,6 +1379,10 @@ export class SessionManager {
 			assertValidSessionId(options.scheduled.taskId);
 			assertValidSessionId(options.scheduled.runId);
 		}
+		if (options?.bot) {
+			if (options.useMemory !== false) throw new TypeError("Bot sessions must disable memory");
+			if (options.contributeMemory !== false) throw new TypeError("Bot sessions must disable memory contributions");
+		}
 		const header: SessionHeader = {
 			type: "session",
 			version: CURRENT_SESSION_VERSION,
@@ -1378,6 +1394,7 @@ export class SessionManager {
 			parentSession: options?.parentSession,
 			agent: options?.agent,
 			scheduled: options?.scheduled,
+			bot: options?.bot,
 		};
 		let state: ManagedSessionState;
 		if (this.persist) {
@@ -1385,6 +1402,7 @@ export class SessionManager {
 			const sessionFile = join(this.getSessionDir(), `${fileTimestamp}_${sessionId}.jsonl`);
 			state = createPersistedSessionState(sessionFile, [header], "create");
 		} else {
+			if (header.bot) readBotSessionBinding({ ...header }, this.cwd);
 			state = buildManagedSessionState([header]);
 		}
 		this._replaceManagedState(state);
@@ -2500,7 +2518,9 @@ export class SessionManager {
 		},
 	): SessionManager {
 		this._assertOpen();
-		if (this.getHeader()?.scheduled) throw new Error("Scheduled sessions are read-only and cannot be branched");
+		const sourceHeader = this.getHeader();
+		if (sourceHeader?.bot) throw new Error("Bot sessions cannot be forked");
+		if (sourceHeader?.scheduled) throw new Error("Scheduled sessions are read-only and cannot be branched");
 		if (options?.id !== undefined) assertValidSessionId(options.id);
 		let sourceStoragePath: string | undefined;
 		let path: SessionEntry[];
@@ -2837,6 +2857,7 @@ export class SessionManager {
 		const resolvedTargetCwd = resolvePath(targetCwd);
 		const source = readSessionRecordsReadOnly(sourceStoragePath);
 		const sourceHeader = source.records[0] as SessionHeader;
+		if (sourceHeader.bot) throw new Error("Bot sessions cannot be forked");
 		if (sourceHeader.scheduled) throw new Error("Scheduled sessions are read-only and cannot be forked");
 		const sourcePreset = reducePermissionPreset(source.records);
 

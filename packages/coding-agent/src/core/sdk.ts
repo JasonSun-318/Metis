@@ -41,6 +41,8 @@ export interface CreateAgentSessionOptions {
 	modelRegistry?: ModelRegistry;
 	/** Injectable MCP manager. Ownership transfers to AgentSession after successful construction. */
 	mcpManager?: McpManager;
+	/** @internal Host-owned switch for resource-isolated sessions. */
+	disableMcp?: boolean;
 	/** Process-owned MCP configuration coordinator shared by sibling sessions. */
 	mcpConfigurationCoordinator?: McpConfigurationCoordinator;
 	/** @internal Allow host UIs to render before optional MCP servers finish connecting. */
@@ -84,6 +86,8 @@ export interface CreateAgentSessionOptions {
 	sessionManager?: SessionManager;
 	/** @internal Host-owned prompt suffix for parent/child runtime profiles. */
 	additionalSystemPrompt?: string | (() => string | undefined);
+	/** @internal Host-owned identity paragraph for specialized runtime profiles. */
+	identityPrompt?: string | (() => string | undefined);
 	/** @internal Disable the memory vault snapshot and memory tools for isolated runtimes. */
 	includeAutoMemory?: boolean;
 	/** @internal Host-shared vault emitter; session vault writes broadcast through it. */

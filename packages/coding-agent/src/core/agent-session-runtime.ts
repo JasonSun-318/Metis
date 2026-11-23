@@ -49,6 +49,7 @@ export interface SubmitPromptInput {
 	images?: readonly DurableImageRef[];
 	streamingBehavior?: "steer" | "followUp";
 	planExecution?: PlanExecutionRef;
+	hostEvent?: { readonly customType: string };
 }
 
 export interface SubmitPromptResult {

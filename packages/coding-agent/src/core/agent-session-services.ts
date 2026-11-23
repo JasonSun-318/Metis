@@ -75,10 +75,12 @@ export interface CreateAgentSessionFromServicesOptions {
 	excludeTools?: CreateAgentSessionOptions["excludeTools"];
 	noTools?: CreateAgentSessionOptions["noTools"];
 	customTools?: ToolDefinition[];
+	disableMcp?: boolean;
 	/** @internal Allow host UIs to render before optional MCP servers finish connecting. */
 	backgroundOptionalMcpStartup?: boolean;
 	onPermissionRequest?: CreateAgentSessionOptions["onPermissionRequest"];
 	additionalSystemPrompt?: string | (() => string | undefined);
+	identityPrompt?: string | (() => string | undefined);
 	includeAutoMemory?: boolean;
 	/** Host-shared vault emitter so host-side memory services observe every write. */
 	memoryEvents?: MemoryEvents;
@@ -256,10 +258,12 @@ export async function createAgentSessionFromServices(
 		excludeTools: options.excludeTools,
 		noTools: options.noTools,
 		customTools: options.customTools,
+		disableMcp: options.disableMcp,
 		backgroundOptionalMcpStartup: options.backgroundOptionalMcpStartup,
 		mcpConfigurationCoordinator: options.services.mcpConfigurationCoordinator,
 		onPermissionRequest: options.onPermissionRequest,
 		additionalSystemPrompt: options.additionalSystemPrompt,
+		identityPrompt: options.identityPrompt,
 		includeAutoMemory: options.includeAutoMemory,
 		memoryEvents: options.memoryEvents ?? options.services.memoryEvents,
 		permissionSettingsCeiling: options.permissionSettingsCeiling,

@@ -77,12 +77,21 @@ function createLayout(): TestLayout {
 function createSession(
 	layout: TestLayout,
 	id: string,
-	options: { cwd?: string; archived?: boolean; scheduled?: boolean; cwdOrigin?: "managed" | "user-selected" } = {},
+	options: {
+		cwd?: string;
+		archived?: boolean;
+		scheduled?: boolean;
+		bot?: boolean;
+		cwdOrigin?: "managed" | "user-selected";
+	} = {},
 ): { path: string; target: ProjectSessionTarget } {
 	const cwd = options.cwd ?? layout.cwd;
 	const manager = SessionManager.create(cwd, getDefaultSessionDir(cwd, layout.agentDir), {
 		id,
 		...(options.cwdOrigin ? { cwdOrigin: options.cwdOrigin } : {}),
+		...(options.bot
+			? { bot: { kind: "main" as const, botId: "project-bot" }, useMemory: false, contributeMemory: false }
+			: {}),
 		...(options.scheduled ? { scheduled: { taskId: `task-${id}`, runId: `run-${id}` } } : {}),
 	});
 	const activePath = manager.getSessionFile();
@@ -207,6 +216,7 @@ describe("project Trash", () => {
 		mkdirSync(childCwd);
 		const child = createSession(layout, "chat-child", { cwd: childCwd });
 		const scheduled = createSession(layout, "chat-scheduled", { scheduled: true });
+		const bot = createSession(layout, "bot-main", { bot: true });
 
 		const owned = new Set<string>();
 		for (const session of [active, archived]) {
@@ -259,6 +269,7 @@ describe("project Trash", () => {
 		const preservedPaths = [
 			child.path,
 			scheduled.path,
+			bot.path,
 			write(sharedMemoryIndexPath, "shared memory"),
 			write(join(layout.agentDir, "memory", "global", "MEMORY.md"), "global memory"),
 			write(join(layout.agentDir, "skills", "sample", "SKILL.md"), "user skill"),
@@ -302,7 +313,7 @@ describe("project Trash", () => {
 	});
 
 	it("moves nothing when a trusted target header no longer matches its ownership markers", async () => {
-		for (const marker of ["id", "cwd", "scheduled"] as const) {
+		for (const marker of ["id", "cwd", "scheduled", "bot"] as const) {
 			const layout = createLayout();
 			roots.push(layout.root);
 			const session = createSession(layout, `marker-${marker}`);
@@ -310,6 +321,7 @@ describe("project Trash", () => {
 			const header = JSON.parse(lines[0]) as Record<string, unknown>;
 			if (marker === "id") header.id = "different-id";
 			if (marker === "cwd") header.cwd = join(layout.root, "different-cwd");
+			if (marker === "bot") header.bot = { kind: "main", botId: "project-bot" };
 			if (marker === "scheduled") header.scheduled = { taskId: "task", runId: "run" };
 			lines[0] = JSON.stringify(header);
 			writeFileSync(session.path, `${lines.join("\n")}\n`);

@@ -63,6 +63,7 @@ interface SessionHeaderView {
 	readonly cwd: string;
 	readonly cwdOrigin?: "managed" | "user-selected";
 	readonly scheduled?: unknown;
+	readonly bot?: unknown;
 }
 
 export interface ProjectDeleteHooks {
@@ -182,7 +183,8 @@ function readFastHeader(path: string): SessionHeaderView {
 			id: value.id,
 			cwd: value.cwd,
 			cwdOrigin,
-			...(value.scheduled === undefined ? {} : { scheduled: value.scheduled }),
+			scheduled: value.scheduled,
+			bot: value.bot,
 		};
 	} finally {
 		closeSync(fd);
@@ -293,7 +295,7 @@ function scanProjectStorage(
 		if (canonicalizePathForCreation(header.cwd) !== cwd) {
 			throw new ProjectDeleteError("SESSION_CORRUPT", `Session cwd disagrees with its storage directory: ${path}`);
 		}
-		if (header.scheduled !== undefined) continue;
+		if (header.scheduled !== undefined || header.bot !== undefined) continue;
 		if (ids.has(header.id)) {
 			throw new ProjectDeleteError("SESSION_CORRUPT", `Duplicate session id in project storage: ${header.id}`);
 		}
@@ -409,7 +411,8 @@ async function collectTargets(
 		if (
 			header.id !== target.sessionId ||
 			canonicalizePathForCreation(header.cwd) !== roots.cwd ||
-			header.scheduled !== undefined
+			header.scheduled !== undefined ||
+			header.bot !== undefined
 		) {
 			throw new ProjectDeleteError("SESSION_CORRUPT", `Session ownership marker does not match: ${path}`);
 		}

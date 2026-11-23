@@ -17,6 +17,8 @@ Security:
 export interface BuildSystemPromptOptions {
 	/** Custom system prompt (replaces default). */
 	customPrompt?: string;
+	/** Host-owned identity paragraph that replaces the default Metis identity. */
+	identityPrompt?: string;
 	/** Tools to include in prompt. Default: [read, grep, bash, edit, write, web_fetch] */
 	selectedTools?: string[];
 	/** Optional one-line tool snippets keyed by tool name. */
@@ -62,6 +64,7 @@ export function formatProjectContext(contextFiles: readonly { path: string; cont
 export function buildSystemPromptWithParts(options: BuildSystemPromptOptions): BuiltSystemPrompt {
 	const {
 		customPrompt,
+		identityPrompt,
 		selectedTools,
 		toolSnippets,
 		promptGuidelines,
@@ -171,12 +174,15 @@ export function buildSystemPromptWithParts(options: BuildSystemPromptOptions): B
 
 	const guidelines = guidelinesList.map((g) => `- ${g}`).join("\n");
 
-	const basePrompt = `You are Metis, a general-purpose AI agent operating in the user's current workspace. You help with research, writing, planning, analysis, file work, coding, and other tasks. Use the available tools when useful. Treat the current working directory as the current project or workspace, and do not assume it is a software project unless the user or its contents indicate that.
+	const identity =
+		identityPrompt?.trim() ||
+		"You are Metis, a general-purpose AI agent operating in the user's current workspace. You help with research, writing, planning, analysis, file work, coding, and other tasks. Use the available tools when useful. Treat the current working directory as the current project or workspace, and do not assume it is a software project unless the user or its contents indicate that.";
+	const basePrompt = `${identity}
 
 Available tools:
 ${toolsList}
 
-In addition to the tools above, you may have access to other custom tools depending on the project.
+In addition to the tools above, you may have access to other custom tools depending on the ${identityPrompt?.trim() ? "session configuration" : "project"}.
 
 Guidelines:
 ${guidelines}

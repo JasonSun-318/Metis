@@ -10,7 +10,7 @@ import { CorruptSessionError, UnsupportedSessionVersionError } from "./session-j
 import type { CompactionEntry, FileEntry, SessionEntry, SessionMessageEntry } from "./session-manager.ts";
 
 /** Current durable session journal version. */
-export const CURRENT_SESSION_VERSION = 15;
+export const CURRENT_SESSION_VERSION = 16;
 
 export function isJsonObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -269,6 +269,9 @@ export function validateSourceSessionHeaderVersion(record: Record<string, unknow
 	if (version < 13 && record.agent !== undefined) {
 		corruptSession(filePath, 1, "Agent header fields require a v13 session header");
 	}
+	if (version < 16 && record.bot !== undefined) {
+		corruptSession(filePath, 1, "Bot header fields require a v16 session header");
+	}
 	return version;
 }
 
@@ -370,6 +373,7 @@ function migrateToCurrentVersion(entries: FileEntry[], filePath: string): boolea
 	if (version < 13) migrateV12ToV13(entries);
 	if (version < 14) migrateV13ToV14(entries, filePath);
 	if (version < 15) for (const entry of entries) if (entry.type === "session") entry.version = 15;
+	if (version < 16) for (const entry of entries) if (entry.type === "session") entry.version = 16;
 
 	return true;
 }

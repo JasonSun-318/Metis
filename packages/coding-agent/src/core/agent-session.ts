@@ -379,6 +379,8 @@ export interface AgentSessionConfig {
 
 	/** Host-owned prompt suffix used for runtime coordination profiles. */
 	additionalSystemPrompt?: string | (() => string | undefined);
+	/** Host-owned identity paragraph used instead of the default Metis identity. */
+	identityPrompt?: string | (() => string | undefined);
 	/** Include the memory vault snapshot and memory tools. Defaults to true. */
 	includeAutoMemory?: boolean;
 	/**
@@ -438,6 +440,8 @@ export interface PromptOptions {
 	hookContext?: string;
 	/** Whether extension input handlers (hooks) have already been evaluated. */
 	hookEvaluated?: boolean;
+	/** Host-only event persisted as a hidden custom message instead of a user prompt. */
+	hostEvent?: { readonly customType: string };
 }
 
 /** Result from cycleModel() */
@@ -737,6 +741,7 @@ export class AgentSession {
 	private readonly _durablePromptConsumedListeners = new Set<(requestId: string) => void>();
 	private _agentCoordinationPrompt?: () => string | undefined;
 	private _additionalSystemPrompt?: string | (() => string | undefined);
+	private _identityPrompt?: string | (() => string | undefined);
 	private readonly _contextUsage = new AgentSessionContextUsage({
 		getMcpToolNames: () => this._mcpToolNames,
 		getBaseSystemPromptParts: () => this._baseSystemPromptParts,
@@ -809,6 +814,7 @@ export class AgentSession {
 		this._baseToolDefinitionsOverride = config.baseToolDefinitionsOverride;
 		this._sessionStartEvent = config.sessionStartEvent ?? { type: "session_start", reason: "startup" };
 		this._additionalSystemPrompt = config.additionalSystemPrompt;
+		this._identityPrompt = config.identityPrompt;
 		this._includeAutoMemory = config.includeAutoMemory !== false;
 		this._memoryEvents = config.memoryEvents;
 		this._permissionSettingsCeiling = config.permissionSettingsCeiling;
@@ -1421,6 +1427,12 @@ export class AgentSession {
 
 	setHostSystemPrompt(additional?: string | (() => string | undefined)): void {
 		this._additionalSystemPrompt = additional;
+		this._baseSystemPrompt = this._rebuildSystemPrompt(this.getConfiguredActiveToolNames());
+		this.agent.state.systemPrompt = this._effectiveSystemPrompt();
+	}
+
+	setHostSystemPromptIdentity(identity?: string | (() => string | undefined)): void {
+		this._identityPrompt = identity;
 		this._baseSystemPrompt = this._rebuildSystemPrompt(this.getConfiguredActiveToolNames());
 		this.agent.state.systemPrompt = this._effectiveSystemPrompt();
 	}
@@ -3864,9 +3876,11 @@ export class AgentSession {
 		const loadedSkills = this._resourceLoader.getSkills().skills;
 		const loadedContextFiles = this._resourceLoader.getAgentsFiles().agentsFiles;
 		const memorySnapshot = this._memorySnapshotForPrompt();
+		const identityPrompt = typeof this._identityPrompt === "function" ? this._identityPrompt() : this._identityPrompt;
 
 		this._baseSystemPromptOptions = {
 			cwd: this._cwd,
+			identityPrompt,
 			additionalDirectories: this.sessionManager.getAdditionalDirectories(),
 			skills: loadedSkills,
 			contextFiles: loadedContextFiles,
@@ -4117,6 +4131,7 @@ export class AgentSession {
 					images,
 					hookContext: input.hookContext,
 					hookEvaluated: input.hookEvaluated,
+					...(input.hostEvent ? { hostEvent: input.hostEvent, source: "extension" as const } : {}),
 				}),
 			);
 		} catch (error) {
@@ -4389,7 +4404,7 @@ export class AgentSession {
 	async prompt(text: string, options?: PromptOptions): Promise<void> {
 		this._assertDurablePromptExecutionOwner();
 		const inputSource = options?.source ?? "interactive";
-		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
+		const expandPromptTemplates = options?.expandPromptTemplates ?? !options?.hostEvent;
 		const preflightResult = options?.preflightResult;
 		let messages: AgentMessage[] | undefined;
 		let consumedSessionStart = false;
@@ -4419,7 +4434,9 @@ export class AgentSession {
 			let currentText = text;
 			let currentImages = options?.images;
 			let userPromptContext: string | undefined;
-			if (options?.hookEvaluated) {
+			if (options?.hostEvent) {
+				userPromptContext = undefined;
+			} else if (options?.hookEvaluated) {
 				userPromptContext = options.hookContext;
 			} else if (this._extensionRunner.hasHandlers("input")) {
 				const inputResult = await this._extensionRunner.emitInput(
@@ -4448,7 +4465,9 @@ export class AgentSession {
 			}
 
 			// Prepared durable prompts already decided their knowledge context when accepted.
-			if (!options?.hookEvaluated) userPromptContext = this._withKnowledgeContext(userPromptContext);
+			if (!options?.hookEvaluated && !options?.hostEvent) {
+				userPromptContext = this._withKnowledgeContext(userPromptContext);
+			}
 
 			// Expand skill commands (/skill:name args) and prompt templates (/template args)
 			let expandedText = currentText;
@@ -4513,7 +4532,7 @@ export class AgentSession {
 
 			// Compaction above may have dropped the newest knowledge block from the
 			// visible history; attach the current links again if so.
-			let hookContext = this._withKnowledgeContext(userPromptContext);
+			let hookContext = options?.hostEvent ? undefined : this._withKnowledgeContext(userPromptContext);
 			consumedSessionStart = false;
 			previousSessionStartContext = undefined;
 			if (this._pendingSessionStartContext) {
@@ -4525,17 +4544,26 @@ export class AgentSession {
 				this._pendingSessionStartContext = undefined;
 			}
 
-			// Add user message
-			const userContent: (TextContent | ImageContent)[] = [{ type: "text", text: expandedText }];
-			if (currentImages) {
-				userContent.push(...currentImages);
+			if (options?.hostEvent) {
+				messages.push({
+					role: "custom",
+					customType: options.hostEvent.customType,
+					content: [{ type: "text", text: expandedText }],
+					display: false,
+					timestamp: Date.now(),
+				});
+			} else {
+				const userContent: (TextContent | ImageContent)[] = [{ type: "text", text: expandedText }];
+				if (currentImages) {
+					userContent.push(...currentImages);
+				}
+				messages.push({
+					role: "user",
+					content: userContent,
+					timestamp: Date.now(),
+					...(hookContext ? { hookContext } : {}),
+				});
 			}
-			messages.push({
-				role: "user",
-				content: userContent,
-				timestamp: Date.now(),
-				...(hookContext ? { hookContext } : {}),
-			});
 
 			const inputScope = durablePromptExecutionContext.getStore();
 			const agentInput =

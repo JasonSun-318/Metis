@@ -133,6 +133,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		throw new Error("authStorage must match modelRegistry.authStorage");
 	}
 	const childWriteDenied = suppliedSessionManager?.getHeader()?.agent?.writePolicy === "deny";
+	if (options.disableMcp && options.mcpManager) throw new TypeError("MCP-disabled sessions cannot use an MCP manager");
 	if ((options.unattendedExecution || childWriteDenied) && options.mcpManager) {
 		throw new TypeError(
 			childWriteDenied
@@ -178,7 +179,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		throw error;
 	}
 	const ownsSessionManager = suppliedSessionManager === undefined;
-	const mcpDisabled = options.unattendedExecution !== undefined || childWriteDenied;
+	const mcpDisabled = options.disableMcp === true || options.unattendedExecution !== undefined || childWriteDenied;
 	let mcpManager = mcpDisabled ? undefined : options.mcpManager;
 	const ownsMcpManager = !mcpDisabled && mcpManager === undefined;
 	let completed = false;
@@ -416,6 +417,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			sessionStartEvent: options.sessionStartEvent,
 			requestPermissionApproval: createActionPermissionRequester(options.onPermissionRequest),
 			additionalSystemPrompt: options.additionalSystemPrompt,
+			identityPrompt: options.identityPrompt,
 			includeAutoMemory: options.includeAutoMemory,
 			memoryEvents: options.memoryEvents,
 			permissionSettingsCeiling: options.permissionSettingsCeiling,

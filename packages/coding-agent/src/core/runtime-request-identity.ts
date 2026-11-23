@@ -100,7 +100,7 @@ function parsePlanExecutionRef(value: unknown, label: string): PlanExecutionRef 
 
 export function parseDurablePromptInput(value: unknown, label: string): DurablePromptInput {
 	const fields = dataFields(value, label);
-	assertOnlyFields(fields, ["text", "images", "streamingBehavior", "planExecution"], label);
+	assertOnlyFields(fields, ["text", "images", "streamingBehavior", "planExecution", "hostEvent"], label);
 	const text = fields.get("text");
 	if (typeof text !== "string") invalid(`${label}.text must be a string`);
 	if (Buffer.byteLength(text, "utf8") > MAX_DURABLE_PROMPT_TEXT_BYTES) {
@@ -137,11 +137,28 @@ export function parseDurablePromptInput(value: unknown, label: string): DurableP
 		invalid(`${label} cannot combine planExecution with images or streamingBehavior`);
 	}
 
+	let hostEvent: DurablePromptInput["hostEvent"];
+	if (fields.has("hostEvent")) {
+		const eventFields = dataFields(fields.get("hostEvent"), `${label}.hostEvent`);
+		assertOnlyFields(eventFields, ["customType"], `${label}.hostEvent`);
+		const customType = boundedCodeUnits(
+			requiredString(eventFields, "customType", `${label}.hostEvent`),
+			128,
+			`${label}.hostEvent.customType`,
+		);
+		if (!/^[a-z][a-z0-9._-]*$/u.test(customType)) invalid(`${label}.hostEvent.customType is invalid`);
+		if (images !== undefined || streamingBehavior !== undefined || planExecution !== undefined) {
+			invalid(`${label} cannot combine hostEvent with images, streamingBehavior, or planExecution`);
+		}
+		hostEvent = { customType };
+	}
+
 	return {
 		text,
 		...(images === undefined ? {} : { images }),
 		...(streamingBehavior === undefined ? {} : { streamingBehavior }),
 		...(planExecution === undefined ? {} : { planExecution }),
+		...(hostEvent === undefined ? {} : { hostEvent }),
 	};
 }
 
@@ -149,7 +166,7 @@ export function parseDurablePromptSubmission(value: unknown): DurablePromptSubmi
 	const fields = dataFields(value, "durable prompt submission");
 	assertOnlyFields(
 		fields,
-		["requestId", "text", "images", "streamingBehavior", "planExecution"],
+		["requestId", "text", "images", "streamingBehavior", "planExecution", "hostEvent"],
 		"durable prompt submission",
 	);
 	const inputFields = new Map(fields);

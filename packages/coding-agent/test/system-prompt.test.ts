@@ -133,6 +133,24 @@ describe("buildSystemPrompt", () => {
 		});
 	});
 
+	describe("host identity", () => {
+		test("replaces only the default identity while retaining tools and safety guidance", () => {
+			const ordinary = buildSystemPrompt({ cwd: "/workspace" });
+			const specialized = buildSystemPrompt({
+				cwd: "/workspace",
+				identityPrompt: 'You are "Research Bot", a persistent assistant running in Metis.',
+			});
+
+			expect(ordinary.startsWith("You are Metis, a general-purpose AI agent")).toBe(true);
+			expect(specialized.startsWith('You are "Research Bot", a persistent assistant running in Metis.')).toBe(true);
+			expect(specialized).not.toContain("You are Metis, a general-purpose AI agent");
+			expect(specialized).toContain("depending on the session configuration");
+			expect(specialized).toContain("Available tools:");
+			expect(specialized).toContain("Security:");
+			expect(specialized).toContain("Current working directory: /workspace");
+		});
+	});
+
 	describe("security guidelines", () => {
 		test("protects both default and custom prompts", () => {
 			for (const prompt of [
