@@ -102,6 +102,7 @@ export class MetisBotElement extends HTMLElement {
 			"color",
 			"eye-color",
 			"speed",
+			"follow-pointer",
 			"paused",
 			"settling",
 			"decorative",
@@ -123,6 +124,16 @@ export class MetisBotElement extends HTMLElement {
 	private visibilityFrame?: number;
 	private intersectionObserver?: IntersectionObserver;
 	private readonly componentId = `metis-bot-${++componentCounter}`;
+	private readonly pointerMove = (event: PointerEvent) => {
+		if (!this.hasAttribute("follow-pointer")) return;
+		this.engine?.setPointer(event.clientX, event.clientY, true);
+		if (this.paused) this.engine?.stepFrame();
+	};
+	private readonly pointerLeave = () => {
+		if (!this.hasAttribute("follow-pointer")) return;
+		this.engine?.setPointer(0, 0, false);
+		if (this.paused) this.engine?.stepFrame(0.2);
+	};
 	private readonly queueVisibilityCheck = () => {
 		if (this.visible || this.visibilityFrame !== undefined || !this.engine) return;
 		this.visibilityFrame = requestAnimationFrame(() => {
@@ -143,6 +154,8 @@ export class MetisBotElement extends HTMLElement {
 	};
 
 	connectedCallback(): void {
+		this.addEventListener("pointermove", this.pointerMove, { passive: true });
+		this.addEventListener("pointerleave", this.pointerLeave);
 		if (!this.shadowRoot) this.attachShadow({ mode: "open" });
 		if (!this.shadowRoot!.querySelector("svg")) this.shadowRoot!.innerHTML = svgTemplate(this.componentId);
 		this.syncSize();
@@ -168,6 +181,8 @@ export class MetisBotElement extends HTMLElement {
 	}
 
 	disconnectedCallback(): void {
+		this.removeEventListener("pointermove", this.pointerMove);
+		this.removeEventListener("pointerleave", this.pointerLeave);
 		this.intersectionObserver?.disconnect();
 		this.intersectionObserver = undefined;
 		document.removeEventListener("scroll", this.queueVisibilityCheck, true);
@@ -188,6 +203,24 @@ export class MetisBotElement extends HTMLElement {
 			if (this.paused) this.engine.stepFrame();
 		} else if (name === "speed") this.engine.setPlaybackRate(this.speed);
 		else if (name === "paused") this.syncPaused();
+		else if (
+			[
+				"shape",
+				"color",
+				"eye-color",
+				"follow-pointer",
+				"material",
+				"gradient-preset",
+				"gradient-start",
+				"gradient-end",
+				"gradient-angle",
+				"glass-preset",
+				"rotation",
+			].includes(name)
+		) {
+			this.queueVisibilityCheck();
+			if (this.paused) this.engine.stepFrame();
+		}
 	}
 
 	get state(): string {
@@ -286,7 +319,7 @@ export class MetisBotElement extends HTMLElement {
 			glassPreset,
 			eyeColor: this.getAttribute("eye-color") || resolvedMaterial.eyeColor || DEFAULT_CHARACTER.eyeColor,
 			headRotation: numberAttribute(this, "rotation", baseState.headRotation, -180, 180),
-			pointer: false,
+			pointer: this.hasAttribute("follow-pointer"),
 			settling: this.settling,
 			onMotionActiveChange: (active: boolean) => this.onMotionActiveChange?.(active),
 			flipX: this.hasAttribute("flip"),

@@ -130,24 +130,12 @@ export class MetisBotEngine {
 		this.directGazeX = 0;
 		this.directGazeY = 0;
 		this.boundFrame = (time) => this.frame(time);
-		this.pointerMove = (event) => {
-			this.pointer.active = true;
-			this.pointer.clientX = event.clientX;
-			this.pointer.clientY = event.clientY;
-		};
-		this.pointerLeave = () => {
-			this.pointer.active = false;
-		};
-		window.addEventListener("pointermove", this.pointerMove, { passive: true });
-		document.documentElement.addEventListener("mouseleave", this.pointerLeave);
 		this.setState("idle", true);
 		this.frameId = requestAnimationFrame(this.boundFrame);
 	}
 
 	destroy() {
 		cancelAnimationFrame(this.frameId);
-		window.removeEventListener("pointermove", this.pointerMove);
-		document.documentElement.removeEventListener("mouseleave", this.pointerLeave);
 		for (const layer of this.morphLayers.values()) layer.group.remove();
 		this.materials.destroy();
 	}
@@ -283,6 +271,12 @@ export class MetisBotEngine {
 
 	setPaused(paused) {
 		return simulationClock.setPaused.call(this, paused);
+	}
+
+	setPointer(clientX, clientY, active) {
+		this.pointer.active = active;
+		this.pointer.clientX = clientX;
+		this.pointer.clientY = clientY;
 	}
 
 	togglePaused() {

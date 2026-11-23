@@ -1,3 +1,8 @@
+export const SOLID_PRESETS: readonly Readonly<{
+	id: string;
+	label: Readonly<{ zh: string; en: string }>;
+	color: string;
+}>[];
 export const DEFAULT_MATERIAL: Readonly<{
 	material: string;
 	color: string;

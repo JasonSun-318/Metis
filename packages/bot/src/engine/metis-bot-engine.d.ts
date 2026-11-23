@@ -4,6 +4,7 @@ export class MetisBotEngine {
 	setState(state: string, immediate?: boolean): void;
 	setPlaybackRate(rate: number): void;
 	setPaused(paused: boolean): void;
+	setPointer(clientX: number, clientY: number, active: boolean): void;
 	stepFrame(seconds?: number): void;
 	syncMotionActivity(): void;
 	getSnapshot(): {

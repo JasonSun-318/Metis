@@ -196,6 +196,85 @@ describe("MetisBotElement", () => {
 		bot.remove();
 	});
 
+	it("repaints shape and color changes while paused", () => {
+		const callbacks = new Map<number, FrameRequestCallback>();
+		let frameId = 0;
+		vi.stubGlobal(
+			"requestAnimationFrame",
+			vi.fn((callback: FrameRequestCallback) => {
+				callbacks.set(++frameId, callback);
+				return frameId;
+			}),
+		);
+		const bot = document.createElement("metis-bot") as MetisBotElement;
+		bot.setAttribute("thumbnail", "");
+		bot.paused = true;
+		document.body.append(bot);
+		const flush = () => {
+			const pending = [...callbacks.values()];
+			callbacks.clear();
+			for (const callback of pending) callback(performance.now());
+		};
+		flush();
+		const initialPath = bot.shadowRoot?.querySelector("#head-path")?.getAttribute("d");
+		bot.shape = "hex";
+		bot.setAttribute("color", "#705cff");
+		flush();
+		expect(bot.shadowRoot?.querySelector("#head-path")?.getAttribute("d")).not.toBe(initialPath);
+		expect(bot.shadowRoot?.querySelector("svg")?.style.getPropertyValue("--fg")).toBe("#705cff");
+		bot.remove();
+	});
+
+	it("tracks only local pointer movement while a followed avatar is paused", () => {
+		const callbacks = new Map<number, FrameRequestCallback>();
+		let frameId = 0;
+		vi.stubGlobal(
+			"requestAnimationFrame",
+			vi.fn((callback: FrameRequestCallback) => {
+				callbacks.set(++frameId, callback);
+				return frameId;
+			}),
+		);
+		vi.stubGlobal(
+			"cancelAnimationFrame",
+			vi.fn((id: number) => callbacks.delete(id)),
+		);
+		const bot = document.createElement("metis-bot") as MetisBotElement;
+		bot.setAttribute("thumbnail", "");
+		bot.setAttribute("follow-pointer", "");
+		bot.paused = true;
+		document.body.append(bot);
+		vi.spyOn(bot.shadowRoot!.querySelector("svg")!, "getBoundingClientRect").mockReturnValue({
+			width: 100,
+			height: 100,
+			top: 0,
+			right: 100,
+			bottom: 100,
+			left: 0,
+		} as DOMRect);
+		const flush = () => {
+			const pending = [...callbacks.values()];
+			callbacks.clear();
+			for (const callback of pending) callback(performance.now());
+		};
+		flush();
+		const eye = bot.shadowRoot!.querySelector(".eye-path")!;
+		const initial = eye.getAttribute("transform");
+		window.dispatchEvent(new MouseEvent("pointermove", { clientX: 95, clientY: 20 }));
+		expect(callbacks.size).toBe(0);
+		expect(eye.getAttribute("transform")).toBe(initial);
+
+		bot.dispatchEvent(new MouseEvent("pointermove", { clientX: 95, clientY: 20 }));
+		flush();
+		expect(eye.getAttribute("transform")).not.toBe(initial);
+		expect(bot.snapshot()?.paused).toBe(true);
+		expect(callbacks.size).toBe(0);
+		bot.dispatchEvent(new MouseEvent("pointerleave"));
+		flush();
+		expect(bot.snapshot()?.paused).toBe(true);
+		bot.remove();
+	});
+
 	it("rejects unknown states without replacing the current state", () => {
 		const bot = document.createElement("metis-bot") as MetisBotElement;
 		document.body.append(bot);
