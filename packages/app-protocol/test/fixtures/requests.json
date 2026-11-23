@@ -7,7 +7,7 @@
 			"id": "client-1",
 			"method": "initialize",
 			"params": {
-				"protocolVersion": 27,
+				"protocolVersion": 32,
 				"client": {
 					"name": "Metis Desktop",
 					"version": "0.80.6"
@@ -1202,5 +1202,55 @@
 			},
 			"method": "session/readProcess"
 		}
-	}
+	},
+	{
+		"direction": "client",
+		"method": "bot/list",
+		"envelope": {
+			"jsonrpc": "2.0",
+			"id": "client-bot-list",
+			"method": "bot/list",
+			"params": {}
+		}
+	},
+	{
+		"direction": "client",
+		"method": "bot/create",
+		"envelope": {
+			"jsonrpc": "2.0",
+			"id": "client-bot-create",
+			"method": "bot/create",
+			"params": {
+				"requestId": "44444444-4444-4444-8444-444444444444",
+				"cwd": "/tmp/metis-project",
+				"name": "Research Bot",
+				"description": "Long-lived research assistant",
+				"systemPrompt": "Be thorough and concise.",
+				"appearance": {
+					"shape": "pebble",
+					"color": "#705cff"
+				},
+				"greetingContext": {
+					"displayName": "Jason",
+					"language": "zh-CN"
+				}
+			}
+		}
+	},
+	{
+		"direction": "client",
+		"method": "bot/update",
+			"envelope": {
+				"jsonrpc": "2.0",
+				"id": "client-bot-update",
+				"method": "bot/update",
+				"params": {
+					"requestId": "66666666-6666-4666-8666-666666666666",
+					"botId": "44444444-4444-4444-8444-444444444444",
+					"changes": {
+						"name": { "expected": "Research Bot", "value": "Product Bot" }
+					}
+				}
+			}
+		}
 ]

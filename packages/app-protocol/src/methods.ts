@@ -42,6 +42,10 @@ import {
 	AgentSummaryViewSchema,
 	AgentTypeIdSchema,
 	ArchivedConversationViewSchema,
+	BotAppearanceSchema,
+	BotDescriptionSchema,
+	BotGreetingContextSchema,
+	BotViewSchema,
 	CollaborationModeSchema,
 	ConnectionEventsParamsSchema,
 	CustomAgentTypeViewSchema,
@@ -172,6 +176,51 @@ export const ArchivedConversationListResultSchema = StrictObject({
 	conversations: Type.Array(ArchivedConversationViewSchema, { maxItems: 100 }),
 	nextCursor: Type.Union([ArchivedConversationCursorSchema, Type.Null()]),
 });
+
+export const BotListParamsSchema = StrictObject({
+	afterBotId: Type.Optional(SessionIdSchema),
+	limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 1000 })),
+});
+export const BotListResultSchema = StrictObject({
+	bots: Type.Array(BotViewSchema, { maxItems: 1000 }),
+	nextAfterBotId: Type.Optional(SessionIdSchema),
+});
+export const BotCreateParamsSchema = StrictObject({
+	requestId: UuidSchema,
+	cwd: Type.Optional(PathSchema),
+	name: NameSchema,
+	description: Type.Optional(BotDescriptionSchema),
+	systemPrompt: Type.Optional(PublicTextSchema),
+	appearance: Type.Optional(BotAppearanceSchema),
+	greeting: Type.Optional(PublicTextSchema),
+	greetingContext: Type.Optional(BotGreetingContextSchema),
+});
+export const BotCreateResultSchema = StrictObject({ bot: BotViewSchema, session: SessionSummarySchema });
+function botFieldChange<T extends TSchema>(field: T) {
+	return Type.Optional(StrictObject({ expected: field, value: field }));
+}
+
+export const BotPersonaChangesSchema = StrictObject(
+	{
+		description: botFieldChange(BotDescriptionSchema),
+		systemPrompt: botFieldChange(PublicTextSchema),
+	},
+	{ minProperties: 1 },
+);
+export const BotUpdateParamsSchema = StrictObject({
+	requestId: UuidSchema,
+	botId: SessionIdSchema,
+	changes: StrictObject(
+		{
+			...BotPersonaChangesSchema.properties,
+			name: botFieldChange(NameSchema),
+			shape: botFieldChange(BotAppearanceSchema.properties.shape),
+			color: botFieldChange(BotAppearanceSchema.properties.color),
+		},
+		{ minProperties: 1 },
+	),
+});
+export const BotUpdateResultSchema = StrictObject({ bot: BotViewSchema, session: SessionSummarySchema });
 
 export const PersonalizationGetParamsSchema = StrictObject({});
 export const PersonalizationViewSchema = StrictObject({
@@ -1876,6 +1925,9 @@ export const ClientRequestMethods = {
 	"session/knowledge/get": method(KnowledgeSessionParamsSchema, KnowledgeLibrariesSchema),
 	"session/knowledge/set": method(KnowledgeSetParamsSchema, KnowledgeLibrariesSchema),
 	initialize: method(InitializeParamsSchema, InitializeResultSchema),
+	"bot/list": method(BotListParamsSchema, BotListResultSchema),
+	"bot/create": method(BotCreateParamsSchema, BotCreateResultSchema),
+	"bot/update": method(BotUpdateParamsSchema, BotUpdateResultSchema),
 	"session/list": method(SessionListParamsSchema, SessionListResultSchema),
 	"session/archived/list": method(ArchivedConversationListParamsSchema, ArchivedConversationListResultSchema),
 	"skill/list": method(SkillListParamsSchema, SkillListResultSchema),

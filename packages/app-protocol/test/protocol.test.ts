@@ -5,6 +5,7 @@ import { Compile } from "typebox/compile";
 import { describe, expect, it } from "vitest";
 import {
 	assertEnvelopeByteLimit,
+	BotPersonaChangesSchema,
 	BrowserOperationDetailsSchema,
 	browserActionElementIds,
 	ClientRequestMethods,
@@ -1445,6 +1446,7 @@ describe("golden protocol fixtures", () => {
 		];
 		expect(new Set(eventTypes)).toEqual(
 			new Set([
+				"bot/updated",
 				"session/updated",
 				"session/invalidated",
 				"project/invalidated",
@@ -2556,6 +2558,34 @@ describe("direction and response correlation", () => {
 		};
 		create.params.requestId = "not-a-uuid";
 		expect(() => validateClientRequest(create)).toThrow(ProtocolValidationError);
+	});
+
+	it("requires both values of each edited Bot field and limits the model tool to persona fields", () => {
+		const update = (changes: unknown) =>
+			validateClientRequest({
+				jsonrpc: "2.0",
+				id: "update",
+				method: "bot/update",
+				params: { requestId: SESSION_ID, botId: SESSION_ID, changes },
+			});
+		const persona = Compile(BotPersonaChangesSchema);
+		const cleared = { systemPrompt: { expected: "Old instructions", value: "" } };
+		expect(() => update(cleared)).not.toThrow();
+		expect(persona.Check(cleared)).toBe(true);
+		const rename = { name: { expected: "Old name", value: "New name" } };
+		expect(() => update(rename)).not.toThrow();
+		expect(persona.Check(rename)).toBe(false);
+		for (const invalid of [
+			{},
+			{ systemPrompt: "old packet" },
+			{ description: { value: "unchecked" } },
+			{ description: { expected: "", value: "猫".repeat(1400) } },
+			{ description: { expected: "" } },
+			{ botId: { expected: "a", value: "b" } },
+		]) {
+			expect(() => update(invalid)).toThrow(ProtocolValidationError);
+			expect(persona.Check(invalid)).toBe(false);
+		}
 	});
 
 	it("does not expose host-only or server-origin methods to renderer clients", () => {

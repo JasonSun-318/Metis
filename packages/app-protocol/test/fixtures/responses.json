@@ -6,7 +6,7 @@
 			"jsonrpc": "2.0",
 			"id": "client-1",
 			"result": {
-				"protocolVersion": 27,
+				"protocolVersion": 32,
 				"server": {
 					"name": "metis-app-server",
 					"version": "0.80.6"
@@ -1654,5 +1654,111 @@
 				"process": null
 			}
 		}
-	}
+	},
+	{
+		"direction": "client",
+		"method": "bot/list",
+		"envelope": {
+			"jsonrpc": "2.0",
+			"id": "client-bot-list",
+			"result": {
+				"bots": [
+					{
+						"botId": "44444444-4444-4444-8444-444444444444",
+						"name": "Research Bot",
+						"description": "Long-lived research assistant",
+						"systemPrompt": "Be thorough and concise.",
+					"appearance": {
+						"shape": "pebble",
+						"color": "#705cff"
+					},
+						"mainSessionId": "55555555-5555-4555-8555-555555555555",
+						"createdAt": "2026-11-21T00:00:00.000Z",
+						"updatedAt": "2026-11-21T00:00:00.000Z"
+					}
+				]
+			}
+		}
+	},
+	{
+		"direction": "client",
+		"method": "bot/create",
+		"envelope": {
+			"jsonrpc": "2.0",
+			"id": "client-bot-create",
+			"result": {
+				"bot": {
+					"botId": "44444444-4444-4444-8444-444444444444",
+					"name": "Research Bot",
+					"description": "Long-lived research assistant",
+					"systemPrompt": "Be thorough and concise.",
+					"appearance": {
+						"shape": "pebble",
+						"color": "#705cff"
+					},
+					"mainSessionId": "55555555-5555-4555-8555-555555555555",
+					"createdAt": "2026-11-21T00:00:00.000Z",
+					"updatedAt": "2026-11-21T00:00:00.000Z"
+				},
+				"session": {
+					"sessionId": "55555555-5555-4555-8555-555555555555",
+					"name": "Research Bot",
+					"cwdOrigin": "user-selected",
+					"cwd": "/tmp/metis-project",
+					"createdAt": "2026-11-21T00:00:00.000Z",
+					"updatedAt": "2026-11-21T00:00:00.000Z",
+					"state": "idle",
+					"archived": false,
+					"unread": false,
+					"useMemory": false,
+					"contributeMemory": false,
+					"bot": {
+						"botId": "44444444-4444-4444-8444-444444444444",
+						"kind": "main"
+					}
+				}
+			}
+		}
+	},
+	{
+		"direction": "client",
+		"method": "bot/update",
+			"envelope": {
+				"jsonrpc": "2.0",
+				"id": "client-bot-update",
+				"result": {
+					"bot": {
+						"botId": "44444444-4444-4444-8444-444444444444",
+						"name": "Product Bot",
+						"description": "Product management assistant",
+						"systemPrompt": "Clarify goals before proposing a plan.",
+						"appearance": {
+							"shape": "hex",
+							"color": "#27b98b"
+						},
+						"mainSessionId": "55555555-5555-4555-8555-555555555555",
+						"createdAt": "2026-11-21T00:00:00.000Z",
+						"updatedAt": "2026-11-22T00:00:00.000Z"
+					},
+					"session": {
+						"sessionId": "55555555-5555-4555-8555-555555555555",
+						"name": "Product Bot",
+						"cwdOrigin": "user-selected",
+						"cwd": "/tmp/metis-project",
+						"createdAt": "2026-11-21T00:00:00.000Z",
+						"updatedAt": "2026-11-22T00:00:00.000Z",
+						"state": "idle",
+						"archived": false,
+						"unread": false,
+						"useMemory": false,
+						"contributeMemory": false,
+						"bot": {
+							"botId": "44444444-4444-4444-8444-444444444444",
+							"kind": "main"
+						},
+						"botMessagePreview": "What should we build first?"
+					}
+				}
+			}
+		}
 ]

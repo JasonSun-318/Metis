@@ -19,8 +19,8 @@
 	"scripts": {
 		"clean": "shx rm -rf dist",
 		"build": "tsgo -p tsconfig.build.json",
-		"generate": "node scripts/generate-schema.mjs",
-		"check:generated": "node scripts/generate-schema.mjs --check",
+		"generate": "node ../../scripts/generate-app-protocol-schema.mjs",
+		"check:generated": "node ../../scripts/generate-app-protocol-schema.mjs --check",
 		"test": "vitest --run",
 		"prepublishOnly": "npm run clean && npm run build && npm run check:generated"
 	},

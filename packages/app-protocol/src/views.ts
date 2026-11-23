@@ -1,4 +1,5 @@
 import { type Static, Type } from "typebox";
+import { BotShapeSchema } from "./generated/bot-shapes.ts";
 import {
 	CursorSchema,
 	DeltaTextSchema,
@@ -86,6 +87,46 @@ export const PublicErrorDataSchema = StrictObject({
 	interactionId: Type.Optional(UuidSchema),
 });
 
+export const BotSessionBindingSchema = StrictObject({
+	botId: SessionIdSchema,
+	kind: Type.Union([Type.Literal("main"), Type.Literal("worker")]),
+	sourceSessionId: Type.Optional(SessionIdSchema),
+});
+
+export const BotDescriptionSchema = Utf8String(4096, { maxLength: 4096 });
+export { BotShapeSchema };
+export const BotAppearanceSchema = StrictObject({
+	shape: BotShapeSchema,
+	color: Type.String({ pattern: "^#[\\da-fA-F]{6}$" }),
+});
+export const DEFAULT_BOT_APPEARANCE: Static<typeof BotAppearanceSchema> = {
+	shape: "blob",
+	color: "#705cff",
+};
+export function botProfileFieldState(
+	current: string,
+	expected: string,
+	value: string,
+): "unchanged" | "changed" | "conflict" {
+	// An echoed original value carries no edit, even if another writer has since replaced it.
+	if (value === expected || value === current) return "unchanged";
+	return current === expected ? "changed" : "conflict";
+}
+export const BotGreetingContextSchema = StrictObject({
+	displayName: OptionalNameSchema,
+	language: Type.String({ minLength: 1, maxLength: 64 }),
+});
+export const BotViewSchema = StrictObject({
+	botId: SessionIdSchema,
+	name: NameSchema,
+	description: BotDescriptionSchema,
+	systemPrompt: PublicTextSchema,
+	appearance: BotAppearanceSchema,
+	mainSessionId: SessionIdSchema,
+	createdAt: TimestampSchema,
+	updatedAt: TimestampSchema,
+});
+
 export const SessionSummarySchema = StrictObject({
 	sessionId: SessionIdSchema,
 	name: Type.Optional(OptionalNameSchema),
@@ -105,6 +146,8 @@ export const SessionSummarySchema = StrictObject({
 	/** Per-session memory controls; absent fields on disk default to true. */
 	useMemory: Type.Boolean(),
 	contributeMemory: Type.Boolean(),
+	bot: Type.Optional(BotSessionBindingSchema),
+	botMessagePreview: Type.Optional(Utf8String(4096, { maxLength: 1024 })),
 });
 
 export const ArchivedConversationViewSchema = Type.Union([
@@ -1840,6 +1883,7 @@ export const DomainEventSchema = Type.Union([
 	RetryChangedEventSchema,
 	ProcessChangedEventSchema,
 	SessionUpdatedEventSchema,
+	StrictObject({ type: Type.Literal("bot/updated"), bot: BotViewSchema }),
 	SessionInvalidatedEventSchema,
 	ProjectInvalidatedEventSchema,
 	TurnStartedEventSchema,
@@ -1888,6 +1932,11 @@ export const ConnectionEventsParamsSchema = Type.Refine(
 export type PublicErrorData = Static<typeof PublicErrorDataSchema>;
 export type CwdOrigin = Static<typeof CwdOriginSchema>;
 export type SessionSummary = Static<typeof SessionSummarySchema>;
+export type BotSessionBinding = Static<typeof BotSessionBindingSchema>;
+export type BotShape = Static<typeof BotShapeSchema>;
+export type BotAppearance = Static<typeof BotAppearanceSchema>;
+export type BotGreetingContext = Static<typeof BotGreetingContextSchema>;
+export type BotView = Static<typeof BotViewSchema>;
 export type ArchivedConversationView = Static<typeof ArchivedConversationViewSchema>;
 export type SkillSummaryView = Static<typeof SkillSummaryViewSchema>;
 export type SkillSourceView = Static<typeof SkillSourceViewSchema>;

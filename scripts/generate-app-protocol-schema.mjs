@@ -1,7 +1,35 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
+import { SHAPE_IDS } from "../packages/bot/src/engine/catalog.js";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../packages/app-protocol");
+
+async function generatedFile(relativePath, content) {
+	const path = resolve(root, relativePath);
+	if (process.argv.includes("--check")) {
+		if ((await readFile(path, "utf8").catch(() => "")) !== content) {
+			console.error(`${relativePath} is stale; run npm run generate --workspace @metis/app-protocol`);
+			process.exitCode = 1;
+		}
+	} else {
+		await mkdir(dirname(path), { recursive: true });
+		await writeFile(path, content, "utf8");
+	}
+}
+
+// Keep the published wire contract independent of the private rendering package.
+await generatedFile("src/generated/bot-shapes.ts", [
+	"// Generated from the Metis Bot shape catalog by generate-app-protocol-schema.mjs.",
+	'import { Type } from "typebox";',
+	"",
+	"export const BotShapeSchema = Type.Union([",
+	...SHAPE_IDS.map((id) => `\tType.Literal(${JSON.stringify(id)}),`),
+	"]);",
+	"",
+].join("\n"));
+
+const {
 	AppProtocolEnvelopeSchema,
 	ClientRequestEnvelopeSchema,
 	ClientSuccessResponseEnvelopeSchema,
@@ -21,10 +49,7 @@ import {
 	SessionSnapshotSchema,
 	SessionSummarySchema,
 	TurnViewSchema,
-} from "../src/index.ts";
-
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const outputPath = resolve(root, "generated/app-server.schema.json");
+} = await import("../packages/app-protocol/src/index.ts");
 
 const document = {
 	$schema: "https://json-schema.org/draft/2020-12/schema",
@@ -53,19 +78,4 @@ const document = {
 	},
 };
 
-const serialized = `${JSON.stringify(document, null, 2)}\n`;
-if (process.argv.includes("--check")) {
-	let current = "";
-	try {
-		current = await readFile(outputPath, "utf8");
-	} catch {
-		// Missing output is reported as stale below.
-	}
-	if (current !== serialized) {
-		console.error("generated/app-server.schema.json is stale; run npm run generate --workspace @metis/app-protocol");
-		process.exitCode = 1;
-	}
-} else {
-	await mkdir(dirname(outputPath), { recursive: true });
-	await writeFile(outputPath, serialized, "utf8");
-}
+await generatedFile("generated/app-server.schema.json", `${JSON.stringify(document, null, 2)}\n`);
