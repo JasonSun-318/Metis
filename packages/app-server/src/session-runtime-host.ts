@@ -11,7 +11,20 @@ import type {
 	SessionSummary,
 } from "@metis/app-protocol";
 import type { ResolvedSessionDeliveredArtifact } from "@metis/coding-agent/host";
+import type { BotMessageRecord } from "./bot-message.ts";
 import type { DurableSessionMutation, PreparedSessionMutation } from "./durable-mutation.ts";
+
+export interface BotRuntimePrompt {
+	readonly requestId: string;
+	readonly text: string;
+	readonly customType: "bot_message" | "bot_group_message";
+	readonly expectsReply: boolean;
+	readonly settings?: {
+		readonly permissionPreset: ClientParams<"session/setPermissionPreset">["permissionPreset"];
+		readonly model?: { provider: string; modelId: string };
+		readonly thinkingLevel?: string;
+	};
+}
 
 export interface SessionRef {
 	readonly path: string;
@@ -106,6 +119,10 @@ export interface OpenedSessionRuntime {
 	applyModelServiceSettingsRefresh?(): Promise<void>;
 	notifyPermissionRulesChanged?(): Promise<void> | void;
 	snapshot(serverEpoch: string, currentCursor: () => number): Promise<SessionSnapshot>;
+	recordBotMessage?(record: BotMessageRecord): void;
+	receiveBotPrompt?(
+		input: BotRuntimePrompt,
+	): Promise<{ busy: Promise<void> } | { completion: Promise<string | undefined> }>;
 	startBotGreeting?(input: {
 		botId: string;
 		requestId: string;
@@ -127,6 +144,7 @@ export interface OpenedSessionRuntime {
 /** Factory seam used by the registry; production and tests provide different hosts. */
 export interface SessionRuntimeHost {
 	open(ref: SessionRef): Promise<OpenedSessionRuntime>;
+	importWorkExtension?(input: ClientParams<"bot/extensions/import">): Promise<ClientResult<"bot/extensions/import">>;
 	listSkills?(cwd: string | null): Promise<ClientResult<"skill/list">>;
 	getSkill?(input: ClientParams<"skill/get">): Promise<ClientResult<"skill/get">>;
 	upsertSkill?(input: ClientParams<"skill/upsert">): Promise<ClientResult<"skill/upsert">>;

@@ -58,6 +58,7 @@ export interface InteractionBrokerOptions {
 	readonly now?: () => number;
 	readonly createId?: () => string;
 	readonly onPendingChange?: (sessionId: string, pending: boolean) => void;
+	readonly botGroupForSession?: (sessionId: string) => InteractionView["botGroup"];
 }
 
 type NotificationEvent = Extract<DomainEvent, { type: "interaction/notify" }>;
@@ -283,6 +284,7 @@ export class InteractionBroker {
 	private readonly now: () => number;
 	private readonly createId: () => string;
 	private readonly onPendingChange?: (sessionId: string, pending: boolean) => void;
+	private readonly botGroupForSession: InteractionBrokerOptions["botGroupForSession"];
 	private readonly owners = new Map<string, InteractionPeer>();
 	private readonly pending = new Map<string, string>();
 	private readonly pendingByAction = new Map<string, string>();
@@ -297,6 +299,7 @@ export class InteractionBroker {
 		this.now = options.now ?? Date.now;
 		this.createId = options.createId ?? randomUUID;
 		this.onPendingChange = options.onPendingChange;
+		this.botGroupForSession = options.botGroupForSession;
 	}
 
 	assign(sessionId: string, peer: InteractionPeer): void {
@@ -755,11 +758,15 @@ export class InteractionBroker {
 		if (!validTimeout(timeout)) return { status: "unavailable" };
 		let request: ServerRpcRequest<"interaction/request">;
 		try {
+			const botGroup = this.botGroupForSession?.(sessionId);
 			request = validateServerRequest({
 				jsonrpc: "2.0",
 				id: this.createId(),
 				method: "interaction/request",
-				params: { serverEpoch: this.serverEpoch, interaction: interactionValue },
+				params: {
+					serverEpoch: this.serverEpoch,
+					interaction: botGroup ? { ...interactionValue, botGroup } : interactionValue,
+				},
 			}) as ServerRpcRequest<"interaction/request">;
 		} catch {
 			return { status: "unavailable" };

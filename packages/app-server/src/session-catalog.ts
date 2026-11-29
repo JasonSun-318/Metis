@@ -498,6 +498,10 @@ export class SessionCatalog {
 		return this.sessions.get(sessionId);
 	}
 
+	allRefs(): readonly SessionRef[] {
+		return [...this.sessions.values()];
+	}
+
 	get(sessionId: string): SessionRef {
 		const ref = this.find(sessionId);
 		if (!ref) throw new AppServerError("NOT_FOUND", { sessionId });
@@ -507,7 +511,7 @@ export class SessionCatalog {
 	list(input: ClientParams<"session/list">): ClientResult<"session/list"> {
 		const sessions = [...this.sessions.values()]
 			.map((ref) => ref.summary)
-			.filter((summary) => input.includeArchived === true || !summary.archived)
+			.filter((summary) => summary.bot?.kind !== "group" && (input.includeArchived === true || !summary.archived))
 			.sort(
 				(left, right) =>
 					right.updatedAt.localeCompare(left.updatedAt) || left.sessionId.localeCompare(right.sessionId),

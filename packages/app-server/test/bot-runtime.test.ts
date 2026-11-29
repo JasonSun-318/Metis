@@ -57,7 +57,7 @@ describe("Bot main runtime", () => {
 			expect(tools).not.toContain("memory_write");
 			expect(tools).not.toContain("memory_search");
 			expect((await opened.listSkills()).skills).toEqual([]);
-			expect(session.mcp).toBeUndefined();
+			expect(session.mcp?.getDirectToolNames()).toEqual([]);
 			expect(opened.getSummary().bot).toEqual({ botId: created.bot.botId, kind: "main" });
 			expect(opened.getSummary().useMemory).toBe(false);
 			expect(opened.getSummary().contributeMemory).toBe(false);
@@ -80,9 +80,6 @@ describe("Bot main runtime", () => {
 				systemPrompt: "NEXT_TURN_BOT_INSTRUCTION",
 			});
 			expect(session.systemPrompt).not.toContain("NEXT_TURN_BOT_INSTRUCTION");
-			(opened as unknown as { refreshBotMainSystemPrompt(): void }).refreshBotMainSystemPrompt();
-			expect(session.systemPrompt).toContain("Generated review persona");
-			expect(session.systemPrompt).toContain("NEXT_TURN_BOT_INSTRUCTION");
 		} finally {
 			await opened.close();
 		}

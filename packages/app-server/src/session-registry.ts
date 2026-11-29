@@ -1,5 +1,6 @@
 import type { ClientParams, ClientResult } from "@metis/app-protocol";
 import { assertValidSessionId, type SessionPermissionRule } from "@metis/coding-agent/host";
+import { isRuntimeBusy } from "./runtime-activity.ts";
 import {
 	AppServerError,
 	type OpenedSessionRuntime,
@@ -124,8 +125,7 @@ export class SessionRegistry {
 			slot.pending === 0 &&
 			!this.blockedSessionIds.has(slot.ref.summary.sessionId) &&
 			!this.options.isSessionSubscribed?.(slot.ref.summary.sessionId) &&
-			!runtime.isActive() &&
-			!runtime.hasPendingInteractions() &&
+			!isRuntimeBusy(runtime) &&
 			runtime.canEvictWhenIdle?.() === true
 		);
 	}
@@ -173,6 +173,37 @@ export class SessionRegistry {
 			return await this.withOpenRuntime(sessionId, operation);
 		}
 		return { open: true, result: await this.enqueue(slot, operation) };
+	}
+
+	async importWorkExtension(
+		input: ClientParams<"bot/extensions/import">,
+	): Promise<ClientResult<"bot/extensions/import">> {
+		const importExtension = this.host.importWorkExtension?.bind(this.host);
+		if (!importExtension) throw new AppServerError("OPERATION_FAILED");
+		if (input.item.kind !== "mcp") return importExtension(input);
+		// All open sessions of this Bot share its MCP configuration. Take their operation
+		// queues in a stable order, without creating runtimes for cold sessions.
+		const sessionIds = [...this.slots.values()]
+			.filter((slot) => slot.ref.summary.bot?.botId === input.botId)
+			.map((slot) => slot.ref.summary.sessionId)
+			.sort();
+		const importWhenIdle = async (index: number): Promise<ClientResult<"bot/extensions/import">> => {
+			const sessionId = sessionIds[index];
+			if (!sessionId) return importExtension(input);
+			const opened = await this.withOpenRuntime(sessionId, async (runtime) => {
+				if (isRuntimeBusy(runtime)) throw new AppServerError("BUSY", { requestId: input.requestId });
+				return importWhenIdle(index + 1);
+			});
+			return opened.open ? opened.result : importWhenIdle(index + 1);
+		};
+		try {
+			return await importWhenIdle(0);
+		} catch (error) {
+			// The import RPC identifies a Bot, so an internal runtime's sessionId cannot be echoed to the client.
+			if (error instanceof AppServerError && error.context.sessionId)
+				throw new AppServerError(error.code, { requestId: input.requestId });
+			throw error;
+		}
 	}
 
 	async listDraftSkills(cwd: string | null): Promise<ClientResult<"skill/list">> {
@@ -334,6 +365,7 @@ export class SessionRegistry {
 	async pluginRuntimeStatuses(): Promise<PluginRuntimeStatus[]> {
 		const statuses: PluginRuntimeStatus[] = [];
 		for (const slot of this.slots.values()) {
+			if (slot.ref.summary.bot) continue; // Bot runtimes load private extensions independently of Work plugins.
 			try {
 				const runtime = await slot.runtime;
 				if (runtime.getPluginRuntimeStatus) {
@@ -509,7 +541,7 @@ export class SessionRegistry {
 		slot.pending += 1;
 		const result = slot.tail.then(async () => {
 			const runtime = await slot.runtime;
-			if (runtime.isActive() || runtime.hasPendingInteractions()) {
+			if (isRuntimeBusy(runtime)) {
 				throw new AppServerError("SESSION_IN_USE", { sessionId });
 			}
 			if ((await prepareClose?.(runtime)) === false) return false;
@@ -557,7 +589,7 @@ export class SessionRegistry {
 				throw new AppServerError("SESSION_IN_USE");
 			}
 			const runtimes = await Promise.all(slots.map((slot) => slot.runtime));
-			if (runtimes.some((runtime) => runtime.isActive() || runtime.hasPendingInteractions())) {
+			if (runtimes.some(isRuntimeBusy)) {
 				throw new AppServerError("SESSION_IN_USE");
 			}
 			beforeClose?.();

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
+import { join } from "node:path";
 import {
 	type BotView,
 	botProfileFieldState,
@@ -8,6 +9,7 @@ import {
 	DEFAULT_BOT_APPEARANCE,
 } from "@metis/app-protocol";
 import { identifyRuntimeRequest, SessionManager } from "@metis/coding-agent/host";
+import { BotExtensions } from "./bot-extensions.ts";
 import { BotProfileStore, type RenameBotSession } from "./bot-profile-store.ts";
 import type { SessionCatalog } from "./session-catalog.ts";
 import { canonicalProjectCwd, normalizedSessionName } from "./session-catalog-scan.ts";
@@ -32,6 +34,8 @@ interface BotServiceOptions {
 
 export class BotService {
 	private readonly profiles: BotProfileStore;
+	private readonly extensionsById = new Map<string, BotExtensions>();
+	private readonly agentDir: string;
 	private readonly catalog: SessionCatalog;
 	private readonly renameSession: RenameBotSession;
 	private readonly onUpdated?: BotServiceOptions["onUpdated"];
@@ -39,6 +43,7 @@ export class BotService {
 	private mutationTail: Promise<void> = Promise.resolve();
 
 	constructor(options: BotServiceOptions) {
+		this.agentDir = options.agentDir;
 		this.profiles = new BotProfileStore(options.agentDir);
 		this.catalog = options.catalog;
 		this.renameSession =
@@ -48,6 +53,20 @@ export class BotService {
 
 	list(input: ClientParams<"bot/list"> = {}): ClientResult<"bot/list"> {
 		return this.profiles.list(input);
+	}
+
+	workingDirectory(botId: string): string {
+		return this.catalog.get(this.get(botId).mainSessionId).summary.cwd ?? this.agentDir;
+	}
+
+	extensions(botId: string): BotExtensions {
+		let resources = this.extensionsById.get(botId);
+		if (!resources) {
+			const bot = this.get(botId);
+			resources = new BotExtensions(join(this.agentDir, "bots", bot.botId));
+			this.extensionsById.set(botId, resources);
+		}
+		return resources;
 	}
 
 	recoverRenames(): Promise<void> {

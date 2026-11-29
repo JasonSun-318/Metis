@@ -3,16 +3,12 @@ import {
 	assertSessionConversationQuotes,
 	type DurablePromptInput,
 	type FileEntry,
-	formatSessionAttachments,
 	formatSessionConversationQuotes,
-	formatSessionFileSelections,
-	importSessionAttachments,
 	parseDeliverFileDetails,
-	removeSessionAttachment,
 	resolveSessionDeliveredArtifact,
 } from "@metis/coding-agent/host";
-import { resolveFileSelections } from "./file-selection-context.ts";
 import { opaqueId } from "./item-projection.ts";
+import { prepareSessionMessage } from "./session-message-input.ts";
 import { AppServerError } from "./session-runtime-host.ts";
 
 /** Resolve references in the selected child's history; never in an unrelated active chat. */
@@ -33,53 +29,24 @@ export async function prepareAgentMessage(
 		}
 	}
 	const text = formatSessionConversationQuotes(input.input.text, quotes);
-	const selections = await resolveFileSelections(input.input.fileSelections ?? [], {
-		cwd: context.cwd,
-		resolveDelivered: (fileId) => {
-			for (let i = messages.length - 1; i >= 0; i -= 1) {
-				const message = messages[i]!.message;
-				if (message.role !== "toolResult" || message.toolName !== "deliver_file" || message.isError) continue;
-				const details = parseDeliverFileDetails(message.details);
-				if (details?.fileId !== fileId) continue;
-				const path = resolveSessionDeliveredArtifact(context.agentDir, input.agentId, details)?.path;
-				return path ? { name: details.name, path } : undefined;
-			}
-			return undefined;
-		},
-	});
-	const created: string[] = [];
-	const rollback = () => {
-		for (const path of created) removeSessionAttachment(context.agentDir, input.agentId, path);
-	};
-	try {
-		const attachments = input.input.attachments?.length
-			? importSessionAttachments({
-					agentDir: context.agentDir,
-					sessionId: input.agentId,
-					cwd: context.cwd,
-					attachments: input.input.attachments,
-					key: input.requestId,
-					onFileCreated: (path) => created.push(path),
-				})
-			: [];
-		return {
-			input: {
-				text: formatSessionAttachments(formatSessionFileSelections(text, selections), attachments),
-				...(input.input.images
-					? {
-							images: input.input.images.map((image) => ({
-								type: "image_ref" as const,
-								hash: image.hash,
-								mimeType: image.mediaType,
-								size: image.byteLength,
-							})),
-						}
-					: {}),
+	return prepareSessionMessage(
+		{ ...input.input, text },
+		{
+			agentDir: context.agentDir,
+			sessionId: input.agentId,
+			requestId: input.requestId,
+			cwd: context.cwd,
+			resolveDelivered: (fileId) => {
+				for (let i = messages.length - 1; i >= 0; i -= 1) {
+					const message = messages[i]!.message;
+					if (message.role !== "toolResult" || message.toolName !== "deliver_file" || message.isError) continue;
+					const details = parseDeliverFileDetails(message.details);
+					if (details?.fileId !== fileId) continue;
+					const path = resolveSessionDeliveredArtifact(context.agentDir, input.agentId, details)?.path;
+					return path ? { name: details.name, path } : undefined;
+				}
+				return undefined;
 			},
-			rollback,
-		};
-	} catch (error) {
-		rollback();
-		throw error;
-	}
+		},
+	);
 }

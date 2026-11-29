@@ -74,7 +74,7 @@ function hooksContext() {
 		upsert: vi.fn(async (input: unknown) => input),
 		delete: vi.fn(async (input: unknown) => input),
 	} as unknown as HooksService;
-	return { hooks, context: { hooks, ...replayTracker() } };
+	return { hooks, context: { hooksFor: vi.fn(() => hooks), ...replayTracker() } };
 }
 
 function webSearchContext() {
@@ -112,7 +112,11 @@ function skillsContext() {
 		inspectDraftSkillImport: vi.fn(async (input: unknown) => input),
 		importDraftSkills: vi.fn(async (input: unknown) => input),
 	} as unknown as SessionRegistry;
-	return { runtime, registry, context: { registry, runtimeRef: () => ref, ...replayTracker() } };
+	return {
+		runtime,
+		registry,
+		context: { registry, listBotSkills: vi.fn(() => ({ skills: [] })), runtimeRef: () => ref, ...replayTracker() },
+	};
 }
 
 function planContext() {
@@ -668,6 +672,8 @@ describe("dispatcher domain matrix", () => {
 
 	it("routes skill reads by scope and skill mutations through replay", async () => {
 		const skills = skillsContext();
+		await dispatchSkillsRequest(request("skill/list", { botId: "bot-a" }), skills.context);
+		expect(skills.context.listBotSkills).toHaveBeenCalledWith("bot-a");
 		await dispatchSkillsRequest(request("skill/list", { cwd: "/work" }), skills.context);
 		await dispatchSkillsRequest(request("skill/list", { sessionId: "s1" }), skills.context);
 		await dispatchSkillsRequest(request("skill/upsert", { name: "lint" }), skills.context);

@@ -2,21 +2,21 @@ import type { ClientParams, ClientResult } from "@metis/app-protocol";
 import {
 	type DeclarativeHook,
 	loadDeclarativeHooks,
+	loadEffectiveHooks,
 	readPluginSnapshot,
 	saveDeclarativeHooks,
 } from "@metis/coding-agent/host";
 import { AppServerError } from "./session-runtime-host.ts";
 
 /**
- * Manages the declarative user-level hooks config (~/.metis/agent/hooks.json).
- *
- * Writes take effect when the next session starts; running sessions keep the
- * hooks they were created with.
+ * Manages declarative hooks in the owner’s agent directory.
  */
 export class HooksService {
 	private readonly agentDir: string;
 
-	constructor(agentDir: string) {
+	private readonly onChanged?: () => void;
+	constructor(agentDir: string, onChanged?: () => void) {
+		this.onChanged = onChanged;
 		this.agentDir = agentDir;
 	}
 
@@ -32,7 +32,7 @@ export class HooksService {
 		} catch {
 			// ignore missing or corrupt plugin snapshot
 		}
-		return { hooks: [...hooks, ...pluginHooks], loadErrors: errors };
+		return { hooks: [...hooks, ...pluginHooks].map(({ env: _env, ...view }) => view), loadErrors: errors };
 	}
 
 	upsert(params: ClientParams<"hooks/upsert">): ClientResult<"hooks/list"> {
@@ -50,14 +50,25 @@ export class HooksService {
 		const { hooks } = loadDeclarativeHooks(this.agentDir);
 		const incoming = normalizeHook(params.hook);
 		const index = hooks.findIndex((hook) => hook.id === incoming.id);
-		if (index >= 0) hooks[index] = incoming;
+		if (index >= 0) hooks[index] = { ...incoming, ...(hooks[index]!.env ? { env: hooks[index]!.env } : {}) };
 		else hooks.push(incoming);
 		try {
 			saveDeclarativeHooks(this.agentDir, hooks);
 		} catch {
 			throw new AppServerError("OPERATION_FAILED");
 		}
+		this.onChanged?.();
 		return this.view();
+	}
+
+	copyFrom(agentDir: string, id: string, cwd: string): void {
+		const source = loadEffectiveHooks(agentDir, { cwd }).hooks.find((hook) => hook.id === id);
+		if (!source) throw new AppServerError("NOT_FOUND");
+		const { hooks } = loadDeclarativeHooks(this.agentDir);
+		if (hooks.some((hook) => hook.id === id)) throw new AppServerError("CONFLICT");
+		const { pluginOwner: _owner, ...copy } = source;
+		saveDeclarativeHooks(this.agentDir, [...hooks, copy]);
+		this.onChanged?.();
 	}
 
 	delete(params: ClientParams<"hooks/delete">): ClientResult<"hooks/list"> {
@@ -79,6 +90,7 @@ export class HooksService {
 		} catch {
 			throw new AppServerError("OPERATION_FAILED");
 		}
+		this.onChanged?.();
 		return this.view();
 	}
 }

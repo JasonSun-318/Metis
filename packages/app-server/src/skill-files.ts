@@ -28,6 +28,7 @@ export interface SkillFileContext {
 	readonly agentDir: string;
 	readonly cwd: string | null;
 	readonly skills: readonly Skill[];
+	readonly clearDisabledSkill?: (name: string) => void;
 }
 
 function isInside(root: string, target: string): boolean {
@@ -80,7 +81,7 @@ async function readEntry(
 	requestId?: string,
 	immutable = false,
 	maximum = MAX_SKILL_BYTES,
-): Promise<{ bytes: Buffer; updatedAt: string }> {
+): Promise<{ bytes: Buffer; updatedAt: string; mode: 0o600 | 0o700 }> {
 	let handle: Awaited<ReturnType<typeof open>> | undefined;
 	try {
 		const initial = await lstat(path, { bigint: true });
@@ -103,7 +104,11 @@ async function readEntry(
 		const finalCurrent = await lstat(path, { bigint: true });
 		assertFileSnapshot(path, immutable, opened, finalOpened, finalCurrent);
 		if (offset !== bytes.length) fail("OPERATION_FAILED", requestId);
-		return { bytes, updatedAt: new Date(Number(opened.mtimeMs)).toISOString() };
+		return {
+			bytes,
+			mode: BigInt(opened.mode) & 0o111n ? 0o700 : 0o600,
+			updatedAt: new Date(Number(opened.mtimeMs)).toISOString(),
+		};
 	} catch (error) {
 		if (error instanceof AppServerError) throw error;
 		return fail("OPERATION_FAILED", requestId);
@@ -140,7 +145,7 @@ function decode(bytes: Buffer, requestId?: string): string {
 	}
 }
 
-function parseContent(name: string, content: string, requestId?: string) {
+function parseContent(name: string, content: string, requestId?: string, directoryName?: string) {
 	if (Buffer.byteLength(content, "utf8") > MAX_SKILL_BYTES) fail("INVALID_REQUEST", requestId);
 	let parsed: ReturnType<typeof parseFrontmatter<{ name?: unknown; description?: unknown }>>;
 	try {
@@ -148,7 +153,9 @@ function parseContent(name: string, content: string, requestId?: string) {
 	} catch {
 		fail("INVALID_REQUEST", requestId);
 	}
-	if (parsed.frontmatter.name !== name) fail("INVALID_REQUEST", requestId);
+	const declaredName = parsed.frontmatter.name;
+	const resolvedName = declaredName == null || declaredName === "" ? directoryName : declaredName;
+	if (resolvedName !== name) fail("INVALID_REQUEST", requestId);
 	if (
 		typeof parsed.frontmatter.description !== "string" ||
 		!parsed.frontmatter.description.trim() ||
@@ -160,12 +167,16 @@ function parseContent(name: string, content: string, requestId?: string) {
 	return { description: parsed.frontmatter.description.trim(), instructions: parsed.body };
 }
 
-async function filesFor(skill: Skill): Promise<string[]> {
+async function filesFor(skill: Skill, complete = false): Promise<string[]> {
 	if (basename(skill.filePath) !== "SKILL.md") return [basename(skill.filePath)];
 	const files: string[] = [];
 	const directories = [skill.baseDir];
 	let visitedDirectories = 0;
-	while (directories.length > 0 && files.length < MAX_SKILL_FILES && visitedDirectories < MAX_VISITED_DIRECTORIES) {
+	while (directories.length > 0) {
+		if (visitedDirectories >= MAX_VISITED_DIRECTORIES) {
+			if (complete) fail("OPERATION_FAILED");
+			break;
+		}
 		const directory = directories.shift()!;
 		visitedDirectories += 1;
 		let entries: Dirent[];
@@ -175,13 +186,20 @@ async function filesFor(skill: Skill): Promise<string[]> {
 			fail("OPERATION_FAILED");
 		}
 		for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
-			if (entry.name === ".trash" || entry.isSymbolicLink()) continue;
+			if (entry.name === ".trash") continue;
+			if (entry.isSymbolicLink()) {
+				if (complete) fail("OPERATION_FAILED");
+				continue;
+			}
 			const path = join(directory, entry.name);
 			if (entry.isDirectory()) {
 				directories.push(path);
 			} else if (entry.isFile()) {
+				if (files.length === MAX_SKILL_FILES) {
+					if (complete) fail("OPERATION_FAILED");
+					return files.sort();
+				}
 				files.push(relative(skill.baseDir, path).split(sep).join("/"));
-				if (files.length === MAX_SKILL_FILES) break;
 			}
 		}
 	}
@@ -197,10 +215,10 @@ export async function readSkillDetail(
 	const { bytes, updatedAt } = await readEntry(
 		skill.filePath,
 		undefined,
-		isImmutableAsarSkill(skill.filePath, input.source) || input.source === "plugin",
+		isImmutableAsarSkill(skill.filePath, input.source),
 	);
 	const content = decode(bytes);
-	const parsed = parseContent(skill.originalName || input.name, content);
+	const parsed = parseContent(skill.originalName || input.name, content, undefined, basename(skill.baseDir));
 	return {
 		name: input.name,
 		description: parsed.description,
@@ -261,32 +279,26 @@ async function assertManagedEntry(root: string, skill: Skill, requestId: string)
 export async function writeSkill(context: SkillFileContext, input: ClientParams<"skill/upsert">): Promise<void> {
 	if (input.cwd !== context.cwd || !SKILL_NAME.test(input.name)) fail("INVALID_REQUEST", input.requestId);
 	if (input.source !== "user" && input.source !== "project") fail("OPERATION_FAILED", input.requestId);
-	parseContent(input.name, input.content, input.requestId);
+	const { description } = parseContent(input.name, input.content, input.requestId);
+	if (input.expectedRevision === null) {
+		return installSkillCandidates(context, input.source, input.requestId, [
+			{
+				id: input.name,
+				name: input.name,
+				description,
+				entries: [{ path: "SKILL.md", bytes: Buffer.from(input.content), mode: 0o600 }],
+			},
+		]);
+	}
 	const root = writableRoot(context, input.source, input.requestId);
 	const current = findSkill(context.skills, input.source, input.name);
-	if (input.expectedRevision === null ? current !== undefined : current === undefined) {
+	if (!current) fail("CONFLICT", input.requestId);
+	await assertManagedEntry(root, current, input.requestId);
+	const { bytes } = await readEntry(current.filePath, input.requestId);
+	if (createHash("sha256").update(bytes).digest("hex") !== input.expectedRevision) {
 		fail("CONFLICT", input.requestId);
 	}
-
-	let filePath: string;
-	if (current) {
-		await assertManagedEntry(root, current, input.requestId);
-		const { bytes } = await readEntry(current.filePath, input.requestId);
-		if (createHash("sha256").update(bytes).digest("hex") !== input.expectedRevision) {
-			fail("CONFLICT", input.requestId);
-		}
-		filePath = current.filePath;
-	} else {
-		await mkdir(root, { recursive: true });
-		await assertDirectory(root, input.requestId);
-		const directory = join(root, input.name);
-		try {
-			await mkdir(directory);
-		} catch {
-			fail("CONFLICT", input.requestId);
-		}
-		filePath = join(directory, "SKILL.md");
-	}
+	const filePath = current.filePath;
 
 	const temporary = join(dirname(filePath), `.${randomUUID()}.tmp`);
 	try {
@@ -328,6 +340,18 @@ export async function trashSkill(context: SkillFileContext, input: ClientParams<
 		await rename(sourcePath, destination);
 	} catch {
 		fail("OPERATION_FAILED", input.requestId);
+	}
+	try {
+		context.clearDisabledSkill?.(input.name);
+	} catch (error) {
+		try {
+			await rename(destination, sourcePath);
+		} catch (restoreError) {
+			throw new AggregateError([error, restoreError], "Could not restore the Skill after a settings failure", {
+				cause: error,
+			});
+		}
+		throw error;
 	}
 }
 
@@ -503,20 +527,60 @@ export async function importSkills(
 	const selected = input.candidateIds.map((id) => byId.get(id));
 	if (selected.some((candidate) => candidate === undefined)) fail("CONFLICT", input.requestId);
 	const candidates = selected as ImportedCandidate[];
+	await installSkillCandidates(context, input.source, input.requestId, candidates);
+}
+
+/** Copy a resolved Work resource by value, including references and executable helpers. */
+export async function copyWorkSkill(
+	context: SkillFileContext,
+	workSkills: readonly Skill[],
+	source: SkillSourceView,
+	name: string,
+	requestId: string,
+): Promise<void> {
+	const work = findSkill(workSkills, source, name);
+	if (!work) fail("NOT_FOUND", requestId);
+	const privateName = work.originalName ?? work.name;
+	const entries: ImportedEntry[] = [];
+	let total = 0;
+	for (const path of await filesFor(work, true)) {
+		const file = join(work.baseDir, path);
+		const { bytes, mode } = await readEntry(
+			file,
+			requestId,
+			isImmutableAsarSkill(file, source),
+			MAX_IMPORT_SOURCE_BYTES - total,
+		);
+		total += bytes.length;
+		entries.push({ path: file === work.filePath ? "SKILL.md" : path, bytes, mode });
+	}
+	const entry = entries.find((file) => file.path === "SKILL.md");
+	if (!entry || !SKILL_NAME.test(privateName)) fail("INVALID_REQUEST", requestId);
+	const { description } = parseContent(privateName, decode(entry.bytes, requestId), requestId, basename(work.baseDir));
+	await installSkillCandidates(context, "user", requestId, [
+		{ id: work.name, name: privateName, description, entries },
+	]);
+}
+
+async function installSkillCandidates(
+	context: SkillFileContext,
+	source: "user" | "project",
+	requestId: string,
+	candidates: readonly ImportedCandidate[],
+): Promise<void> {
 	if (new Set(candidates.map((candidate) => candidate.name)).size !== candidates.length)
-		fail("INVALID_REQUEST", input.requestId);
-	if (candidates.some((candidate) => findSkill(context.skills, input.source, candidate.name)))
-		fail("CONFLICT", input.requestId);
-	const root = writableRoot(context, input.source, input.requestId);
+		fail("INVALID_REQUEST", requestId);
+	if (candidates.some((candidate) => findSkill(context.skills, source, candidate.name))) fail("CONFLICT", requestId);
+	const root = writableRoot(context, source, requestId);
 	await mkdir(root, { recursive: true });
-	await assertDirectory(root, input.requestId);
+	await assertDirectory(root, requestId);
 	const assertMissing = async (path: string) => {
 		try {
 			await lstat(path);
-			fail("CONFLICT", input.requestId);
+			fail("CONFLICT", requestId);
 		} catch (error) {
 			if (error instanceof AppServerError) throw error;
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") fail("OPERATION_FAILED", input.requestId);
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") fail("OPERATION_FAILED", requestId);
 		}
 	};
 	for (const candidate of candidates) await assertMissing(join(root, candidate.name));
@@ -528,9 +592,9 @@ export async function importSkills(
 			staging.push(temporary);
 			await mkdir(temporary);
 			for (const entry of candidate.entries) {
-				if (!validArchivePath(entry.path)) fail("INVALID_REQUEST", input.requestId);
+				if (!validArchivePath(entry.path)) fail("INVALID_REQUEST", requestId);
 				const target = join(temporary, ...entry.path.split("/"));
-				if (!isInside(temporary, target)) fail("INVALID_REQUEST", input.requestId);
+				if (!isInside(temporary, target)) fail("INVALID_REQUEST", requestId);
 				await mkdir(dirname(target), { recursive: true });
 				const handle = await open(target, "wx", entry.mode);
 				try {
@@ -542,6 +606,8 @@ export async function importSkills(
 			}
 			const destination = join(root, candidate.name);
 			await assertMissing(destination);
+			// Older interrupted deletions can leave a disabled name behind after the Skill is gone.
+			context.clearDisabledSkill?.(candidate.name);
 			await rename(temporary, destination);
 			staging.splice(staging.indexOf(temporary), 1);
 			installed.push(destination);
@@ -551,6 +617,6 @@ export async function importSkills(
 			[...staging, ...installed].map((path) => rm(path, { recursive: true, force: true }).catch(() => undefined)),
 		);
 		if (error instanceof AppServerError) throw error;
-		fail("OPERATION_FAILED", input.requestId);
+		fail("OPERATION_FAILED", requestId);
 	}
 }

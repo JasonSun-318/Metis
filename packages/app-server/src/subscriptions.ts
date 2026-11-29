@@ -85,7 +85,7 @@ export class SessionSubscriptions {
 			if (subscriber.buffering) subscriber.stage.enqueue(published.cursor, published.event);
 			else subscriber.outbound.enqueue(published.cursor, published.event);
 		}
-		if (event.type === "session/updated") {
+		if (event.type === "session/updated" && event.session.bot?.kind !== "group") {
 			for (const outbound of this.connectionOutbounds) {
 				if (!delivered.has(outbound)) outbound.enqueue(published.cursor, structuredClone(published.event));
 			}

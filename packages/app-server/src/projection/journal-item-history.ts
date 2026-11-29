@@ -1,4 +1,5 @@
 import type { ItemView } from "@metis/app-protocol";
+import { botMessageId } from "../bot-message.ts";
 import { opaqueId } from "../item-projection.ts";
 
 export interface SessionItemHistory {
@@ -94,7 +95,7 @@ export class JournalItemHistory implements SessionItemHistory {
 			const itemId =
 				record.type === "agent_mailbox_event"
 					? opaqueId((record.event as { eventId: string }).eventId, "agent-event")
-					: opaqueId(record.id, "item");
+					: opaqueId(botMessageId(record) ?? record.id, "item");
 			this.records.set(itemId, readRecord ? index : record);
 			if (record.type !== "message" || typeof record.message !== "object" || record.message === null) continue;
 			const message = record.message as Record<string, unknown>;

@@ -5,12 +5,14 @@ import { assertSessionFileSelections, type SessionFileSelection } from "@metis/c
 
 type FileSelectionInput = NonNullable<ClientParams<"turn/start">["fileSelections"]>[number];
 
+export interface FileSelectionContext {
+	readonly cwd: string;
+	resolveDelivered(fileId: string): { name: string; path: string } | undefined;
+}
+
 export async function resolveFileSelections(
 	input: readonly FileSelectionInput[],
-	context: {
-		cwd: string;
-		resolveDelivered: (fileId: string) => { name: string; path: string } | undefined;
-	},
+	context: FileSelectionContext,
 ): Promise<SessionFileSelection[]> {
 	const files: SessionFileSelection[] = [];
 	for (const selection of input) {

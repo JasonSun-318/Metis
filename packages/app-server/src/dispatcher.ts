@@ -3,6 +3,9 @@ import { type ClientParams, type ClientRpcRequest, MAX_HISTORY_ITEMS } from "@me
 import { type ModelRegistry, ScheduleError, type ScheduleManager } from "@metis/coding-agent/host";
 import { AgentCatalog } from "./agent-catalog.ts";
 import { ArchivedConversationCatalog } from "./archived-conversations.ts";
+import { BotSkillSettingsWriteError } from "./bot-extensions.ts";
+import type { BotGroups } from "./bot-groups.ts";
+import type { BotMailbox } from "./bot-mailbox.ts";
 import type { BotService } from "./bot-service.ts";
 import { dispatchAgentTypeRequest, isAgentTypeRequest } from "./dispatch/agent-types.ts";
 import { dispatchAgentsRequest, isAgentsRequest } from "./dispatch/agents.ts";
@@ -98,6 +101,8 @@ export class Dispatcher {
 	private readonly modelSettings: ModelSettingsService;
 	private readonly personalization: PersonalizationService;
 	private readonly bots: BotService;
+	private readonly botGroups: BotGroups;
+	private readonly botMailbox: BotMailbox;
 	private readonly permissionRules: PermissionRulesService;
 	private readonly permissionAutoSettings: PermissionAutoSettingsService;
 	private readonly webSearch: WebSearchService;
@@ -118,6 +123,8 @@ export class Dispatcher {
 		modelSettings: ModelSettingsService,
 		personalization: PersonalizationService,
 		bots: BotService,
+		botGroups: BotGroups,
+		botMailbox: BotMailbox,
 		permissionRules: PermissionRulesService,
 		permissionAutoSettings: PermissionAutoSettingsService,
 		webSearch: WebSearchService,
@@ -138,6 +145,8 @@ export class Dispatcher {
 		this.modelSettings = modelSettings;
 		this.personalization = personalization;
 		this.bots = bots;
+		this.botGroups = botGroups;
+		this.botMailbox = botMailbox;
 		this.permissionRules = permissionRules;
 		this.permissionAutoSettings = permissionAutoSettings;
 		this.webSearch = webSearch;
@@ -250,7 +259,7 @@ export class Dispatcher {
 		return ref;
 	}
 
-	private allSessionRefs(): SessionRef[] {
+	private listedSessionRefs(): SessionRef[] {
 		const refs: SessionRef[] = [];
 		let afterSessionId: string | null = null;
 		do {
@@ -323,9 +332,15 @@ export class Dispatcher {
 			() => {
 				entry.settled = true;
 			},
-			() => {
+			(error: unknown) => {
 				entry.settled = true;
-				entry.retryAfterFailure = request.method === "bot/create" || request.method === "bot/update";
+				entry.retryAfterFailure =
+					request.method === "bot/create" ||
+					request.method === "bot/update" ||
+					error instanceof BotSkillSettingsWriteError ||
+					(request.method === "bot/extensions/import" &&
+						error instanceof AppServerError &&
+						(error.code === "BUSY" || error.code === "OVERLOADED"));
 			},
 		);
 		return entry.result;
@@ -353,7 +368,7 @@ export class Dispatcher {
 			scheduleManager: this.scheduleManager,
 			connectionSubscriptions: connection.subscriptions,
 			interactionPeer: connection.interactionPeer,
-			allSessionRefs: () => this.allSessionRefs(),
+			allSessionRefs: () => this.listedSessionRefs(),
 			runtimeRef: (sessionId) => this.runtimeRef(sessionId),
 			hydrateScheduledSession: (sessionId) => this.hydrateScheduledSession(sessionId),
 			assertMutableSession: (sessionId) => this.assertMutableSession(sessionId),
@@ -373,14 +388,19 @@ export class Dispatcher {
 		if (isBotsRequest(request)) {
 			return await dispatchBotsRequest(request, {
 				bots: this.bots,
+				groups: this.botGroups,
+				mailbox: this.botMailbox,
+				groupChanged: (group) => this.subscriptionHub.publishConnectionEvent({ type: "bot/group/changed", group }),
+				ownInteractions: (id) => this.interactions.assign(id, connection.interactionPeer),
 				startGreeting: (botId) => this.startBotGreeting(botId),
+				importWorkExtension: (input) => this.registry.importWorkExtension(input),
 				replayMutation: (replayRequest, run) => this.replayMutation(replayRequest, run),
 			});
 		}
 		if (isProfileRequest(request)) {
 			return await dispatchProfileRequest(request, {
 				profileSummary: this.profileSummary,
-				allSessionRefs: () => this.allSessionRefs(),
+				allSessionRefs: () => this.catalog.allRefs(),
 			});
 		}
 		if (isPersonalizationRequest(request)) {
@@ -391,7 +411,7 @@ export class Dispatcher {
 		}
 		if (isHooksRequest(request)) {
 			return await dispatchHooksRequest(request, {
-				hooks: this.hooks,
+				hooksFor: (botId) => (botId ? this.bots.extensions(botId).hooks : this.hooks),
 				replayMutation: (replayRequest, run) => this.replayMutation(replayRequest, run),
 			});
 		}
@@ -410,6 +430,7 @@ export class Dispatcher {
 		}
 		if (isSkillsRequest(request)) {
 			return await dispatchSkillsRequest(request, {
+				listBotSkills: (botId) => this.bots.extensions(botId).listSkills(),
 				registry: this.registry,
 				runtimeRef: (sessionId) => this.runtimeRef(sessionId),
 				replayMutation: (replayRequest, run) => this.replayMutation(replayRequest, run),

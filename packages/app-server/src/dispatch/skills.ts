@@ -1,9 +1,10 @@
-import type { ClientRpcRequest } from "@metis/app-protocol";
+import type { ClientResult, ClientRpcRequest } from "@metis/app-protocol";
 import type { SessionRegistry } from "../session-registry.ts";
 import type { SessionRef } from "../session-runtime-host.ts";
 
 export interface SkillsDispatchContext {
 	readonly registry: SessionRegistry;
+	listBotSkills(botId: string): ClientResult<"skill/list">;
 	runtimeRef(sessionId: string): SessionRef;
 	replayMutation(request: ClientRpcRequest, run: () => Promise<unknown>): Promise<unknown>;
 }
@@ -18,6 +19,7 @@ export async function dispatchSkillsRequest(
 ): Promise<unknown> {
 	switch (request.method) {
 		case "skill/list":
+			if ("botId" in request.params) return context.listBotSkills(request.params.botId);
 			if ("sessionId" in request.params) {
 				const ref = context.runtimeRef(request.params.sessionId);
 				return await context.registry.run(ref, (runtime) => runtime.listSkills());

@@ -22,6 +22,8 @@ import {
 	VERSION,
 } from "@metis/coding-agent/host";
 import { AgentSessionRuntimeHost } from "./agent-session-runtime-host.ts";
+import { BotGroups } from "./bot-groups.ts";
+import { BotMessaging } from "./bot-messaging.ts";
 import { BotService } from "./bot-service.ts";
 import { AppServerConnection } from "./connection.ts";
 import { CredentialCoordinator } from "./credential-coordinator.ts";
@@ -62,6 +64,8 @@ export class AppServer {
 	readonly serverEpoch = randomUUID();
 	readonly catalog: SessionCatalog;
 	private readonly bots: BotService;
+	private readonly botMessaging: BotMessaging;
+	private readonly botGroups: BotGroups;
 	readonly registry: SessionRegistry;
 	readonly plugins: PluginService;
 	readonly dispatcher: Dispatcher;
@@ -111,6 +115,10 @@ export class AppServer {
 		});
 		this.interactions = new InteractionBroker({
 			serverEpoch: this.serverEpoch,
+			botGroupForSession: (id) => {
+				const bot = this.catalog.find(id)?.summary.bot;
+				return bot?.kind === "group" ? { groupId: bot.sourceSessionId, botId: bot.botId } : undefined;
+			},
 			onPendingChange: (sessionId, attentionRequired) => {
 				try {
 					const session = this.catalog.updateSummary(sessionId, {
@@ -148,6 +156,9 @@ export class AppServer {
 		const hooks = new HooksService(options.agentDir);
 		const plugins = options.plugins ?? new PluginService(options.agentDir, options.fetchImpl, authStorage);
 		this.plugins = plugins;
+		this.botMessaging = new BotMessaging(options.agentDir, this.bots, (id, run) =>
+			this.registry.run(this.catalog.get(this.bots.get(id).mainSessionId), run),
+		);
 		this.registry = new SessionRegistry(
 			options.runtimeHost ??
 				new AgentSessionRuntimeHost({
@@ -156,6 +167,8 @@ export class AppServer {
 					credentials,
 					scheduleManager: this.scheduleManager,
 					bots: this.bots,
+					botMessaging: this.botMessaging,
+					groupHistoryTool: (id) => this.botGroups.historyTool(id),
 					memoryEvents: memorySettings.events,
 				}),
 			{
@@ -165,6 +178,13 @@ export class AppServer {
 				isSessionSubscribed: (sessionId) => this.subscriptions.hasSubscribers(sessionId),
 				onRuntimeEvicted: (sessionId) => this.subscriptions.removeSession(sessionId),
 			},
+		);
+		this.botGroups = new BotGroups(this.bots, this.catalog, this.registry, (group, message) =>
+			this.subscriptions.publishConnectionEvent({
+				type: "bot/group/changed",
+				group,
+				...(message ? { message } : {}),
+			}),
 		);
 		this.dispatcher = new Dispatcher(
 			this.catalog,
@@ -176,6 +196,8 @@ export class AppServer {
 			modelSettings,
 			personalization,
 			this.bots,
+			this.botGroups,
+			this.botMessaging.mailbox,
 			permissionRules,
 			permissionAutoSettings,
 			webSearch,
@@ -211,6 +233,8 @@ export class AppServer {
 		await server.catalog.refresh();
 		await server.bots.recoverRenames();
 		await server.scheduleManager.start();
+		server.botMessaging.resume();
+		server.botGroups.schedulePending();
 		try {
 			server.scheduleUnsubscribe = server.scheduleManager.subscribe((event) => {
 				server.scheduleEventTail = server.scheduleEventTail
@@ -254,6 +278,8 @@ export class AppServer {
 
 	beginShutdown(): void {
 		if (this.shutdownPromise) return;
+		this.botMessaging.stop();
+		this.botGroups.stop();
 		this.dreamSchedulerStop?.();
 		this.dreamSchedulerStop = undefined;
 		for (const connection of this.connections) connection.close();
@@ -265,6 +291,7 @@ export class AppServer {
 			this.scheduleUnsubscribe?.();
 			this.scheduleUnsubscribe = undefined;
 			await this.registry.shutdown();
+			await Promise.all([this.botMessaging.close(), this.botGroups.close()]);
 		})();
 	}
 

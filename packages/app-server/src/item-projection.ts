@@ -20,6 +20,7 @@ import {
 	type ThreadGoal,
 } from "@metis/coding-agent/host";
 import { Value } from "typebox/value";
+import { BOT_MESSAGE_ENTRY, botMessageRecordValidator, projectBotMessage } from "./bot-message.ts";
 import { projectCodeChanges } from "./code-change-projection.ts";
 
 export type PermissionDecisionSource = "rule" | "model" | "user" | "full";
@@ -76,7 +77,7 @@ const MAX_ITEM_BLOCKS = 16;
 const MAX_ITEM_TEXT_BYTES = 16 * 1024;
 const MAX_ASSISTANT_TOOL_INPUT_BYTES = 4 * 1024;
 
-function boundedText(value: string, maximumBytes: number): string {
+export function boundedText(value: string, maximumBytes: number): string {
 	if (maximumBytes <= 0) return "";
 	const bytes = Buffer.from(value, "utf8");
 	if (bytes.byteLength <= maximumBytes) return value;
@@ -645,6 +646,11 @@ export function projectMessageEntry(input: MessageProjectionInput): ItemView | u
 }
 
 export function projectSessionEntry(input: MessageProjectionInput): ItemView | undefined {
+	if (input.entry.type === "custom" && input.entry.customType === BOT_MESSAGE_ENTRY) {
+		const data = input.entry.data;
+		if (!botMessageRecordValidator.Check(data)) return undefined;
+		return projectBotMessage(input.sessionId, data);
+	}
 	if (input.entry.type === "custom" && input.entry.customType === "goal_user_request") {
 		const data = input.entry.data as { objective?: unknown } | null;
 		if (typeof data?.objective !== "string") return undefined;

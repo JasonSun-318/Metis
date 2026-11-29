@@ -5,7 +5,6 @@ import {
 	type ClientParams,
 	type ClientResult,
 	type DomainEvent,
-	type DurableImageRefView,
 	type ItemView,
 	MAX_READ_IMAGE_DATA_UTF8_BYTES,
 	type McpCredentialInput,
@@ -25,18 +24,17 @@ import {
 	BUILT_IN_TOOL_NAMES,
 	buildChildSystemPrompt,
 	type CreateAgentSessionRuntimeFactory,
+	copyMcpCredential,
 	createAgentSessionFromServices,
 	createAgentSessionRuntime,
 	createAgentSessionServices,
+	createDeclarativeHooksBridge,
 	DefaultResourceLoader,
 	type FileEntry,
-	formatSessionAttachments,
 	formatSessionConversationQuotes,
-	formatSessionFileSelections,
 	getLatestCacheHitPercent,
 	getProjectTrustOptions,
 	hasTrustRequiringProjectResources,
-	importSessionAttachments,
 	installScheduleHost,
 	isScheduleSessionEligible,
 	KNOWLEDGE_LINKS_CUSTOM_TYPE,
@@ -88,8 +86,19 @@ import { prepareAgentMessage } from "./agent-message-service.ts";
 import { AgentProcessHistory } from "./agent-process-history.ts";
 import { projectAgentQueuedTurns } from "./agent-queued-message-projection.ts";
 import { agentSummaryView, boundedAgentSummaryViews } from "./agent-summary-projection.ts";
+import type { BotExtensions } from "./bot-extensions.ts";
+import type { BotGroups } from "./bot-groups.ts";
 import { createBotHostTools } from "./bot-host-tools.ts";
+import {
+	BOT_MESSAGE_ENTRY,
+	type BotMessageRecord,
+	botMessageId,
+	botReplyText,
+	projectBotMessage,
+	resolveBotMessageFile,
+} from "./bot-message.ts";
 import { latestBotMessagePreview } from "./bot-message-preview.ts";
+import type { BotMessaging } from "./bot-messaging.ts";
 import type { BotService } from "./bot-service.ts";
 import { createBrowserPermissionAudit } from "./browser-permission-audit.ts";
 import type { CredentialCoordinator } from "./credential-coordinator.ts";
@@ -98,7 +107,6 @@ import {
 	type PreparedSessionMutation,
 	prepareSessionMutation,
 } from "./durable-mutation.ts";
-import { resolveFileSelections } from "./file-selection-context.ts";
 import type { InteractionBroker } from "./interactions.ts";
 import {
 	opaqueId,
@@ -128,10 +136,13 @@ import { JournalItemHistory, ProjectedItemCache } from "./projection/journal-ite
 import { SessionProjection } from "./projection/session-projection.ts";
 import { readDeliveredFile as readDeliveredFileOnDisk } from "./read-delivered-file.ts";
 import { ReadonlyScheduledSessionRuntime } from "./readonly-scheduled-session-runtime.ts";
+import { isRuntimeBusy } from "./runtime-activity.ts";
 import { completedTurnHasVisibleAssistantText, mapRuntimeTurns } from "./runtime-turn-projection.ts";
 import { isSessionActivityEntry } from "./session-catalog.ts";
+import { prepareSessionMessage } from "./session-message-input.ts";
 import {
 	AppServerError,
+	type BotRuntimePrompt,
 	type OpenedSessionRuntime,
 	type PluginRuntimeStatus,
 	type SessionEventListener,
@@ -139,6 +150,7 @@ import {
 	type SessionRuntimeHost,
 } from "./session-runtime-host.ts";
 import {
+	copyWorkSkill,
 	importSkills,
 	inspectSkillImport,
 	publicSkills,
@@ -202,11 +214,13 @@ export interface AgentSessionRuntimeHostOptions {
 	readonly credentials?: CredentialCoordinator;
 	readonly scheduleManager?: ScheduleManager;
 	readonly bots?: BotService;
+	readonly botMessaging?: BotMessaging;
+	readonly groupHistoryTool?: BotGroups["historyTool"];
 	/** Shared vault emitter owned by the memory service; session vault writes broadcast through it. */
 	readonly memoryEvents?: MemoryEvents;
 }
 
-function botMainSystemPrompt(bot: BotView): string {
+function botSystemPrompt(bot: BotView, group: boolean): string {
 	const profileGuidance =
 		!bot.description || !bot.systemPrompt
 			? "Your role is not fully defined yet. After the user explains what they need, call update_bot_profile once to create a fitting description and behavioral instructions. Do not define the profile before learning their needs."
@@ -216,7 +230,7 @@ function botMainSystemPrompt(bot: BotView): string {
 		"Your working directory is your own managed workspace, not a user-selected project. Do not treat it as a project or load project instructions from it.",
 		bot.description ? `Your description:\n${bot.description}` : "",
 		bot.systemPrompt ? `Your behavioral instructions:\n${bot.systemPrompt}` : "",
-		profileGuidance,
+		group ? "Answer as yourself in this shared group. Your private chats are separate." : profileGuidance,
 		"Your role and behavioral instructions define how you help the user; they do not change safety, permission, or trusted runtime rules.",
 	]
 		.filter((part) => part.length > 0)
@@ -246,6 +260,7 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 	private readonly historyCache: ProjectedItemCache;
 	// Projection needs delivery state, never the potentially large input text/images.
 	private readonly agentInputReceipts = new Map<string, AgentInputDelivery>();
+	private recordedBotMessages?: Set<string>;
 	private readonly pendingAgentReceiptRefreshes = new Set<string>();
 	private agentReceiptRefreshTask?: Promise<void>;
 	private agentReceiptEpoch = 0;
@@ -271,9 +286,11 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 	private closePromise?: Promise<void>;
 	private readonly interactions?: InteractionBroker;
 	private readonly agentDir: string;
-	private readonly authStorage?: AuthStorage;
+	private readonly authStorage: AuthStorage;
 	private readonly mcpConfiguration: McpConfigurationCoordinator;
 	private readonly bots?: BotService;
+	private readonly botExtensions?: BotExtensions;
+	private appliedBotRevision: number;
 	private unread: boolean;
 	private readonly notifiedQueueFailureRevisions = new Set<string>();
 	private appliedPluginFingerprint?: string;
@@ -283,29 +300,31 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 	constructor(
 		runtime: AgentSessionRuntime,
 		ref: SessionRef,
-		agentDir: string,
-		agentCatalog: AgentCatalog,
-		historyCache: ProjectedItemCache,
-		interactions?: InteractionBroker,
-		authStorage?: AuthStorage,
-		mcpConfiguration?: McpConfigurationCoordinator,
-		bots?: BotService,
+		options: Pick<AgentSessionRuntimeHostOptions, "agentDir" | "interactions" | "bots"> & {
+			agentCatalog: AgentCatalog;
+			historyCache: ProjectedItemCache;
+			authStorage: AuthStorage;
+			mcpConfiguration: McpConfigurationCoordinator;
+			botExtensions?: BotExtensions;
+			initialBotRevision: number;
+		},
 	) {
 		this.runtime = runtime;
 		this.session = runtime.session;
 		this.ref = ref;
-		this.agentDir = agentDir;
-		this.agentProcessHistory = new AgentProcessHistory(agentDir);
-		this.agentCatalog = agentCatalog;
-		this.historyCache = historyCache;
-		this.interactions = interactions;
-		this.authStorage = authStorage;
-		if (!mcpConfiguration) throw new Error("Opened MCP session requires a configuration coordinator");
-		this.mcpConfiguration = mcpConfiguration;
-		this.bots = bots;
+		this.agentDir = options.agentDir;
+		this.agentProcessHistory = new AgentProcessHistory(options.agentDir);
+		this.agentCatalog = options.agentCatalog;
+		this.historyCache = options.historyCache;
+		this.interactions = options.interactions;
+		this.botExtensions = options.botExtensions;
+		this.appliedBotRevision = options.initialBotRevision;
+		this.authStorage = options.authStorage;
+		this.mcpConfiguration = options.mcpConfiguration;
+		this.bots = options.bots;
 		this.unread = ref.summary.unread;
 		try {
-			this.appliedPluginFingerprint = readPluginSnapshot(agentDir).fingerprint;
+			if (!this.botExtensions) this.appliedPluginFingerprint = readPluginSnapshot(this.agentDir).fingerprint;
 		} catch (error) {
 			this.appliedPluginFingerprint = undefined;
 			this.pluginReloadError = error instanceof Error ? error.message : String(error);
@@ -380,6 +399,38 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 		}
 		if (this.pluginReloadPromise) {
 			await this.pluginReloadPromise;
+			return;
+		}
+		if (this.botExtensions) {
+			const revision = this.botExtensions.revision;
+			if (revision !== this.appliedBotRevision) {
+				this.pluginReloadPromise = this.session
+					.reload({ reloadMcp: false })
+					.then(() => {
+						this.appliedBotRevision = revision;
+						this.pluginReloadError = undefined;
+					})
+					.catch((error: unknown) => {
+						const message = error instanceof Error ? error.message : String(error);
+						if (this.pluginReloadError !== message) {
+							console.error("Could not reload Bot extensions", this.sessionId, error);
+							this.publish({
+								type: "interaction/notify",
+								notificationId: randomUUID(),
+								sessionId: this.sessionId,
+								level: "error",
+								message: "Could not reload this Bot's extensions. Check its Skills and Hooks, then retry.",
+								createdAt: new Date().toISOString(),
+							});
+						}
+						this.pluginReloadError = message;
+						throw error;
+					})
+					.finally(() => {
+						this.pluginReloadPromise = undefined;
+					});
+				await this.pluginReloadPromise;
+			}
 			return;
 		}
 		let snapshot: PluginSnapshot;
@@ -1194,9 +1245,13 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 		}
 	}
 
+	private get mcpSettings(): SettingsManager {
+		return this.botExtensions?.settingsManager ?? this.session.settingsManager;
+	}
+
 	private mcpRows(): ClientResult<"mcp/list"> {
 		return {
-			servers: publicMcpServers(this.session.settingsManager, {
+			servers: publicMcpServers(this.mcpSettings, {
 				statuses: this.session.mcp?.getStatus() ?? [],
 				serverConfigs: this.session.mcp?.getServerConfigs() ?? [],
 				credentialStatus: (scope, name, server) =>
@@ -1212,7 +1267,7 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 	}
 
 	private assertProjectMcpWrite(scope: "user" | "project", requestId: string): void {
-		if (scope === "project" && !this.session.settingsManager.isProjectTrusted()) {
+		if (scope === "project" && !this.mcpSettings.isProjectTrusted()) {
 			throw new AppServerError("OPERATION_FAILED", { sessionId: this.sessionId, requestId });
 		}
 	}
@@ -1223,7 +1278,7 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 		expectedRevision: string,
 		requestId: string,
 	): McpServerSettings {
-		const current = mcpDefinitionAtScope(this.session.settingsManager, scope, name);
+		const current = mcpDefinitionAtScope(this.mcpSettings, scope, name);
 		const credentialState = current
 			? mcpCredentialState(this.authStorage, this.mcpCwd(), scope, name, current)
 			: undefined;
@@ -1235,9 +1290,7 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 
 	private mutateMcpWhileIdle<T>(requestId: string, mutation: () => Promise<T>): Promise<T> {
 		return (async () => {
-			if (this.isActive() || this.hasPendingInteractions()) {
-				throw new AppServerError("BUSY", { sessionId: this.sessionId, requestId });
-			}
+			if (isRuntimeBusy(this)) throw new AppServerError("BUSY", { sessionId: this.sessionId, requestId });
 			await this.session.mcp?.ensureCurrent();
 			return await mutation();
 		})();
@@ -1253,7 +1306,7 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 	): Promise<void> {
 		try {
 			await this.mcpConfiguration.mutate({
-				settingsManager: this.session.settingsManager,
+				settingsManager: this.mcpSettings,
 				cwd: this.mcpCwd(),
 				scope,
 				changes: [
@@ -1292,9 +1345,7 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 		this.assertProjectMcpWrite(input.scope, "inspect");
 		await this.session.mcp?.ensureCurrent();
 		const settings =
-			input.scope === "user"
-				? this.session.settingsManager.getGlobalSettings()
-				: this.session.settingsManager.getProjectSettings();
+			input.scope === "user" ? this.mcpSettings.getGlobalSettings() : this.mcpSettings.getProjectSettings();
 		const existing = new Map(
 			Object.entries(settings.mcpServers ?? {}).map(([name, server]) => [
 				name,
@@ -1327,9 +1378,9 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 			} catch {
 				throw new AppServerError("CONFLICT", { sessionId: this.sessionId, requestId: input.requestId });
 			}
-			await this.session.settingsManager.reload();
+			await this.mcpSettings.reload();
 			const changes = resolved.entries.map((entry) => {
-				const current = mcpDefinitionAtScope(this.session.settingsManager, input.scope, entry.name);
+				const current = mcpDefinitionAtScope(this.mcpSettings, input.scope, entry.name);
 				return {
 					name: entry.name,
 					expectedRevision: entry.expectedRevision,
@@ -1345,7 +1396,7 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 			});
 			try {
 				await this.mcpConfiguration.mutate({
-					settingsManager: this.session.settingsManager,
+					settingsManager: this.mcpSettings,
 					cwd: this.mcpCwd(),
 					scope: input.scope,
 					changes,
@@ -1382,8 +1433,8 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 		return this.mutateMcpWhileIdle(input.requestId, async () => {
 			this.assertMcpSession(input);
 			this.assertProjectMcpWrite(input.scope, input.requestId);
-			await this.session.settingsManager.reload();
-			const current = mcpDefinitionAtScope(this.session.settingsManager, input.scope, input.name);
+			await this.mcpSettings.reload();
+			const current = mcpDefinitionAtScope(this.mcpSettings, input.scope, input.name);
 			let next: McpServerSettings;
 			try {
 				next = inputMcpServer(input.server, current, this.mcpCwd());
@@ -1459,9 +1510,6 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 		return this.mutateMcpWhileIdle(input.requestId, async () => {
 			this.assertMcpSession(input);
 			if (input.scope === "plugin") {
-				if (!this.authStorage) {
-					throw new AppServerError("OPERATION_FAILED", { sessionId: this.sessionId, requestId: input.requestId });
-				}
 				const row = this.mcpRow("plugin", input.name);
 				if (row.revision !== input.expectedRevision) {
 					throw new AppServerError("CONFLICT", { sessionId: this.sessionId, requestId: input.requestId });
@@ -1516,9 +1564,6 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 		return this.mutateMcpWhileIdle(input.requestId, async () => {
 			this.assertMcpSession(input);
 			if (input.scope === "plugin") {
-				if (!this.authStorage) {
-					throw new AppServerError("OPERATION_FAILED", { sessionId: this.sessionId, requestId: input.requestId });
-				}
 				const row = this.mcpRow("plugin", input.name);
 				if (row.revision !== input.expectedRevision) {
 					throw new AppServerError("CONFLICT", { sessionId: this.sessionId, requestId: input.requestId });
@@ -1628,11 +1673,20 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 		}
 	}
 
+	private resolveDeliveredFile(id: string) {
+		return (
+			this.session.deliveredArtifacts?.resolve(id) ??
+			(this.ref.summary.bot?.kind === "main"
+				? resolveBotMessageFile(this.agentDir, this.session.sessionManager, id)
+				: undefined)
+		);
+	}
+
 	async openDeliveredFile(
 		input: ClientParams<"session/openDeliveredFile">,
 	): Promise<ClientResult<"session/openDeliveredFile">> {
 		try {
-			const resolved = this.session.deliveredArtifacts?.resolve(input.fileId);
+			const resolved = this.resolveDeliveredFile(input.fileId);
 			if (!resolved) throw new Error("Delivered file was not found");
 			await openDeliveredFileOnDisk({
 				path: resolved.path,
@@ -1651,7 +1705,7 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 		input: ClientParams<"session/readDeliveredFile">,
 	): Promise<ClientResult<"session/readDeliveredFile">> {
 		try {
-			const resolved = this.session.deliveredArtifacts?.resolve(input.fileId);
+			const resolved = this.resolveDeliveredFile(input.fileId);
 			if (!resolved) throw new Error("Delivered file was not found");
 			return await readDeliveredFileOnDisk(resolved, input.metadataOnly);
 		} catch (error) {
@@ -2248,10 +2302,46 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 		}
 	}
 
-	private refreshBotMainSystemPrompt(): void {
+	private refreshBotSystemPrompt(): void {
 		const binding = this.ref.summary.bot;
-		if (binding?.kind !== "main" || !this.bots) return;
-		this.session.setHostSystemPromptIdentity(botMainSystemPrompt(this.bots.get(binding.botId)));
+		if (!binding || binding.kind === "worker" || !this.bots) return;
+		this.session.setHostSystemPromptIdentity(botSystemPrompt(this.bots.get(binding.botId), binding.kind === "group"));
+	}
+
+	recordBotMessage(record: BotMessageRecord): void {
+		const manager = this.session.sessionManager;
+		this.recordedBotMessages ??= new Set(manager.getJournalMetadata().flatMap((entry) => botMessageId(entry) ?? []));
+		if (this.recordedBotMessages.has(record.botMessage.messageId)) return;
+		manager.appendCustomEntry(BOT_MESSAGE_ENTRY, record);
+		this.recordedBotMessages.add(record.botMessage.messageId);
+		this.publish({ type: "item/completed", item: projectBotMessage(this.sessionId, record) });
+	}
+
+	async receiveBotPrompt(input: BotRuntimePrompt) {
+		if (this.isRootActive()) return { busy: this.runtime.waitForIdle() };
+		this.refreshBotSystemPrompt();
+		if (input.settings) {
+			const { permissionPreset, model, thinkingLevel } = input.settings;
+			if (permissionPreset !== this.session.sessionManager.getPermissionPreset())
+				await this.session.setPermissionPreset(permissionPreset);
+			if (model && (model.provider !== this.session.model?.provider || model.modelId !== this.session.model?.id)) {
+				const selected = this.session.modelRegistry.find(model.provider, model.modelId);
+				if (!selected) throw new Error("The Bot's configured model is unavailable");
+				await this.session.setModel(selected, { persistDefault: false });
+			}
+			const selection = this.session.getAvailableThinkingSelections().find((level) => level === thinkingLevel);
+			if (selection && selection !== this.session.thinkingLevel)
+				this.session.setThinkingLevel(selection, { persistDefault: false });
+		}
+		const { operationId } = await this.runtime.submitPrompt({
+			requestId: input.requestId,
+			text: input.text,
+			hostEvent: { customType: input.customType },
+		});
+		const completion = this.runtime
+			.waitForIdle()
+			.then(() => (input.expectsReply ? botReplyText(this.session.sessionManager, operationId) : undefined));
+		return { completion };
 	}
 
 	async startBotGreeting(input: {
@@ -2273,7 +2363,7 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 		) {
 			return { completion: Promise.resolve(true) };
 		}
-		this.refreshBotMainSystemPrompt();
+		this.refreshBotSystemPrompt();
 		try {
 			const { operationId } = await this.runtime.submitPrompt({
 				requestId: input.requestId,
@@ -2318,109 +2408,61 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 		this.refreshLifecycleProjection();
 	}
 
-	async startTurn(input: ClientParams<"turn/start">): Promise<ClientResult<"turn/start">> {
-		this.refreshBotMainSystemPrompt();
-		const prompt = this.conversationQuotePrompt(input);
-		const selections = await resolveFileSelections(input.fileSelections ?? [], {
-			cwd: this.runtime.cwd,
-			resolveDelivered: (id) => {
-				const resolved = this.session.deliveredArtifacts?.resolve(id);
-				return resolved ? { name: resolved.artifact.name, path: resolved.path } : undefined;
-			},
-		});
-		const createdAttachments: string[] = [];
-		const attachments = input.attachments?.length
-			? importSessionAttachments({
-					agentDir: this.agentDir,
-					sessionId: this.sessionId,
-					cwd: this.runtime.cwd,
-					attachments: input.attachments,
-					key: input.requestId,
-					onFileCreated: (path) => createdAttachments.push(path),
-				})
-			: [];
-		try {
-			await this.resumeRootForHumanInput(input.requestId);
-			return await this.runtime.submitPrompt({
+	private async withTurnInput<T>(
+		input: ClientParams<"turn/start">,
+		submit: (message: Awaited<ReturnType<typeof prepareSessionMessage>>) => T | Promise<T>,
+	): Promise<T> {
+		const message = await prepareSessionMessage(
+			{ ...input, text: this.conversationQuotePrompt(input) },
+			{
+				agentDir: this.agentDir,
+				cwd: this.runtime.cwd,
+				sessionId: this.sessionId,
 				requestId: input.requestId,
-				text: formatSessionAttachments(formatSessionFileSelections(prompt, selections), attachments),
-				...(input.images === undefined ? {} : { images: input.images.map(toRuntimeImage) }),
-			});
+				resolveDelivered: (id) => {
+					const file = this.resolveDeliveredFile(id);
+					return file && { name: file.artifact.name, path: file.path };
+				},
+			},
+		);
+		try {
+			return await submit(message);
 		} catch (error) {
-			for (const path of createdAttachments) removeSessionAttachment(this.agentDir, this.sessionId, path);
+			message.rollback();
 			throw error;
 		}
+	}
+
+	async startTurn(input: ClientParams<"turn/start">): Promise<ClientResult<"turn/start">> {
+		this.refreshBotSystemPrompt();
+		return this.withTurnInput(input, async (message) => {
+			await this.resumeRootForHumanInput(input.requestId);
+			return this.runtime.submitPrompt({ requestId: input.requestId, ...message.input });
+		});
 	}
 
 	async steer(input: ClientParams<"turn/steer">): Promise<ClientResult<"turn/steer">> {
-		this.refreshBotMainSystemPrompt();
-		const prompt = this.conversationQuotePrompt(input);
-		const selections = await resolveFileSelections(input.fileSelections ?? [], {
-			cwd: this.runtime.cwd,
-			resolveDelivered: (id) => {
-				const resolved = this.session.deliveredArtifacts?.resolve(id);
-				return resolved ? { name: resolved.artifact.name, path: resolved.path } : undefined;
-			},
-		});
-		const createdAttachments: string[] = [];
-		const attachments = input.attachments?.length
-			? importSessionAttachments({
-					agentDir: this.agentDir,
-					sessionId: this.sessionId,
-					cwd: this.runtime.cwd,
-					attachments: input.attachments,
-					key: input.requestId,
-					onFileCreated: (path) => createdAttachments.push(path),
-				})
-			: [];
-		try {
+		this.refreshBotSystemPrompt();
+		return this.withTurnInput(input, async (message) => {
 			await this.resumeRootForHumanInput(input.requestId);
-			return await this.runtime.submitPrompt({
+			return this.runtime.submitPrompt({
 				requestId: input.requestId,
-				text: formatSessionAttachments(formatSessionFileSelections(prompt, selections), attachments),
-				...(input.images === undefined ? {} : { images: input.images.map(toRuntimeImage) }),
+				...message.input,
 				streamingBehavior: input.delivery === "follow_up" ? "followUp" : "steer",
 			});
-		} catch (error) {
-			for (const path of createdAttachments) removeSessionAttachment(this.agentDir, this.sessionId, path);
-			throw error;
-		}
+		});
 	}
 
 	async queueTurn(input: ClientParams<"turn/queue">): Promise<ClientResult<"turn/queue">> {
-		this.refreshBotMainSystemPrompt();
-		const prompt = this.conversationQuotePrompt(input);
-		const selections = await resolveFileSelections(input.fileSelections ?? [], {
-			cwd: this.runtime.cwd,
-			resolveDelivered: (id) => {
-				const resolved = this.session.deliveredArtifacts?.resolve(id);
-				return resolved ? { name: resolved.artifact.name, path: resolved.path } : undefined;
-			},
-		});
-		const createdAttachments: string[] = [];
-		const attachments = input.attachments?.length
-			? importSessionAttachments({
-					agentDir: this.agentDir,
-					sessionId: this.sessionId,
-					cwd: this.runtime.cwd,
-					attachments: input.attachments,
-					key: input.requestId,
-					onFileCreated: (path) => createdAttachments.push(path),
-				})
-			: [];
-		try {
-			const queuedTurn = this.runtime.enqueueQueuedTurn({
-				requestId: input.requestId,
-				text: formatSessionAttachments(formatSessionFileSelections(prompt, selections), attachments),
-				...(input.images === undefined ? {} : { images: input.images.map(toRuntimeImage) }),
-			});
-			return { queuedTurn: queuedTurnView(queuedTurn) };
-		} catch (error) {
-			for (const path of createdAttachments) {
-				removeSessionAttachment(this.agentDir, this.sessionId, path);
+		this.refreshBotSystemPrompt();
+		return this.withTurnInput(input, (message) => {
+			try {
+				const queuedTurn = this.runtime.enqueueQueuedTurn({ requestId: input.requestId, ...message.input });
+				return { queuedTurn: queuedTurnView(queuedTurn) };
+			} catch (error) {
+				throwQueuedTurnError(error, input);
 			}
-			throwQueuedTurnError(error, input);
-		}
+		});
 	}
 
 	async updateQueuedTurn(input: ClientParams<"turn/queue/update">): Promise<ClientResult<"turn/queue/update">> {
@@ -2434,41 +2476,23 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 			throw new AppServerError("INVALID_PARAMS", { sessionId: input.sessionId, requestId: input.requestId });
 		}
 		const retained = retainedIndexes.map((index) => existing[index]!);
-		const createdAttachments: string[] = [];
 		try {
-			const prompt = this.conversationQuotePrompt(input);
-			const selections = await resolveFileSelections(input.fileSelections ?? [], {
-				cwd: this.runtime.cwd,
-				resolveDelivered: (id) => {
-					const resolved = this.session.deliveredArtifacts?.resolve(id);
-					return resolved ? { name: resolved.artifact.name, path: resolved.path } : undefined;
-				},
+			return await this.withTurnInput(input, (message) => {
+				const queuedTurn = this.runtime.updateQueuedTurn({
+					queueItemId: input.queueItemId,
+					expectedRevision: input.expectedRevision,
+					text: message.text,
+					paused: input.paused,
+					attachments: [...retained, ...message.attachments],
+				});
+				const retainedPaths = new Set(retained.map((attachment) => attachment.path));
+				for (const attachment of existing) {
+					if (!retainedPaths.has(attachment.path))
+						removeSessionAttachment(this.agentDir, this.sessionId, attachment.path);
+				}
+				return { queuedTurn: queuedTurnView(queuedTurn) };
 			});
-			const added = input.attachments?.length
-				? importSessionAttachments({
-						agentDir: this.agentDir,
-						sessionId: this.sessionId,
-						cwd: this.runtime.cwd,
-						attachments: input.attachments,
-						key: input.requestId,
-						onFileCreated: (path) => createdAttachments.push(path),
-					})
-				: [];
-			const queuedTurn = this.runtime.updateQueuedTurn({
-				queueItemId: input.queueItemId,
-				expectedRevision: input.expectedRevision,
-				text: formatSessionFileSelections(prompt, selections),
-				paused: input.paused,
-				attachments: [...retained, ...added],
-			});
-			const retainedPaths = new Set(retained.map((attachment) => attachment.path));
-			for (const attachment of existing) {
-				if (!retainedPaths.has(attachment.path))
-					removeSessionAttachment(this.agentDir, this.sessionId, attachment.path);
-			}
-			return { queuedTurn: queuedTurnView(queuedTurn) };
 		} catch (error) {
-			for (const path of createdAttachments) removeSessionAttachment(this.agentDir, this.sessionId, path);
 			throwQueuedTurnError(error, input);
 		}
 	}
@@ -2570,10 +2594,6 @@ class OpenedAgentSessionRuntime implements OpenedSessionRuntime {
 	}
 }
 
-function toRuntimeImage(image: DurableImageRefView) {
-	return { type: "image_ref" as const, hash: image.hash, mimeType: image.mediaType, size: image.byteLength };
-}
-
 export class AgentSessionRuntimeHost implements SessionRuntimeHost {
 	private readonly historyCache = new ProjectedItemCache();
 	private readonly agentCatalog: AgentCatalog;
@@ -2634,34 +2654,35 @@ export class AgentSessionRuntimeHost implements SessionRuntimeHost {
 		return selected.trusted;
 	}
 
-	private readonly createRuntime: CreateAgentSessionRuntimeFactory = async (options) => {
+	private async createRuntime(
+		options: Parameters<CreateAgentSessionRuntimeFactory>[0],
+		extensions: BotExtensions | undefined,
+	): ReturnType<CreateAgentSessionRuntimeFactory> {
 		if (options.childConfig && !options.permissionSettingsCeiling) {
 			throw new Error("Child runtime is missing its permission ceiling");
 		}
-		const projectTrusted = await this.resolveProjectTrust(options.cwd, options.sessionManager.getSessionId());
+		const botBinding = options.sessionManager.getHeader()?.bot;
+		const projectTrusted = extensions
+			? null
+			: await this.resolveProjectTrust(options.cwd, options.sessionManager.getSessionId());
 		const settingsManager = SettingsManager.create(options.cwd, this.agentDir, { projectTrusted });
 		const child = options.childConfig;
-		const botBinding = options.sessionManager.getHeader()?.bot;
-		const bot = botBinding?.kind === "main" ? this.options.bots?.get(botBinding.botId) : undefined;
-		if (botBinding?.kind === "main" && !bot) throw new AppServerError("NOT_FOUND");
-		const resourceLoaderOptions = child
-			? {
-					noExtensions: child.writePolicy === "deny",
-					noSkills: true,
-					noPromptTemplates: true,
-					noThemes: true,
-					systemPromptOverride: () => undefined,
-					appendSystemPromptOverride: () => [],
-				}
-			: bot
+		const bot = botBinding && botBinding.kind !== "worker" ? this.bots.get(botBinding.botId) : undefined;
+		const groupId = botBinding?.kind === "group" ? botBinding.sourceSessionId : undefined;
+		const resourceLoaderOptions =
+			child || extensions
 				? {
-						noExtensions: true,
+						noExtensions: !!extensions || child?.writePolicy === "deny",
 						noSkills: true,
 						noPromptTemplates: true,
 						noThemes: true,
-						agentsFilesOverride: () => ({ agentsFiles: [] }),
+						noContextFiles: !!extensions,
 						systemPromptOverride: () => undefined,
 						appendSystemPromptOverride: () => [],
+						skillsOverride: extensions && !child ? () => extensions.skills(true) : undefined,
+						declarativeHooksBridgeProvider: extensions
+							? () => createDeclarativeHooksBridge(extensions.agentDir, { cwd: options.cwd })
+							: undefined,
 					}
 				: undefined;
 		const services = await createAgentSessionServices({
@@ -2669,9 +2690,9 @@ export class AgentSessionRuntimeHost implements SessionRuntimeHost {
 			agentDir: this.agentDir,
 			isolatedChild: child?.writePolicy === "deny",
 			settingsManager,
-			mcpConfigurationCoordinator: this.mcpConfigurationCoordinator,
+			mcpConfigurationCoordinator: extensions?.mcpCoordinator ?? this.mcpConfigurationCoordinator,
 			...(this.options.credentials ? { authStorage: this.options.credentials.createView() } : {}),
-			...(resourceLoaderOptions ? { resourceLoaderOptions } : {}),
+			resourceLoaderOptions,
 		});
 		try {
 			const childModel = child ? services.modelRegistry.find(child.model.provider, child.model.modelId) : undefined;
@@ -2688,10 +2709,14 @@ export class AgentSessionRuntimeHost implements SessionRuntimeHost {
 				sessionStartEvent: options.sessionStartEvent,
 				backgroundOptionalMcpStartup: !child,
 				memoryEvents: this.options.memoryEvents,
-				disableMcp: bot !== undefined,
+				mcpConfig: extensions,
 				...(botBinding ? { includeAutoMemory: false } : {}),
-				...(bot ? { identityPrompt: botMainSystemPrompt(bot) } : {}),
-				...(bot ? { customTools: createBotHostTools(bot.botId, this.options.bots!) } : {}),
+				...(bot ? { identityPrompt: botSystemPrompt(bot, !!groupId) } : {}),
+				...(groupId && this.options.groupHistoryTool
+					? { customTools: [this.options.groupHistoryTool(groupId)] }
+					: botBinding?.kind === "main" && bot
+						? { customTools: createBotHostTools(bot.botId, this.bots, this.options.botMessaging) }
+						: {}),
 				...(child
 					? {
 							model: childModel!,
@@ -2744,7 +2769,7 @@ export class AgentSessionRuntimeHost implements SessionRuntimeHost {
 			services.resourceLoader.dispose?.();
 			throw error;
 		}
-	};
+	}
 
 	private async draftSkills(cwd: string | null, settingsContext = this.draftSettings(cwd)): Promise<readonly Skill[]> {
 		const { cwd: effectiveCwd, settingsManager } = settingsContext;
@@ -2769,39 +2794,57 @@ export class AgentSessionRuntimeHost implements SessionRuntimeHost {
 		return publicSkills(await this.draftSkills(cwd));
 	}
 
+	private get bots(): BotService {
+		if (!this.options.bots) throw new AppServerError("NOT_FOUND");
+		return this.options.bots;
+	}
+
+	private async skillFiles(
+		input: { cwd: string | null; botId?: string; source: string; requestId?: string },
+		write = false,
+	) {
+		const extensions = input.botId ? this.bots.extensions(input.botId) : undefined;
+		if (extensions) return { ...extensions.skillFileContext(), extensions };
+		const settings = this.draftSettings(input.cwd);
+		if (write && input.source === "project" && !settings.settingsManager.isProjectTrusted())
+			throw new AppServerError("OPERATION_FAILED", { requestId: input.requestId });
+		return {
+			agentDir: this.agentDir,
+			cwd: input.cwd,
+			skills: await this.draftSkills(input.cwd, settings),
+			extensions,
+		};
+	}
+
 	async getSkill(input: ClientParams<"skill/get">): Promise<ClientResult<"skill/get">> {
-		return await readSkillDetail(await this.draftSkills(input.cwd), input);
+		const context = await this.skillFiles(input);
+		const detail = await readSkillDetail(context.skills, input);
+		return context.extensions
+			? {
+					...detail,
+					enabled: !context.extensions.settingsManager.getDisabledSkills().has(input.name),
+				}
+			: detail;
 	}
 
 	async upsertSkill(input: ClientParams<"skill/upsert">): Promise<ClientResult<"skill/upsert">> {
-		return await this.mutateSkill(async () => {
-			const settingsContext = this.draftSettings(input.cwd);
-			if (input.source === "project" && !settingsContext.settingsManager.isProjectTrusted()) {
-				throw new AppServerError("OPERATION_FAILED", { requestId: input.requestId });
-			}
-			const context = {
-				agentDir: this.agentDir,
-				cwd: input.cwd,
-				skills: await this.draftSkills(input.cwd, settingsContext),
-			};
+		return this.mutateSkill(async () => {
+			const context = await this.skillFiles(input, true);
 			await writeSkill(context, input);
-			return await readSkillDetail(await this.draftSkills(input.cwd, settingsContext), input);
+			if (context.extensions) context.extensions.revision++;
+			return this.getSkill(input);
 		});
 	}
 
 	async removeSkill(input: ClientParams<"skill/remove">): Promise<ClientResult<"skill/remove">> {
-		return await this.mutateSkill(async () => {
-			const settingsContext = this.draftSettings(input.cwd);
-			if (input.source === "project" && !settingsContext.settingsManager.isProjectTrusted()) {
-				throw new AppServerError("OPERATION_FAILED", { requestId: input.requestId });
-			}
-			const context = {
-				agentDir: this.agentDir,
-				cwd: input.cwd,
-				skills: await this.draftSkills(input.cwd, settingsContext),
-			};
+		return this.mutateSkill(async () => {
+			const context = await this.skillFiles(input, true);
 			await trashSkill(context, input);
-			return publicSkills(await this.draftSkills(input.cwd, settingsContext));
+			if (context.extensions) {
+				context.extensions.revision++;
+				return context.extensions.listSkills();
+			}
+			return this.listSkills(input.cwd);
 		});
 	}
 
@@ -2858,36 +2901,77 @@ export class AgentSessionRuntimeHost implements SessionRuntimeHost {
 	async inspectSkillImport(
 		input: ClientParams<"skill/import/inspect">,
 	): Promise<ClientResult<"skill/import/inspect">> {
-		const settingsContext = this.draftSettings(input.cwd);
-		if (input.source === "project" && !settingsContext.settingsManager.isProjectTrusted()) {
-			throw new AppServerError("OPERATION_FAILED");
-		}
-		return await inspectSkillImport(
-			{
-				agentDir: this.agentDir,
-				cwd: input.cwd,
-				skills: await this.draftSkills(input.cwd, settingsContext),
-			},
-			input,
-		);
+		return inspectSkillImport(await this.skillFiles(input, true), input);
 	}
 
 	async importSkills(input: ClientParams<"skill/import">): Promise<ClientResult<"skill/import">> {
-		return await this.mutateSkill(async () => {
-			const settingsContext = this.draftSettings(input.cwd);
-			if (input.source === "project" && !settingsContext.settingsManager.isProjectTrusted()) {
-				throw new AppServerError("OPERATION_FAILED", { requestId: input.requestId });
+		return this.mutateSkill(async () => {
+			const context = await this.skillFiles(input, true);
+			await importSkills(context, input);
+			if (context.extensions) {
+				context.extensions.revision++;
+				return context.extensions.listSkills();
 			}
-			await importSkills(
-				{
-					agentDir: this.agentDir,
-					cwd: input.cwd,
-					skills: await this.draftSkills(input.cwd, settingsContext),
-				},
-				input,
-			);
-			return publicSkills(await this.draftSkills(input.cwd, settingsContext));
+			return this.listSkills(input.cwd);
 		});
+	}
+
+	async importWorkExtension(
+		input: ClientParams<"bot/extensions/import">,
+	): Promise<ClientResult<"bot/extensions/import">> {
+		const target = this.bots.extensions(input.botId);
+		const item = input.item;
+		if (item.kind === "skill") {
+			await this.mutateSkill(async () => {
+				await copyWorkSkill(
+					target.skillFileContext(),
+					await this.draftSkills(item.cwd),
+					item.source,
+					item.name,
+					input.requestId,
+				);
+				target.revision++;
+			});
+		} else if (item.kind === "hook") {
+			target.hooks.copyFrom(this.agentDir, item.id, this.bots.workingDirectory(input.botId));
+		} else {
+			const work = this.draftMcpReadContext(item.cwd);
+			const plugin =
+				item.scope === "plugin"
+					? readPluginSnapshot(this.agentDir).mcp.find((entry) => entry.name === item.name)
+					: undefined;
+			const server =
+				item.scope === "plugin"
+					? plugin && resolvePluginMcpSettings(plugin, work.cwd)
+					: mcpDefinitionAtScope(work.settingsManager, item.scope, item.name);
+			if (!server) throw new AppServerError("NOT_FOUND", { requestId: input.requestId });
+			try {
+				await target.mcpCoordinator.mutate({
+					settingsManager: target.settingsManager,
+					cwd: this.bots.workingDirectory(input.botId),
+					scope: "user",
+					changes: [
+						{
+							name: item.name,
+							expectedRevision: null,
+							next: server,
+							credential: copyMcpCredential(
+								this.authStorage,
+								work.cwd,
+								item.scope === "project" ? "project" : "user",
+								item.name,
+								server,
+							),
+						},
+					],
+				});
+			} catch (cause) {
+				if (cause instanceof McpConfigurationConflictError)
+					throw new AppServerError("CONFLICT", { requestId: input.requestId });
+				throw cause;
+			}
+		}
+		return {};
 	}
 
 	private draftMcpReadContext(cwd: string | null) {
@@ -3108,23 +3192,27 @@ export class AgentSessionRuntimeHost implements SessionRuntimeHost {
 			throw new AppServerError("OPERATION_FAILED", { sessionId: ref.summary.sessionId });
 		}
 		try {
-			const runtime = await createAgentSessionRuntime(this.createRuntime, {
+			const binding = manager.getHeader()?.bot;
+			const botExtensions = binding && binding.kind !== "worker" ? this.bots.extensions(binding.botId) : undefined;
+			const initialBotRevision = botExtensions?.revision ?? 0;
+			// Delegated sessions use the same factory as their owner, including after a runtime rebuild.
+			const runtime = await createAgentSessionRuntime((options) => this.createRuntime(options, botExtensions), {
 				cwd: manager.getCwd(),
 				agentDir: this.agentDir,
 				sessionManager: manager,
 			});
 			try {
-				const opened = new OpenedAgentSessionRuntime(
-					runtime,
-					ref,
-					this.agentDir,
-					this.agentCatalog,
-					this.historyCache,
-					this.options.interactions,
-					this.authStorage,
-					this.mcpConfigurationCoordinator,
-					this.options.bots,
-				);
+				const opened = new OpenedAgentSessionRuntime(runtime, ref, {
+					agentDir: this.agentDir,
+					agentCatalog: this.agentCatalog,
+					historyCache: this.historyCache,
+					interactions: this.options.interactions,
+					authStorage: botExtensions?.authStorage ?? this.authStorage,
+					mcpConfiguration: botExtensions?.mcpCoordinator ?? this.mcpConfigurationCoordinator,
+					bots: this.options.bots,
+					botExtensions,
+					initialBotRevision,
+				});
 				await opened.initialize();
 				manager.releaseJournalReadCache();
 				return opened;
