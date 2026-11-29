@@ -189,6 +189,8 @@ describe("PluginMarketplacePanel and Plugins 4th tab", () => {
 
 	function createMockApi(overrides?: Partial<Parameters<typeof PluginsPanel>[0]["api"]>) {
 		return {
+			importBotExtension: vi.fn().mockResolvedValue({}),
+			setBotSkillEnabled: vi.fn().mockResolvedValue({ skills: [] }),
 			listSkills: vi.fn().mockResolvedValue({ skills: [] }),
 			getSkill: vi.fn(),
 			upsertSkill: vi.fn(),

@@ -129,6 +129,7 @@ createRoot(document.getElementById("root")!).render(
 				chatFont: "anthropic-serif",
 				codeFont: "system-sans",
 				contentFontSize: "15px",
+				botShowTabbar: true,
 			}}
 			onClose={() => undefined}
 			onGeneralPreferencesChange={() => undefined}

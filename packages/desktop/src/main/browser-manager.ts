@@ -574,6 +574,12 @@ export class BrowserManager {
 		runtime.syncPresentation(false);
 		this.bind(input.browserId, record);
 		this.emit({ type: "opened", sessionId: input.sessionId, browserId: input.browserId, profileId: input.profileId });
+		if (input.startAtGoogle) {
+			// Loading the home page must not take ownership away from a user or agent navigating the new tab.
+			void this.navigateRecord(record, "https://www.google.com/").catch((cause: Error) => {
+				this.emit({ type: "error", browserId: record.browserId, message: cause.message });
+			});
+		}
 		return structuredClone(record.state);
 	}
 
@@ -1314,7 +1320,12 @@ export class BrowserManager {
 			});
 		};
 		const onBeforeInput = (event: Event, input: Input) => {
-			if (input.type !== "keyDown" || input.isComposing || input.alt || !(input.meta || input.control)) return;
+			if (input.type !== "keyDown" || input.isComposing || input.alt) return;
+			if (input.key === "Escape" && !input.meta && !input.control && !input.shift) {
+				this.emit({ type: "command", browserId, command: "escape" });
+				return;
+			}
+			if (!(input.meta || input.control)) return;
 			let command: DesktopBrowserCommand | null = null;
 			if (input.key.toLowerCase() === "f") command = "find";
 			else if (input.key.toLowerCase() === "p") command = "print";

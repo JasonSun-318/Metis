@@ -54,6 +54,7 @@ export type SessionChatSubmit = (input: ConversationSubmission) => Promise<void>
 // session, not just the projected one.
 export interface SessionChatViewContext {
 	readonly appearance?: WorkMode;
+	readonly hideBotHeader?: boolean;
 	readonly api: MetisDesktopApi;
 	readonly bootstrapped: boolean;
 	readonly composerFormRef: RefObject<HTMLFormElement | null>;
@@ -95,6 +96,7 @@ export interface SessionChatViewProps extends SessionChatViewContext {
 
 export const SessionChatView = memo(function SessionChatView({
 	appearance = "chat",
+	hideBotHeader = false,
 	api,
 	bootstrapped,
 	canonicalComposer,
@@ -739,9 +741,10 @@ export const SessionChatView = memo(function SessionChatView({
 	return (
 		<div className="workspace-body">
 			<div className="conversation-column" data-mode={appearance}>
-				{bot && appearance === "chat" && <BotConversationHeader bot={bot} />}
+				{bot && appearance === "chat" && !hideBotHeader && <BotConversationHeader bot={bot} />}
 				<ImageGenerationContext.Provider value={imageGenerationActions}>
 					<Transcript
+						readBotMessageHistory={api.readBotMessageHistory}
 						bot={bot}
 						interactions={{
 							requests: inlineInteractions,

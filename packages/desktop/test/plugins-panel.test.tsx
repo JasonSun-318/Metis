@@ -8,6 +8,7 @@ import type {
 	SkillDetailView,
 	SkillSourceView,
 } from "@metis/app-protocol";
+import { type BotView, DEFAULT_BOT_APPEARANCE } from "@metis/app-protocol";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -99,6 +100,8 @@ function api() {
 	);
 	const hooks = [sampleHook];
 	return {
+		importBotExtension: vi.fn().mockResolvedValue({}),
+		setBotSkillEnabled: vi.fn().mockResolvedValue({ skills: [] }),
 		listSkills: vi.fn().mockResolvedValue({
 			skills: [...details.values()].map(({ name, description, source }) => ({ name, description, source })),
 		}),
@@ -234,6 +237,7 @@ async function renderPanel(
 	sessionState: SessionSummary["state"] = "idle",
 	onCreateSkillWithMetis = vi.fn().mockResolvedValue(undefined),
 	cwdOrigin: SessionSummary["cwdOrigin"] = "user-selected",
+	botPanel?: { bot: BotView; initialSection: "skills" | "mcp" | "hooks" },
 ) {
 	(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 	const store = new AppStore();
@@ -250,6 +254,7 @@ async function renderPanel(
 		await act(async () =>
 			root.render(
 				<PluginsPanel
+					{...botPanel}
 					api={desktop}
 					onCreateSkillWithMetis={onCreateSkillWithMetis}
 					onSkillsChanged={onSkillsChanged}
@@ -273,6 +278,59 @@ afterEach(() => {
 });
 
 describe("PluginsPanel", () => {
+	it.each(["skills", "mcp", "hooks"] as const)(
+		"opens the private %s catalog while a Work session is running",
+		async (section) => {
+			const bot: BotView = {
+				botId: "bot-a",
+				mainSessionId: "bot-a-session",
+				name: "Assistant",
+				description: "",
+				systemPrompt: "",
+				appearance: DEFAULT_BOT_APPEARANCE,
+				createdAt: "2026-01-01T00:00:00Z",
+				updatedAt: "2026-01-01T00:00:00Z",
+			};
+			const { container, desktop, root } = await renderPanel(
+				api(),
+				true,
+				vi.fn(),
+				"running",
+				undefined,
+				"user-selected",
+				{ bot, initialSection: section },
+			);
+			expect(container.querySelector('[role="tablist"]')).toBeNull();
+			expect(container.querySelector(".bot-plugins-toolbar")).not.toBeNull();
+			expect(container.textContent).not.toContain("All sources");
+			if (section === "hooks") {
+				const filterBtn = button(container, "Hook events");
+				await act(async () => filterBtn.click());
+				await act(async () => button(document.body, "Pre tool use").click());
+				expect(filterBtn.dataset.active).toBe("true");
+				expect(container.querySelector(".bot-plugins-filter-chip")?.textContent).toContain("Pre tool use");
+				await act(async () => container.querySelector<HTMLButtonElement>(".bot-plugins-filter-chip")!.click());
+				expect(filterBtn.dataset.active).toBeUndefined();
+			}
+			if (section === "skills") expect(desktop.listSkills).toHaveBeenCalledWith({ botId: bot.botId });
+			if (section === "mcp") expect(desktop.listMcpServers).toHaveBeenCalledWith({ sessionId: bot.mainSessionId });
+			if (section === "hooks") expect(desktop.listHooks).toHaveBeenCalledWith({ botId: bot.botId });
+			await act(async () => button(container, "Import from Work").click());
+			await flush();
+			const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+			expect(dialog.textContent).toContain("Copy an existing configuration into this Bot.");
+			await act(async () => button(dialog, "Import").click());
+			expect(desktop.importBotExtension).toHaveBeenCalledWith({
+				botId: bot.botId,
+				requestId: expect.any(String),
+				item: expect.objectContaining({
+					kind: section === "skills" ? "skill" : section === "mcp" ? "mcp" : "hook",
+				}),
+			});
+			await act(async () => root.unmount());
+		},
+	);
+
 	it("navigates through the approved Skill and MCP list/detail sequence", async () => {
 		const { container, desktop, root } = await renderPanel();
 		expect(container.querySelector(".plugins-catalog-page")).not.toBeNull();

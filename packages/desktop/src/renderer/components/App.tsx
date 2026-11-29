@@ -1,15 +1,17 @@
-import type {
-	BotView,
-	InteractionResponseInput,
-	ModelOptionView,
-	ModelSettingsView,
-	PermissionPresetView,
-	PlanView,
-	ScheduleTaskView,
-	SessionDeliveredFileView,
-	SessionSummary,
-	SkillSummaryView,
-	ThinkingSelectionView,
+import {
+	type BotGroupView,
+	type BotView,
+	type InteractionResponseInput,
+	MAX_BOT_GROUP_MEMBERS,
+	type ModelOptionView,
+	type ModelSettingsView,
+	type PermissionPresetView,
+	type PlanView,
+	type ScheduleTaskView,
+	type SessionDeliveredFileView,
+	type SessionSummary,
+	type SkillSummaryView,
+	type ThinkingSelectionView,
 } from "@metis/app-protocol";
 import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -19,22 +21,30 @@ import type { ConversationSubmission } from "../composer-submission.ts";
 import type { AgentConversationTarget } from "../conversation-target.ts";
 import { useAppStore } from "../hooks/use-app-store.ts";
 import { useAppearancePreferences } from "../hooks/use-appearance-preferences.ts";
+import { useBotGroups } from "../hooks/use-bot-groups.ts";
 import { useDesktopUpdate } from "../hooks/use-desktop-update.ts";
 import { useScheduleStore } from "../hooks/use-schedule-store.ts";
 import { useSessionWorkspace } from "../hooks/use-session-workspace.ts";
-import { ArrowLeft, ArrowRight, Plus, SidebarSimple } from "../icons.tsx";
+import { localeForIntl } from "../i18n.ts";
+import { ArrowLeft, ArrowRight, Globe, Plus, SidebarSimple } from "../icons.tsx";
+import { MODAL_SELECTOR } from "../modal-presence.ts";
 import { animateNewTaskComposer } from "../new-task-composer-transition.ts";
 import { useProfileIdentity } from "../profile-identity.ts";
 import type { ProjectSessionGroup } from "../session-groups.ts";
-import { firstInteractionForSession } from "../session-view-utils.ts";
+import { botMessageTime, firstInteractionForSession, taskTitle } from "../session-view-utils.ts";
 import { type NewTaskDraft, SessionWorkspaceWorkflow, sessionProjectKey } from "../session-workspace-workflow.ts";
 import type { AppStore, AppStoreSnapshot } from "../store/app-store.ts";
 import { ScheduleStore } from "../store/schedule-store.ts";
+import { sidebarSessions } from "../store/session-grouping.ts";
 import { iconSize } from "../ui/icon-size.ts";
 import type { WorkMode } from "../work-mode.ts";
 import { sessionBelongsToSpace, type WorkspaceSpace } from "../workspace-space.ts";
 import { BotCreateDialog, type BotCreateSubmission } from "./BotCreateDialog.tsx";
 import { BotDirectoryContext, type BotDirectoryContextValue, useBotProfiles } from "./BotDirectoryContext.tsx";
+import { BotGlobalSearchDialog } from "./BotGlobalSearchDialog.tsx";
+import { BotGroupAvatar } from "./BotGroupAvatar.tsx";
+import { BotGroupWorkspace } from "./BotGroupChat.tsx";
+import { BotGroupDialog } from "./BotGroupDialog.tsx";
 import { BotIdentityAvatar } from "./BotIdentityAvatar.tsx";
 import type { BotSidebarPage } from "./BotSidebar.tsx";
 import { CodeProjectSetup } from "./CodeProjectSetup.tsx";
@@ -77,6 +87,7 @@ interface AppProps {
 
 type WindowsNavigationLocation =
 	| { readonly view: "settings" }
+	| { readonly view: "group"; readonly groupId: string }
 	| { readonly view: "tasks"; readonly space: WorkspaceSpace; readonly sessionId: string | null }
 	| { readonly view: "skills"; readonly section: "skills" | "mcp" }
 	| { readonly view: "schedules"; readonly taskId: string | null };
@@ -195,6 +206,8 @@ export function App({ api, store, startupWarnings }: AppProps) {
 	const draftBusy = workspaceState.draftBusy;
 	const [destination, setDestination] = useState<SidebarDestination>("tasks");
 	const [botCreateOpen, setBotCreateOpen] = useState(false);
+	const [groupId, setGroupId] = useState<string | null>(null);
+	const [groupDialog, setGroupDialog] = useState<"create" | "add" | null>(null);
 	const [botSidebarPage, setBotSidebarPage] = useState<BotSidebarPage>("overview");
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [imageGenerationSettingsFocus, setImageGenerationSettingsFocus] = useState(false);
@@ -266,6 +279,7 @@ export function App({ api, store, startupWarnings }: AppProps) {
 	const [fullscreen, setFullscreen] = useState(false);
 	const currentNavigationLocation = useMemo<WindowsNavigationLocation>(() => {
 		if (settingsOpen) return { view: "settings" };
+		if (destination === "group" && groupId) return { view: "group", groupId };
 		if (destination === "skills") return { view: "skills", section: pluginSection };
 		if (destination === "schedules") return { view: "schedules", taskId: selectedScheduleTaskId };
 		const active = state.activeSessionId ? state.sessionsById.get(state.activeSessionId) : undefined;
@@ -279,6 +293,7 @@ export function App({ api, store, startupWarnings }: AppProps) {
 		};
 	}, [
 		destination,
+		groupId,
 		newTaskDraft,
 		pluginSection,
 		selectedScheduleTaskId,
@@ -318,6 +333,7 @@ export function App({ api, store, startupWarnings }: AppProps) {
 	const modelSettingsGeneration = useRef(0);
 	const handlePreviewDeliveredFile = useCallback(
 		(sessionId: string, file: SessionDeliveredFileView, rootSessionId?: string) => {
+			if (space === "bot") setBotSidebarPage("preview");
 			setPreviewRequest({
 				source: "delivered",
 				sessionId,
@@ -326,7 +342,7 @@ export function App({ api, store, startupWarnings }: AppProps) {
 				name: file.name,
 			});
 		},
-		[],
+		[space],
 	);
 	const updateSessionSidebarWidth = useCallback((width: number, persist = true) => {
 		const clamped = clampSessionSidebarWidth(width);
@@ -519,6 +535,26 @@ export function App({ api, store, startupWarnings }: AppProps) {
 		state.supervisor.state === "ready" ? state.supervisor.serverEpoch : null,
 		reportError,
 	);
+	const groupEpoch = space === "bot" && state.supervisor.state === "ready" ? state.supervisor.serverEpoch : null;
+	const { groups, merge: mergeGroups } = useBotGroups(api, groupEpoch, reportError);
+	const selectedGroup = groups.find((group) => group.groupId === groupId);
+	const openGroup = useCallback(
+		(id: string) => {
+			if (destination === "group" && groupId === id) return;
+			rememberCurrentNavigation();
+			cancelHomeTransition();
+			setGroupId(id);
+			setDestination("group");
+		},
+		[cancelHomeTransition, destination, groupId, rememberCurrentNavigation],
+	);
+	const openGroupRef = useRef(openGroup);
+	openGroupRef.current = openGroup;
+	const openGroupStable = useCallback((id: string) => openGroupRef.current(id), []);
+	const savedGroup = (group: BotGroupView) => {
+		mergeGroups([group]);
+		openGroup(group.groupId);
+	};
 	workspaceEventObserver.current = (event) => {
 		if (event.type === "close-tab") {
 			setCloseTabRequest((request) => request + 1);
@@ -535,6 +571,7 @@ export function App({ api, store, startupWarnings }: AppProps) {
 		if (event.type !== "app-server" || "id" in event.envelope) return;
 		for (const change of event.envelope.params.events) {
 			if (change.type === "bot/updated") mergeBots([change.bot]);
+			if (change.type === "bot/group/changed") mergeGroups([change.group]);
 		}
 		scheduleStore.applyBatch(event.envelope.params);
 		if (scheduleStore.getSnapshot().syncStatus === "resnapshot_required") void requestScheduleSnapshot(true);
@@ -602,6 +639,12 @@ export function App({ api, store, startupWarnings }: AppProps) {
 							requestChatFocus(null);
 						}
 					}
+					return;
+				}
+				if (target.view === "group") {
+					await workspaceWorkflow.selectSpace("bot");
+					setGroupId(target.groupId);
+					setDestination("group");
 					return;
 				}
 				if (target.view === "skills") {
@@ -1160,7 +1203,9 @@ export function App({ api, store, startupWarnings }: AppProps) {
 	const inlineInteractionKey = state.interactionOrder
 		.flatMap((interactionId) => {
 			const interaction = state.interactionsById.get(interactionId);
-			return interaction && (interaction.kind === "ask_user" || interaction.kind === "session_permission_approval")
+			return interaction &&
+				!interaction.botGroup &&
+				(interaction.kind === "ask_user" || interaction.kind === "session_permission_approval")
 				? [`${interaction.interactionId}\n${interaction.actorSessionId ?? interaction.sessionId}`]
 				: [];
 		})
@@ -1175,6 +1220,21 @@ export function App({ api, store, startupWarnings }: AppProps) {
 					}),
 		[inlineInteractionKey],
 	);
+	const groupInteractions = state.interactionOrder.flatMap((id) => {
+		const item = state.interactionsById.get(id);
+		return item?.botGroup && (item.kind === "ask_user" || item.kind === "session_permission_approval")
+			? [{ item, ...item.botGroup }]
+			: [];
+	});
+	const groupPendingKey = groupInteractions
+		.map((request) => request.groupId)
+		.sort()
+		.join("\n");
+	const groupPendingIds = useMemo(
+		() => new Set(groupPendingKey ? groupPendingKey.split("\n") : []),
+		[groupPendingKey],
+	);
+	const groupInteraction = groupInteractions.find((item) => item.groupId === groupId);
 	const chatPaneSessions = new Set(chatPaneSessionIds);
 	const globalInteraction = state.interactionOrder
 		.map((interactionId) => state.interactionsById.get(interactionId))
@@ -1182,7 +1242,9 @@ export function App({ api, store, startupWarnings }: AppProps) {
 			(interaction) =>
 				interaction !== undefined &&
 				((interaction.kind !== "ask_user" && interaction.kind !== "session_permission_approval") ||
-					(interaction.actorSessionId !== undefined && interaction.actorSessionId !== interaction.sessionId)) &&
+					(!interaction.botGroup &&
+						interaction.actorSessionId !== undefined &&
+						interaction.actorSessionId !== interaction.sessionId)) &&
 				!chatPaneSessions.has(interaction.actorSessionId ?? interaction.sessionId),
 		);
 	const visibleNotifications = state.notifications.filter(
@@ -1441,11 +1503,21 @@ export function App({ api, store, startupWarnings }: AppProps) {
 			}
 		/>
 	) : undefined;
-	const openMcpManagement = useCallback(() => {
-		rememberCurrentNavigation();
-		setPluginSection("mcp");
-		setDestination("skills");
-	}, [rememberCurrentNavigation]);
+	const openExtensionManagement = useCallback(
+		(section: "skills" | "mcp") => {
+			if (space === "bot") {
+				setBotSidebarPage(section);
+				setToolsSidebar(true);
+				return;
+			}
+			if (currentNavigationLocation.view !== "skills" || currentNavigationLocation.section !== section)
+				rememberCurrentNavigation();
+			setPluginSection(section);
+			setDestination("skills");
+		},
+		[space, currentNavigationLocation, rememberCurrentNavigation, setToolsSidebar],
+	);
+	const openMcpManagement = useCallback(() => openExtensionManagement("mcp"), [openExtensionManagement]);
 	const pickAttachmentFiles = useCallback(async () => {
 		try {
 			return await api.selectAttachmentFiles();
@@ -1502,13 +1574,7 @@ export function App({ api, store, startupWarnings }: AppProps) {
 				.filter((task): task is ScheduleTaskView => task !== undefined),
 		[scheduleState.taskOrder, scheduleState.tasksById],
 	);
-	const openSkillsDestination = useCallback(() => {
-		if (currentNavigationLocation.view !== "skills" || currentNavigationLocation.section !== "skills") {
-			rememberCurrentNavigation();
-		}
-		setPluginSection("skills");
-		setDestination("skills");
-	}, [currentNavigationLocation, rememberCurrentNavigation]);
+	const openSkillsDestination = useCallback(() => openExtensionManagement("skills"), [openExtensionManagement]);
 	const openSchedulesDestination = useCallback(() => {
 		if (currentNavigationLocation.view !== "schedules" || currentNavigationLocation.taskId !== null) {
 			rememberCurrentNavigation();
@@ -1516,6 +1582,40 @@ export function App({ api, store, startupWarnings }: AppProps) {
 		setDestination("schedules");
 		setSelectedScheduleTaskId(null);
 	}, [currentNavigationLocation, rememberCurrentNavigation]);
+	const openCreateGroup = useCallback(() => setGroupDialog("create"), []);
+	const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+	const openGlobalSearch = useCallback(() => setGlobalSearchOpen(true), []);
+	const sidebarBotGroups = useMemo(
+		() => ({
+			items: groups,
+			pending: groupPendingIds,
+			selected: groupId,
+			onSelect: openGroupStable,
+			onCreate: openCreateGroup,
+		}),
+		[groupId, groupPendingIds, groups, openCreateGroup, openGroupStable],
+	);
+	const globalSearchSessions = useMemo(
+		() =>
+			globalSearchOpen
+				? sidebarSessions(sidebarState).filter(
+						(session) => session.scheduled === undefined && sessionBelongsToSpace(session, space),
+					)
+				: [],
+		[globalSearchOpen, sidebarState, space],
+	);
+	useEffect(() => {
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.defaultPrevented) return;
+			if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+			if (event.key.toLowerCase() !== "k") return;
+			if (!globalSearchOpen && document.querySelector(MODAL_SELECTOR)) return;
+			event.preventDefault();
+			setGlobalSearchOpen((open) => !open);
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [globalSearchOpen]);
 	const openBotCreator = useCallback(() => setBotCreateOpen(true), []);
 	const openBotMain = useCallback(
 		async (bot: BotView) => {
@@ -1658,11 +1758,14 @@ export function App({ api, store, startupWarnings }: AppProps) {
 		else showSessionSidebar();
 	};
 
+	const botSingleHeader = space === "bot" && !generalPreferences.botShowTabbar;
+
 	// Shared context handed to every visible SessionChatView. Kept referentially
 	// stable so memoized chat views only re-render on their own bucket changes.
 	const chatView = useMemo<SessionChatViewContext>(
 		() => ({
 			appearance: space === "bot" ? "chat" : mode,
+			hideBotHeader: botSingleHeader,
 			api,
 			bootstrapped,
 			composerFormRef: conversationComposerFormRef,
@@ -1692,6 +1795,7 @@ export function App({ api, store, startupWarnings }: AppProps) {
 		[
 			api,
 			bootstrapped,
+			botSingleHeader,
 			mode,
 			space,
 			changeModel,
@@ -1717,12 +1821,37 @@ export function App({ api, store, startupWarnings }: AppProps) {
 		],
 	);
 
+	const quickPickBots = useMemo(() => [...botsById.values()].slice(0, 4), [botsById]);
 	const botHome =
 		space === "bot" ? (
 			<div className="workspace-empty bot-space-empty">
-				<BotIdentityAvatar paused size={64} />
+				<div className="bot-space-empty-avatar">
+					<BotIdentityAvatar paused={reducedMotion} size={76} />
+				</div>
 				<strong>{t("Your bots")}</strong>
 				<p>{t("Choose a bot or create a new one to start chatting.")}</p>
+				{quickPickBots.length > 0 ? (
+					<div className="bot-space-empty-bots">
+						{quickPickBots.map((bot) => (
+							<button
+								className="bot-space-empty-bot-chip"
+								disabled={!serverReady}
+								key={bot.botId}
+								onClick={() => void openVisibleSession(bot.mainSessionId)}
+								type="button"
+							>
+								<BotIdentityAvatar bot={bot} paused size={22} />
+								<span>{bot.name}</span>
+							</button>
+						))}
+					</div>
+				) : (
+					<div className="bot-space-empty-hints" aria-hidden="true">
+						<span>{t("Dedicated memory")}</span>
+						<span>{t("Own browser")}</span>
+						<span>{t("Bot collaboration")}</span>
+					</div>
+				)}
 				<button className="button-primary" disabled={!serverReady} onClick={openBotCreator} type="button">
 					<Plus aria-hidden="true" size={iconSize.md} />
 					{t("New bot")}
@@ -1801,9 +1930,34 @@ export function App({ api, store, startupWarnings }: AppProps) {
 	// single in-workspace row below.
 	const isWindows = api.platform === "win32";
 	const winTitlebarSidebarOffset = isCollapsed ? 0 : sessionSidebarWidth;
+	const activeSingleHeaderBot =
+		botSingleHeader && destination === "tasks" && visibleActiveSession?.bot?.kind === "main"
+			? botsById.get(visibleActiveSession.bot.botId)
+			: undefined;
+	const activeSingleHeaderGroup = botSingleHeader && destination === "group" ? selectedGroup : undefined;
+	const activeSingleHeaderGroupCanAdd = Boolean(
+		activeSingleHeaderGroup &&
+			activeSingleHeaderGroup.memberIds.length < botsById.size &&
+			activeSingleHeaderGroup.memberIds.length < MAX_BOT_GROUP_MEMBERS,
+	);
+	const botBrowserActive = Boolean(
+		activeSingleHeaderBot &&
+			toolsSidebarAvailable &&
+			toolsSidebarOpen &&
+			!toolsSidebarClosing &&
+			botSidebarPage === "browser",
+	);
+	const toggleBotBrowserPreview = () => {
+		if (botBrowserActive) {
+			setToolsSidebar(false);
+		} else {
+			setBotSidebarPage("browser");
+			setToolsSidebar(true);
+		}
+	};
 	const titlebar = (
 		<header
-			className={`workspace-titlebar${isWindows ? " windows-titlebar-row" : ""}${isWindows && isCollapsed ? " is-sidebar-collapsed" : ""}`}
+			className={`workspace-titlebar${botSingleHeader ? " is-bot-single-header" : ""}${isWindows ? " windows-titlebar-row" : ""}${isWindows && isCollapsed ? " is-sidebar-collapsed" : ""}`}
 			data-active-session-id={visibleActiveSession?.sessionId}
 			style={
 				isWindows ? ({ "--windows-sidebar-offset": `${winTitlebarSidebarOffset}px` } as CSSProperties) : undefined
@@ -1812,7 +1966,62 @@ export function App({ api, store, startupWarnings }: AppProps) {
 			{!isWindows && (
 				<SessionsSidebarToggle onToggle={toggleSessionsSidebar} open={!isCollapsed} size={iconSize.xl} />
 			)}
-			<div className="workspace-titlebar-tabs" ref={setTitlebarTabsSlot} style={{ right: toolsTitlebarReserved }} />
+			<div
+				className="workspace-titlebar-tabs"
+				hidden={botSingleHeader}
+				ref={setTitlebarTabsSlot}
+				style={{ right: toolsTitlebarReserved }}
+			/>
+			{botSingleHeader && (
+				<div className="bot-single-titlebar" style={{ right: toolsTitlebarReserved }}>
+					{activeSingleHeaderBot ? (
+						<button
+							aria-label={t("Open {{name}} bot profile", { name: activeSingleHeaderBot.name })}
+							className="bot-single-titlebar-identity"
+							onClick={openBotProfile}
+							title={t("Bot profile")}
+							type="button"
+						>
+							<BotIdentityAvatar bot={activeSingleHeaderBot} size={24} />
+							<span className="bot-single-titlebar-copy">
+								<strong>{activeSingleHeaderBot.name}</strong>
+							</span>
+						</button>
+					) : activeSingleHeaderGroup ? (
+						<div className="bot-single-titlebar-group">
+							<BotGroupAvatar bots={botsById} group={activeSingleHeaderGroup} size={24} />
+							<span className="bot-single-titlebar-copy">
+								<strong>{activeSingleHeaderGroup.name}</strong>
+								<small>
+									{activeSingleHeaderGroup.memberIds.map((id) => botsById.get(id)?.name ?? id).join(" · ")}
+								</small>
+							</span>
+						</div>
+					) : (
+						<span className="bot-single-titlebar-placeholder">{t("Bot")}</span>
+					)}
+					<div className="bot-single-titlebar-actions">
+						{activeSingleHeaderGroupCanAdd && (
+							<button className="bot-single-titlebar-action" onClick={() => setGroupDialog("add")} type="button">
+								<Plus aria-hidden="true" size={iconSize.sm} />
+								<span>{t("Add members")}</span>
+							</button>
+						)}
+						{activeSingleHeaderBot && toolsSidebarAvailable && (
+							<button
+								aria-label={t("Browser")}
+								aria-pressed={botBrowserActive}
+								className={`bot-single-titlebar-icon${botBrowserActive ? " is-active" : ""}`}
+								onClick={toggleBotBrowserPreview}
+								title={t("Browser")}
+								type="button"
+							>
+								<Globe aria-hidden="true" size={iconSize.md} />
+							</button>
+						)}
+					</div>
+				</div>
+			)}
 			{toolsSidebarAvailable && (
 				<div
 					className={`workspace-titlebar-tools${toolsSidebarOpen ? " is-open" : ""}${toolsSidebarClosing ? " is-closing" : ""}`}
@@ -1887,6 +2096,8 @@ export function App({ api, store, startupWarnings }: AppProps) {
 								checkingUpdate={desktopUpdate.checking}
 								onSkills={openSkillsDestination}
 								onCreateBot={openBotCreator}
+								onOpenGlobalSearch={openGlobalSearch}
+								botGroups={sidebarBotGroups}
 								onSchedules={openSchedulesDestination}
 								onOpenSchedule={openSchedule}
 								onWidthChange={updateSessionSidebarWidth}
@@ -1984,6 +2195,23 @@ export function App({ api, store, startupWarnings }: AppProps) {
 									store={scheduleStore}
 								/>
 							) : null}
+							{bootstrapped && (
+								<BotGroupWorkspace
+									api={api}
+									group={destination === "group" ? selectedGroup : undefined}
+									bots={botsById}
+									epoch={groupEpoch}
+									hideHeader={botSingleHeader}
+									onAdd={() => setGroupDialog("add")}
+								>
+									{groupInteraction && (
+										<article className="bot-group-message" key={groupInteraction.item.interactionId}>
+											<strong>{botsById.get(groupInteraction.botId)?.name ?? t("Bot")}</strong>
+											<InteractionHost interaction={groupInteraction.item} onRespond={respond} />
+										</article>
+									)}
+								</BotGroupWorkspace>
+							)}
 							{bootstrapped ? (
 								<SessionWorkspaceView
 									agentFocusRequest={agentFocusRequest}
@@ -2002,6 +2230,7 @@ export function App({ api, store, startupWarnings }: AppProps) {
 									cleanupSessionIds={toolCleanupSessionIds}
 									closeTabRequest={closeTabRequest}
 									mode={space === "bot" ? "chat" : mode}
+									space={space}
 									onActivateSession={activateBrowserSession}
 									onChatSession={focusWorkspaceSession}
 									onCleanupSessionIdsHandled={handleToolCleanupHandled}
@@ -2025,8 +2254,21 @@ export function App({ api, store, startupWarnings }: AppProps) {
 									store={store}
 									theme={resolvedTheme}
 									titlebarTabsSlot={titlebarTabsSlot}
+									hideTabbar={botSingleHeader}
 									titlebarToolsSlot={toolsSidebarAvailable ? titlebarToolsSlot : null}
 									botSidebarPage={botSidebarPage}
+									renderBotExtensions={(bot, page) => (
+										<PluginsPanel
+											key={bot.botId + page}
+											api={api}
+											bot={bot}
+											initialSection={page}
+											onSkillsChanged={() => setSkillCatalogEpoch((value) => value + 1)}
+											preferences={projectPreferences}
+											serverReady={serverReady}
+											state={state}
+										/>
+									)}
 									onBotSidebarPageChange={setBotSidebarPage}
 									toolsSidebarOpen={toolsSidebarAvailable && toolsSidebarOpen}
 									toolsSidebarClosing={toolsSidebarAvailable && toolsSidebarClosing}
@@ -2058,6 +2300,28 @@ export function App({ api, store, startupWarnings }: AppProps) {
 							}
 						/>
 					</div>
+					{(groupDialog === "create" || (groupDialog === "add" && selectedGroup !== undefined)) && (
+						<BotGroupDialog
+							api={api}
+							bots={botsById}
+							group={groupDialog === "add" ? selectedGroup : undefined}
+							onSaved={savedGroup}
+							onClose={() => setGroupDialog(null)}
+						/>
+					)}
+					{globalSearchOpen && (
+						<BotGlobalSearchDialog
+							bots={botsById}
+							formatTime={(value) => botMessageTime(value, localeForIntl(i18n.resolvedLanguage))}
+							groups={space === "bot" ? groups : []}
+							onClose={() => setGlobalSearchOpen(false)}
+							onOpenGroup={openGroupStable}
+							onOpenSession={(sessionId) => void openVisibleSession(sessionId)}
+							scope={space}
+							sessions={globalSearchSessions}
+							sessionTitle={(session) => taskTitle(session, localeForIntl(i18n.resolvedLanguage), t("Task"))}
+						/>
+					)}
 					{botCreateOpen && <BotCreateDialog onClose={() => setBotCreateOpen(false)} onCreate={createBot} />}
 					{settingsOpen ? (
 						<SettingsDialog

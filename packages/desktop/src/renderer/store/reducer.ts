@@ -478,6 +478,7 @@ export function eventSessionId(event: DomainEvent): string | undefined {
 			return event.sessionId;
 		case "interaction/notify":
 			return event.sessionId;
+		case "bot/group/changed":
 		case "bot/updated":
 		case "project/invalidated":
 		case "server/state":
@@ -535,6 +536,7 @@ function applyEvent(state: MutableProjectionState, session: MutableSessionProjec
 			session!.process = structuredClone(event.process);
 			return;
 		case "server/state":
+		case "bot/group/changed":
 		case "bot/updated":
 			return;
 		case "interaction/notify":

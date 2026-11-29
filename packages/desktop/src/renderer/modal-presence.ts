@@ -1,22 +1,16 @@
-import { useSyncExternalStore } from "react";
+import { type RefObject, useSyncExternalStore } from "react";
 
-const MODAL_SELECTOR = '[aria-modal="true"], dialog[open]';
+export const MODAL_SELECTOR = '[aria-modal="true"], dialog[open]';
 const listeners = new Set<() => void>();
 let observer: MutationObserver | null = null;
-let current = false;
-
-function readModalPresence(): boolean {
-	return document.querySelector(MODAL_SELECTOR) !== null;
-}
+let modals: NodeListOf<Element> | null = null;
 
 function nodeContainsModal(node: Node): boolean {
 	return node instanceof Element && (node.matches(MODAL_SELECTOR) || node.querySelector(MODAL_SELECTOR) !== null);
 }
 
 function refreshModalPresence(): void {
-	const next = readModalPresence();
-	if (next === current) return;
-	current = next;
+	modals = document.querySelectorAll(MODAL_SELECTOR);
 	for (const listener of listeners) listener();
 }
 
@@ -32,7 +26,7 @@ function mutationCanChangeModalPresence(records: readonly MutationRecord[]): boo
 function subscribe(listener: () => void): () => void {
 	listeners.add(listener);
 	if (listeners.size === 1) {
-		current = readModalPresence();
+		refreshModalPresence();
 		observer = new MutationObserver((records) => {
 			if (mutationCanChangeModalPresence(records)) refreshModalPresence();
 		});
@@ -48,14 +42,19 @@ function subscribe(listener: () => void): () => void {
 		if (listeners.size > 0) return;
 		observer?.disconnect();
 		observer = null;
+		modals = null;
 	};
 }
 
-function snapshot(): boolean {
-	if (!observer) current = readModalPresence();
-	return current;
-}
-
-export function useModalPresence(): boolean {
-	return useSyncExternalStore(subscribe, snapshot, () => false);
+export function useCoveringModal(anchor: RefObject<HTMLElement | null>): boolean {
+	return useSyncExternalStore(
+		subscribe,
+		() => {
+			for (const modal of Array.from(modals ?? document.querySelectorAll(MODAL_SELECTOR))) {
+				if (!modal.contains(anchor.current)) return true;
+			}
+			return false;
+		},
+		() => false,
+	);
 }

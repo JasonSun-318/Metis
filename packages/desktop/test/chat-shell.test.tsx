@@ -380,6 +380,7 @@ function createHarness(
 			order.push("list");
 			return { sessions, nextAfterSessionId: null };
 		}),
+		listBotGroups: vi.fn(async () => ({ groups: [] })),
 		listBots: vi.fn(async () => ({ bots })),
 		createBot: vi.fn(async (input) => {
 			const existing = bots.find((bot) => bot.botId === input.requestId);
@@ -438,6 +439,7 @@ function createHarness(
 				{ name: "project-helper", description: "Inspect this project", source: "project" },
 			],
 		}),
+		listHooks: vi.fn().mockResolvedValue({ hooks: [], loadErrors: [] }),
 		listMcpServers: vi.fn(async () => ({
 			servers: mcpLists[Math.min(mcpListIndex++, mcpLists.length - 1)] ?? [],
 		})),
@@ -1612,10 +1614,8 @@ describe("Chat desktop shell", () => {
 			expect(container.querySelector(".new-task-button")).toBeNull();
 			expect(container.querySelector(".session-sidebar .sidebar-nav-button")).toBeNull();
 			expect(container.querySelector(".bot-space-empty")).not.toBeNull();
-			const newBotButton = button(container, "New bot");
-			expect(newBotButton.closest(".session-section")?.textContent).toContain("Bots");
-			expect(container.querySelector(".new-bot-button")).toBeNull();
-			await act(async () => newBotButton.click());
+			await act(async () => button(container, "Create").click());
+			await act(async () => button(document.body, "New assistant").click());
 			expect(container.querySelectorAll(".bot-create-dialog input")).toHaveLength(1);
 			expect(container.querySelectorAll(".bot-create-dialog textarea")).toHaveLength(0);
 			await act(async () =>
@@ -1643,12 +1643,24 @@ describe("Chat desktop shell", () => {
 			expect(row?.querySelector(".bot-session-avatar")).not.toBeNull();
 			expect(row?.textContent).toContain("Shell Bot");
 			expect(row?.querySelector(".bot-session-preview")?.textContent).toBe("No messages yet.");
-			expect(row?.closest(".session-section")).toBe(newBotButton.closest(".session-section"));
+			expect(row?.closest(".session-section")?.textContent).toContain("Bots");
 			await act(async () => button(container, "Open Shell Bot bot profile").click());
 			const panel = container.querySelector<HTMLElement>(".tool-sidebar .bot-profile-panel");
 			expect(panel).not.toBeNull();
 			expect(container.querySelectorAll(".bot-profile-panel")).toHaveLength(1);
 			expect(panel?.querySelector(".bot-profile-heading")).toBeNull();
+			for (const label of ["Skill", "MCP", "Hook"]) expect(button(panel!, label)).toBeDefined();
+			await act(async () => button(panel!, "Hook").click());
+			expect(api.listHooks).toHaveBeenCalledWith({ botId: created.bot.botId });
+			await act(async () => button(container, "Add to message").click());
+			await act(async () => button(container.querySelector<HTMLElement>(".composer-add-menu")!, "MCP").click());
+			await act(async () =>
+				button(container.querySelector<HTMLElement>(".composer-mcp-menu")!, "Manage MCP").click(),
+			);
+			await flush();
+			expect(panel?.querySelector('[aria-label="Search MCP servers"]')).not.toBeNull();
+			expect(api.listMcpServers).toHaveBeenCalledWith({ sessionId: created.bot.mainSessionId });
+			await act(async () => button(container, "Back to Bot profile").click());
 			expect(container.querySelector(".workspace-titlebar-tools-slot .bot-profile-heading")).not.toBeNull();
 			expect(container.querySelectorAll('.bot-profile-panel [aria-label="Close"]')).toHaveLength(0);
 			expect(container.querySelectorAll(".details-sidebar-toggle")).toHaveLength(1);
@@ -1679,7 +1691,10 @@ describe("Chat desktop shell", () => {
 			await act(async () => button(container, "Back to Bot profile").click());
 			await act(async () => button(panel!, "Browser").click());
 			expect(panel?.getAttribute("data-page")).toBe("browser");
-			expect(container.querySelector(".tool-sidebar-body")?.hasAttribute("hidden")).toBe(false);
+			expect(container.querySelector(".tool-sidebar-body")?.hasAttribute("hidden")).toBe(true);
+			expect(panel?.querySelector(".bot-browser-preview")).not.toBeNull();
+			await act(async () => button(container, "Back to Bot profile").click());
+			expect(panel?.getAttribute("data-page")).toBe("overview");
 			await act(async () => button(container, "Work").click());
 			await flush();
 			await act(async () => button(container, "Chat project task").click());
@@ -1689,8 +1704,7 @@ describe("Chat desktop shell", () => {
 			await act(async () => button(container, "Bot").click());
 			await flush();
 			const restoredPanel = container.querySelector<HTMLElement>(".tool-sidebar .bot-profile-panel");
-			expect(restoredPanel).not.toBeNull();
-			await act(async () => button(container, "Back to Bot profile").click());
+			expect(restoredPanel?.getAttribute("data-page")).toBe("overview");
 			expect(restoredPanel?.textContent).toContain("Product Bot");
 			await act(async () => button(container, "Work").click());
 			await flush();
@@ -1702,9 +1716,71 @@ describe("Chat desktop shell", () => {
 			expect(container.querySelector(".bot-session-row")?.textContent).toContain("Product Bot");
 			expect(container.querySelector(".bot-conversation-header")?.textContent).toContain("Product Bot");
 			expect(localStorage.getItem("metis.work-mode.v1")).toBe("chat");
+			// Bot mode tabbar and search stay scoped to Bots without mixing Work conversations.
+			expect(container.querySelector(".workspace-titlebar-tabs")?.textContent).toContain("Product Bot");
+			expect(container.querySelector(".workspace-titlebar-tabs")?.textContent).not.toContain("Chat project task");
+			await act(async () => button(container, "Search conversations").click());
+			const globalSearch = document.body.querySelector<HTMLInputElement>(".bot-global-search-input input")!;
+			await act(async () => changeInput(globalSearch, "Chat project task"));
+			expect(document.body.querySelectorAll('[role="option"]')).toHaveLength(0);
+			await act(async () => changeInput(globalSearch, "Product Bot"));
+			expect(document.body.querySelectorAll('[role="option"]')).toHaveLength(1);
+			await act(async () =>
+				globalSearch.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+			);
+			await flush();
+			expect(store.getSnapshot().activeSessionId).toBe(created.bot.mainSessionId);
+			expect(button(container, "Bot").getAttribute("aria-pressed")).toBe("true");
 		} finally {
 			await act(async () => root.unmount());
 			saveProfileIdentity(DEFAULT_PROFILE_IDENTITY);
+		}
+	});
+
+	it("opens Cmd/Ctrl+K global search when the sidebar is collapsed and ignores it behind SettingsDialog", async () => {
+		(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+		const { api } = createHarness();
+		const container = document.createElement("div");
+		document.body.append(container);
+		const root = createRoot(container);
+		try {
+			await act(async () => root.render(<App api={api} store={new AppStore()} />));
+			await flush();
+
+			// Open SettingsDialog (uses .settings-dialog[aria-modal="true"]): Cmd+K must NOT open above it.
+			await act(async () => {
+				button(container, "Metis User").click();
+			});
+			await act(async () => {
+				button(container, "Settings").click();
+			});
+			await flush();
+			expect(document.body.querySelector('.settings-dialog[aria-modal="true"]')).not.toBeNull();
+			await act(async () => {
+				window.dispatchEvent(
+					new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }),
+				);
+			});
+			expect(document.body.querySelector(".bot-global-search-dialog")).toBeNull();
+
+			// Close SettingsDialog, collapse the left sidebar, and verify Cmd+K still opens global search.
+			await act(async () => {
+				document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+			});
+			await flush();
+			expect(document.body.querySelector('.settings-dialog[aria-modal="true"]')).toBeNull();
+			await act(async () => {
+				button(container, "Hide sessions sidebar").click();
+			});
+			await flush();
+			await act(async () => {
+				window.dispatchEvent(
+					new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }),
+				);
+			});
+			expect(document.body.querySelector(".bot-global-search-dialog")).not.toBeNull();
+		} finally {
+			await act(async () => root.unmount());
 		}
 	});
 

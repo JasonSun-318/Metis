@@ -3,6 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BotBrowserPreview } from "../src/renderer/components/BotBrowserPreview.tsx";
 import { BrowserPanel } from "../src/renderer/components/BrowserPanel.tsx";
 import { setLocale } from "../src/renderer/i18n.ts";
 import {
@@ -90,9 +91,49 @@ afterEach(async () => {
 });
 
 describe("BrowserPanel agent control", () => {
-	it("hides the native page for every global modal and restores it afterward", async () => {
+	it("only displays a captured Bot preview for the page that produced it", async () => {
 		const api = browserApi();
-		const { render } = mount(api);
+		const container = document.createElement("div");
+		document.body.append(container);
+		const root = createRoot(container);
+		roots.push(root);
+		const render = (url: string, title: string) =>
+			act(async () =>
+				root.render(
+					<BotBrowserPreview
+						api={api}
+						tab={{
+							kind: "browser",
+							id: BROWSER_ID,
+							sessionId: SESSION_ID,
+							profileId: DEFAULT_BROWSER_PROFILE_ID,
+							profileName: "Default",
+							controlState: "idle",
+							title,
+							url,
+						}}
+						paused={false}
+						onExpand={() => {}}
+					/>,
+				),
+			);
+		await render("https://first.test", "First");
+		expect(container.querySelector("img")).not.toBeNull();
+		vi.mocked(api.captureBrowserPreview).mockRejectedValue(new Error("No frame"));
+		await render("https://first.test", "First page");
+		expect(container.querySelector("img")).not.toBeNull();
+		await render("https://second.test", "Second");
+		expect(container.querySelector("img")).toBeNull();
+		expect(container.textContent).toContain("Preview unavailable");
+	});
+
+	it.each(["workspace", "dialog"])("keeps the %s browser visible until another dialog covers it", async (host) => {
+		const api = browserApi();
+		const { container, render } = mount(api);
+		if (host === "dialog") {
+			container.setAttribute("role", "dialog");
+			container.setAttribute("aria-modal", "true");
+		}
 		await render("idle");
 		await vi.waitFor(() =>
 			expect(api.controlBrowser).toHaveBeenCalledWith(

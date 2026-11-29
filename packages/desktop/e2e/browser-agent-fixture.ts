@@ -172,7 +172,6 @@ export async function launchBrowserAgentApp(
 		agentDir: environment.agentDir,
 		homeDir: environment.homeDir,
 		diagnostics: environment.diagnostics,
-		extraArguments: process.platform === "darwin" ? ["--use-mock-keychain"] : [],
 	});
 	try {
 		const { browser, page } = await connectToApp(debuggingPort);

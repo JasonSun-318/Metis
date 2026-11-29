@@ -1,15 +1,23 @@
-import type { ScheduleTaskView, SessionSummary } from "@metis/app-protocol";
+import type { BotGroupView, BotView, ScheduleTaskView, SessionSummary } from "@metis/app-protocol";
 import type { ReactNode } from "react";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { DesktopChangelog, DesktopUpdateState, MetisDesktopApi } from "../../shared/desktop-api.ts";
 import type { AgentActivity } from "../agent-activity.ts";
 import { useAgentActivities } from "../hooks/use-agent-activities.ts";
 import { localeForIntl } from "../i18n.ts";
-import { Briefcase, CaretDown, CaretRight, Plus, Robot } from "../icons.tsx";
+import { BotMark, CaretDown, CaretRight, Layers, MagnifyingGlass } from "../icons.tsx";
+import { MODAL_SELECTOR } from "../modal-presence.ts";
 import type { ProjectDeletePreview, ProjectSessionGroup } from "../session-groups.ts";
-import { SESSION_INDICATOR_LABELS, sessionIndicator } from "../session-view-utils.ts";
+import { botMessageTime, SESSION_INDICATOR_LABELS, sessionIndicator, taskTitle } from "../session-view-utils.ts";
 import type { AppStoreSnapshot } from "../store/app-store.ts";
+import {
+	type BotSidebarLayout,
+	createBotSidebarSection,
+	DEFAULT_BOT_SIDEBAR_LAYOUT,
+	loadBotSidebarLayout,
+	saveBotSidebarLayout,
+} from "../store/bot-sidebar-layout.ts";
 import type { ProjectPreferenceMap } from "../store/project-preferences.ts";
 import {
 	DEFAULT_SESSION_GROUPING,
@@ -27,17 +35,19 @@ import { AccountMenu } from "./AccountMenu.tsx";
 import { AgentSidebarBranch, type AgentSidebarNavigation } from "./AgentSidebarBranch.tsx";
 import { AnimatedNavIcon } from "./AnimatedNavIcon.tsx";
 import { useBotDirectory } from "./BotDirectoryContext.tsx";
-import { BotIdentityAvatar } from "./BotIdentityAvatar.tsx";
+import { BotDirectorySidebar } from "./BotDirectorySidebar.tsx";
+import { type BotDirectoryFilter, BotDirectoryToolbar } from "./BotDirectoryToolbar.tsx";
+import { BotGlobalSearchDialog } from "./BotGlobalSearchDialog.tsx";
 import { ProjectActions } from "./ProjectActions.tsx";
 import { ScheduledTaskActions } from "./ScheduledTaskActions.tsx";
 import { SessionActions } from "./SessionActions.tsx";
-import { SessionGroupingMenu } from "./SessionGroupingMenu.tsx";
+import { SessionGroupingMenu, type WorkSessionFilter } from "./SessionGroupingMenu.tsx";
 import { SessionStatusIndicator } from "./SessionStatusIndicator.tsx";
 import { SidebarListMotion } from "./SidebarListMotion.tsx";
 
 export type { ProjectSessionGroup } from "../session-groups.ts";
 
-export type SidebarDestination = "tasks" | "skills" | "schedules";
+export type SidebarDestination = "tasks" | "skills" | "schedules" | "group";
 
 const SESSION_SIDEBAR_DEFAULT_WIDTH = 302;
 const SESSION_SIDEBAR_NARROW_WIDTH = 232;
@@ -76,6 +86,14 @@ interface SessionSidebarProps {
 	readonly checkingUpdate?: boolean;
 	readonly onSkills: () => void;
 	readonly onCreateBot: () => void;
+	readonly onOpenGlobalSearch?: () => void;
+	readonly botGroups?: {
+		readonly items: readonly BotGroupView[];
+		readonly pending: ReadonlySet<string>;
+		readonly selected: string | null;
+		readonly onSelect: (id: string) => void;
+		readonly onCreate: () => void;
+	};
 	readonly onSchedules: () => void;
 	readonly onOpenSchedule: (taskId: string) => void;
 	readonly onDeleteSchedule: MetisDesktopApi["deleteSchedule"];
@@ -115,6 +133,22 @@ export interface SessionTree {
 	readonly tasks: readonly SessionSummary[];
 }
 
+const ACTIVE_SIDEBAR_ITEM_SELECTOR =
+	'.session-button[aria-current="page"], .scheduled-task-quick-open[aria-current="page"], .bot-pinned-tile-button[aria-current="page"]';
+const EMPTY_BOTS: ReadonlyMap<string, BotView> = new Map();
+
+function layoutOffsetWithin(target: HTMLElement, container: HTMLElement): { left: number; top: number } | null {
+	let left = 0;
+	let top = 0;
+	let node: HTMLElement | null = target;
+	while (node && node !== container) {
+		left += node.offsetLeft;
+		top += node.offsetTop;
+		node = node.offsetParent as HTMLElement | null;
+	}
+	return node === container ? { left, top } : null;
+}
+
 function projectName(cwd: string): string {
 	return cwd.split(/[\\/]/u).filter(Boolean).at(-1) ?? cwd;
 }
@@ -151,19 +185,6 @@ export function buildSessionTree(
 	};
 }
 
-export function taskTitle(session: SessionSummary, locale: Intl.LocalesArgument = "en-US", taskLabel = "Task"): string {
-	if (session.name) return session.name;
-	return `${taskLabel} · ${new Date(session.createdAt).toLocaleDateString(locale, { month: "short", day: "numeric" })}`;
-}
-
-function botMessageTime(value: string, locale: Intl.LocalesArgument): string {
-	const date = new Date(value);
-	const now = new Date();
-	return date.toDateString() === now.toDateString()
-		? date.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })
-		: date.toLocaleDateString(locale, { month: "short", day: "numeric" });
-}
-
 function SessionButton({
 	activity,
 	busy,
@@ -194,10 +215,8 @@ function SessionButton({
 	readonly onOpen: (sessionId: string) => Promise<void>;
 }) {
 	const { t, i18n } = useTranslation();
-	const botDirectory = useBotDirectory();
-	const bot = session.bot?.kind === "main" ? botDirectory?.botsById.get(session.bot.botId) : undefined;
 	const locale = localeForIntl(i18n.resolvedLanguage);
-	const title = bot?.name ?? taskTitle(session, locale, t("Task"));
+	const title = taskTitle(session, locale, t("Task"));
 	const running = session.state === "running" || activity?.running;
 	const indicator = sessionIndicator(session, selected, activity);
 	const indicatorLabel = indicator ? SESSION_INDICATOR_LABELS[indicator] : undefined;
@@ -231,28 +250,10 @@ function SessionButton({
 				title={recoveryDescription ? `${title} — ${recoveryDescription}` : title}
 				type="button"
 			>
-				{session.bot?.kind === "main" && (
-					<span className="bot-session-avatar">
-						<BotIdentityAvatar bot={bot} followPointer paused size={46} state={running ? "thinking" : "idle"} />
-					</span>
-				)}
-				{session.bot?.kind === "main" ? (
-					<span className="bot-session-copy">
-						<span className="bot-session-name">
-							<span className="bot-session-title">
-								<SessionStatusIndicator indicator={indicator} />
-								<span>{title}</span>
-							</span>
-							<time dateTime={session.updatedAt}>{botMessageTime(session.updatedAt, locale)}</time>
-						</span>
-						<span className="bot-session-preview">{session.botMessagePreview || t("No messages yet.")}</span>
-					</span>
-				) : (
-					<span className="session-button-title">
-						<SessionStatusIndicator indicator={indicator} />
-						{title}
-					</span>
-				)}
+				<span className="session-button-title">
+					<SessionStatusIndicator indicator={indicator} />
+					{title}
+				</span>
 			</button>
 			{!session.bot && (
 				<SessionActions
@@ -424,6 +425,8 @@ export const SessionSidebar = memo(function SessionSidebar({
 	checkingUpdate = false,
 	onSkills,
 	onCreateBot,
+	onOpenGlobalSearch,
+	botGroups,
 	onSchedules,
 	onOpenSchedule,
 	onDeleteSchedule,
@@ -512,17 +515,149 @@ export const SessionSidebar = memo(function SessionSidebar({
 		() => spaceSessions.filter((session) => session.scheduled === undefined),
 		[spaceSessions],
 	);
-	const botSessions = useMemo(() => allSessions.filter((session) => session.bot?.kind === "main"), [allSessions]);
+	const directory = useBotDirectory();
+	const [botSearchOpen, setBotSearchOpen] = useState(false);
+	const [botFilter, setBotFilter] = useState<BotDirectoryFilter>({ show: "all", unread: false, working: false });
+	const [workFilter, setWorkFilter] = useState<WorkSessionFilter>({ unread: false, working: false });
+	const [botLayout, setBotLayout] = useState<BotSidebarLayout>(() => {
+		try {
+			return loadBotSidebarLayout(localStorage);
+		} catch {
+			return DEFAULT_BOT_SIDEBAR_LAYOUT;
+		}
+	});
+	const botLayoutInitializedRef = useRef(false);
+	useEffect(() => {
+		if (!botLayoutInitializedRef.current) {
+			botLayoutInitializedRef.current = true;
+			return;
+		}
+		try {
+			saveBotSidebarLayout(localStorage, botLayout);
+		} catch {
+			// Keep the layout active in memory when storage is unavailable.
+		}
+	}, [botLayout]);
+	const [editingBotSectionId, setEditingBotSectionId] = useState<string | null>(null);
+	const updateBotLayout = useCallback((updater: (current: BotSidebarLayout) => BotSidebarLayout) => {
+		setBotLayout(updater);
+	}, []);
+	const handleCreateBotSection = useCallback(() => {
+		const sectionId = crypto.randomUUID();
+		updateBotLayout((current) => createBotSidebarSection(current, t("New folder"), sectionId).layout);
+		setEditingBotSectionId(sectionId);
+	}, [t, updateBotLayout]);
+	useEffect(() => {
+		if (onOpenGlobalSearch) return;
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.defaultPrevented) return;
+			if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+			if (event.key.toLowerCase() !== "k") return;
+			if (!botSearchOpen && document.querySelector(MODAL_SELECTOR)) return;
+			event.preventDefault();
+			setBotSearchOpen((open) => !open);
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [botSearchOpen, onOpenGlobalSearch]);
+	const triggerSearch = useCallback(() => {
+		if (onOpenGlobalSearch) onOpenGlobalSearch();
+		else setBotSearchOpen(true);
+	}, [onOpenGlobalSearch]);
+	const botCandidates = useMemo(() => allSessions.filter((session) => session.bot?.kind === "main"), [allSessions]);
+	const groupCandidates = botGroups?.items ?? [];
+	const pendingGroupIds = botGroups?.pending;
+	const botCounts = {
+		all: botCandidates.length + groupCandidates.length,
+		bots: botCandidates.length,
+		groups: groupCandidates.length,
+		unread:
+			botCandidates.filter((session) => session.unread || session.attentionRequired).length +
+			groupCandidates.filter((group) => pendingGroupIds?.has(group.groupId)).length,
+		working: botCandidates.filter(
+			(session) => session.state === "running" || Boolean(activityBySession.get(session.sessionId)?.running),
+		).length,
+	};
+	const { botSessions, visibleGroups } = useMemo(() => {
+		function sortConversations<T>(items: readonly T[], name: (item: T) => string, activity: (item: T) => string) {
+			return [...items].sort(
+				(a, b) => activity(b).localeCompare(activity(a)) || name(a).localeCompare(name(b), locale),
+			);
+		}
+		const filteredBots = botCandidates.filter(
+			(session) =>
+				(!botFilter.unread || session.unread || session.attentionRequired) &&
+				(!botFilter.working ||
+					session.state === "running" ||
+					Boolean(activityBySession.get(session.sessionId)?.running)),
+		);
+		const botSessions = sortConversations(
+			botFilter.show === "groups" ? [] : filteredBots,
+			(session) =>
+				(session.bot && directory?.botsById.get(session.bot.botId)?.name) ?? taskTitle(session, locale, t("Task")),
+			(session) => session.updatedAt,
+		);
+		const visibleGroups = sortConversations(
+			botFilter.show === "bots" || botFilter.working
+				? []
+				: botFilter.unread
+					? groupCandidates.filter((group) => pendingGroupIds?.has(group.groupId))
+					: groupCandidates,
+			(group) => group.name,
+			(group) => group.lastMessageAt ?? group.createdAt,
+		);
+		return { botSessions, visibleGroups };
+	}, [activityBySession, botCandidates, botFilter, directory?.botsById, groupCandidates, locale, pendingGroupIds, t]);
+	const botFiltersActive = botFilter.show !== "all" || botFilter.unread || botFilter.working;
+	const workFiltersActive = workFilter.unread || workFilter.working;
 	const ordinarySessions = useMemo(() => allSessions.filter((session) => !session.bot), [allSessions]);
+	const workFilterCounts = useMemo(
+		() => ({
+			unread: ordinarySessions.filter((session) => session.unread || session.attentionRequired).length,
+			working: ordinarySessions.filter(
+				(session) => session.state === "running" || Boolean(activityBySession.get(session.sessionId)?.running),
+			).length,
+		}),
+		[activityBySession, ordinarySessions],
+	);
+	const filteredOrdinarySessions = useMemo(
+		() =>
+			!workFiltersActive
+				? ordinarySessions
+				: ordinarySessions.filter(
+						(session) =>
+							(!workFilter.unread || session.unread || session.attentionRequired) &&
+							(!workFilter.working ||
+								session.state === "running" ||
+								Boolean(activityBySession.get(session.sessionId)?.running)),
+					),
+		[activityBySession, ordinarySessions, workFilter.unread, workFilter.working, workFiltersActive],
+	);
+	const filteredTree = useMemo<SessionTree>(() => {
+		if (!workFiltersActive) return tree;
+		const matchingIds = new Set(filteredOrdinarySessions.map((session) => session.sessionId));
+		return {
+			projects: tree.projects
+				.map((group) => ({
+					...group,
+					sessions: group.sessions.filter((session) => matchingIds.has(session.sessionId)),
+				}))
+				.filter((group) => group.sessions.length > 0),
+			tasks: tree.tasks.filter((session) => matchingIds.has(session.sessionId)),
+		};
+	}, [filteredOrdinarySessions, tree, workFiltersActive]);
 	const pinnedSessions = useMemo(
-		() => ordinarySessions.filter((session) => pinnedSessionIds.has(session.sessionId)),
-		[ordinarySessions, pinnedSessionIds],
+		() => filteredOrdinarySessions.filter((session) => pinnedSessionIds.has(session.sessionId)),
+		[filteredOrdinarySessions, pinnedSessionIds],
 	);
 	const sessions = useMemo(
-		() => ordinarySessions.filter((session) => !pinnedSessionIds.has(session.sessionId)),
-		[ordinarySessions, pinnedSessionIds],
+		() => filteredOrdinarySessions.filter((session) => !pinnedSessionIds.has(session.sessionId)),
+		[filteredOrdinarySessions, pinnedSessionIds],
 	);
-	const hasSessions = space === "bot" ? botSessions.length > 0 : allSessions.length > 0;
+	const showFlatTasksHeader =
+		space === "work" && grouping === "none" && pinnedSessions.length === 0 && sessions.length > 0;
+	const hasSessions =
+		space === "bot" ? botSessions.length > 0 || visibleGroups.length > 0 : filteredOrdinarySessions.length > 0;
 	const sections =
 		grouping === "date"
 			? groupSessionsByDate(sessions, new Date(), locale)
@@ -536,12 +671,18 @@ export const SessionSidebar = memo(function SessionSidebar({
 		width,
 		locale,
 		agentLayoutKey,
+		workFilter.unread,
+		workFilter.working,
 		botSessions.map((session) => session.sessionId),
+		visibleGroups.map((group) => group.groupId),
+		space === "bot"
+			? [botLayout.pinnedIds, botLayout.sections.map((section) => [section.id, section.collapsed, section.itemIds])]
+			: null,
 		pinnedSessions.map((session) => session.sessionId),
 		grouping === "project"
 			? [
-					tree.projects.map((group) => [group.cwd, group.sessions.map((session) => session.sessionId)]),
-					tree.tasks.map((session) => session.sessionId),
+					filteredTree.projects.map((group) => [group.cwd, group.sessions.map((session) => session.sessionId)]),
+					filteredTree.tasks.map((session) => session.sessionId),
 				]
 			: grouping === "none"
 				? sessions.map((session) => session.sessionId)
@@ -549,6 +690,100 @@ export const SessionSidebar = memo(function SessionSidebar({
 		visibleScheduleTasks.slice(0, 6).map((task) => task.id),
 		scheduledSessions.map((session) => session.sessionId),
 	]);
+	const listRef = useRef<HTMLElement>(null);
+	const selectionIndicatorRef = useRef<HTMLSpanElement>(null);
+	const previousSelectionRef = useRef<{
+		readonly space: WorkspaceSpace;
+		readonly grouping: SessionGroupBy;
+		readonly key: string | null;
+	} | null>(null);
+	const selectedSessionId =
+		!agentNavigation?.active && !newTaskOpen && destination === "tasks" ? state.activeSessionId : null;
+	const activeSelectionKey =
+		space === "bot" && destination === "group" && botGroups?.selected
+			? `group:${botGroups.selected}`
+			: destination === "schedules" && selectedScheduleTaskId
+				? `schedule:${selectedScheduleTaskId}`
+				: selectedSessionId
+					? `session:${selectedSessionId}`
+					: null;
+	const updateScrollFade = useCallback(() => {
+		const scroller = listRef.current;
+		if (!scroller) return;
+		const top = scroller.scrollTop > 1 ? Math.min(16, scroller.scrollTop) : 0;
+		const remaining = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+		const bottom = remaining > 1 ? Math.min(18, remaining) : 0;
+		scroller.style.setProperty("--sidebar-fade-top", `${top}px`);
+		scroller.style.setProperty("--sidebar-fade-bottom", `${bottom}px`);
+		if (top > 0 || bottom > 0) scroller.setAttribute("data-scroll-fade", "true");
+		else scroller.removeAttribute("data-scroll-fade");
+	}, []);
+	const syncSelectionIndicator = useCallback((instant: boolean) => {
+		const scroller = listRef.current;
+		const indicator = selectionIndicatorRef.current;
+		if (!scroller || !indicator) return;
+		const target = scroller.querySelector<HTMLElement>(ACTIVE_SIDEBAR_ITEM_SELECTOR);
+		if (
+			!target ||
+			target.offsetWidth <= 0 ||
+			target.offsetHeight <= 0 ||
+			target.closest('[inert], [hidden], [aria-hidden="true"]')
+		) {
+			indicator.removeAttribute("data-visible");
+			scroller.removeAttribute("data-selection-indicator");
+			return;
+		}
+		const offset = layoutOffsetWithin(target, scroller);
+		if (!offset) {
+			indicator.removeAttribute("data-visible");
+			scroller.removeAttribute("data-selection-indicator");
+			return;
+		}
+		const wasVisible = indicator.dataset.visible === "true";
+		const snap = instant || !wasVisible;
+		if (snap) indicator.setAttribute("data-instant", "true");
+		else indicator.removeAttribute("data-instant");
+		const clampedWidth = Math.min(target.offsetWidth, Math.max(0, scroller.clientWidth - offset.left));
+		indicator.style.transform = `translate3d(${offset.left}px, ${offset.top}px, 0)`;
+		indicator.style.width = `${clampedWidth}px`;
+		indicator.style.height = `${target.offsetHeight}px`;
+		indicator.style.borderRadius = getComputedStyle(target).borderRadius;
+		scroller.setAttribute("data-selection-indicator", "ready");
+		if (snap) {
+			// Commit the snapped geometry before enabling transitions for subsequent clicks.
+			void indicator.offsetHeight;
+			indicator.removeAttribute("data-instant");
+		}
+		indicator.setAttribute("data-visible", "true");
+	}, []);
+	// biome-ignore lint/correctness/useExhaustiveDependencies(motionLayoutKey): Recalculate indicator and fade when sidebar rows move or sections change.
+	useLayoutEffect(() => {
+		const previous = previousSelectionRef.current;
+		const canGlide =
+			previous !== null &&
+			previous.space === space &&
+			previous.grouping === grouping &&
+			previous.key !== null &&
+			activeSelectionKey !== null &&
+			previous.key !== activeSelectionKey;
+		previousSelectionRef.current = { space, grouping, key: activeSelectionKey };
+		syncSelectionIndicator(!canGlide);
+	}, [activeSelectionKey, grouping, motionLayoutKey, space, syncSelectionIndicator]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies(motionLayoutKey): Recalculate scroll-edge fade and keep indicator glued on layout changes.
+	useEffect(() => {
+		updateScrollFade();
+		const scroller = listRef.current;
+		if (!scroller || typeof ResizeObserver !== "function") return;
+		const onResize = () => {
+			updateScrollFade();
+			syncSelectionIndicator(true);
+		};
+		const observer = new ResizeObserver(onResize);
+		observer.observe(scroller);
+		const motionRoot = scroller.querySelector<HTMLElement>(".sidebar-list-motion");
+		if (motionRoot) observer.observe(motionRoot);
+		return () => observer.disconnect();
+	}, [motionLayoutKey, syncSelectionIndicator, updateScrollFade]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies(space): Changing destination or space dismisses the previous project action menu.
 	// biome-ignore lint/correctness/useExhaustiveDependencies(destination): Changing destination or space dismisses the previous project action menu.
 	useEffect(() => setActiveProjectActions(null), [destination, space]);
@@ -558,8 +793,6 @@ export const SessionSidebar = memo(function SessionSidebar({
 		state.interactionOrder.some(
 			(interactionId) => state.interactionsById.get(interactionId)?.sessionId === session.sessionId,
 		);
-	const selectedSessionId =
-		!agentNavigation?.active && !newTaskOpen && destination === "tasks" ? state.activeSessionId : null;
 	const renderSession = (session: SessionSummary) => (
 		<SessionButton
 			activity={activityBySession.get(session.sessionId)}
@@ -580,7 +813,7 @@ export const SessionSidebar = memo(function SessionSidebar({
 	);
 
 	return (
-		<aside className={`session-sidebar${isClosing ? " is-closing" : ""}`} aria-label={t("Tasks")}>
+		<aside className={`session-sidebar${isClosing ? " is-closing" : ""}`} data-space={space} aria-label={t("Tasks")}>
 			<div className="window-drag-region" />
 			<fieldset className="control-group mode-switch" data-mode={space} aria-label={t("Workspace mode")}>
 				<span aria-hidden="true" className="mode-switch-indicator" />
@@ -591,7 +824,7 @@ export const SessionSidebar = memo(function SessionSidebar({
 					onClick={() => onSpaceChange("work")}
 					type="button"
 				>
-					<Briefcase aria-hidden="true" size={iconSize.lg} />
+					<Layers aria-hidden="true" size={iconSize.lg} />
 					{t("Work")}
 				</button>
 				<button
@@ -601,107 +834,148 @@ export const SessionSidebar = memo(function SessionSidebar({
 					onClick={() => onSpaceChange("bot")}
 					type="button"
 				>
-					<Robot aria-hidden="true" size={iconSize.lg} />
+					<BotMark aria-hidden="true" size={iconSize.lg} />
 					{t("Bot")}
 				</button>
 			</fieldset>
 			{space === "work" && (
 				<>
-					<button
-						aria-current={newTaskOpen ? "page" : undefined}
-						className="new-task-button"
-						disabled={busy}
-						onClick={onNewTask}
-						type="button"
-					>
-						<AnimatedNavIcon kind="task" />
-						{t("New task")}
-					</button>
-					<button
-						aria-current={destination === "skills" ? "page" : undefined}
-						className="sidebar-nav-button"
-						disabled={busy}
-						onClick={onSkills}
-						type="button"
-					>
-						<AnimatedNavIcon kind="customize" />
-						{t("Customize")}
-					</button>
-					<button
-						aria-current={destination === "schedules" ? "page" : undefined}
-						className="sidebar-nav-button"
-						disabled={busy}
-						onClick={onSchedules}
-						type="button"
-					>
-						<AnimatedNavIcon kind="schedule" />
-						{t("Scheduled tasks")}
-					</button>
+					<div className="sidebar-primary-nav">
+						<button
+							aria-current={newTaskOpen ? "page" : undefined}
+							className="new-task-button"
+							disabled={busy}
+							onClick={onNewTask}
+							type="button"
+						>
+							<AnimatedNavIcon kind="task" />
+							{t("New task")}
+						</button>
+						<button
+							aria-current={destination === "skills" ? "page" : undefined}
+							className="sidebar-nav-button"
+							disabled={busy}
+							onClick={onSkills}
+							type="button"
+						>
+							<AnimatedNavIcon kind="customize" />
+							{t("Customize")}
+						</button>
+						<button
+							aria-current={destination === "schedules" ? "page" : undefined}
+							className="sidebar-nav-button"
+							disabled={busy}
+							onClick={onSchedules}
+							type="button"
+						>
+							<AnimatedNavIcon kind="schedule" />
+							{t("Scheduled tasks")}
+						</button>
+					</div>
+					<div className="work-directory-toolbar">
+						<button
+							aria-haspopup="dialog"
+							aria-label={t("Search conversations")}
+							className="bot-directory-search-bar"
+							onClick={triggerSearch}
+							title={t("Search conversations")}
+							type="button"
+						>
+							<MagnifyingGlass aria-hidden="true" size={iconSize.sm} />
+							<span className="bot-directory-search-placeholder">{t("Search…")}</span>
+						</button>
+						<SessionGroupingMenu
+							filter={workFilter}
+							filterCounts={workFilterCounts}
+							onChange={(nextGrouping: SessionGroupBy) => {
+								setGroupingByMode(() => {
+									const next = { chat: nextGrouping, code: nextGrouping };
+									try {
+										saveSessionGroupingPreferences(localStorage, next);
+									} catch {
+										// The preference remains renderer-local when storage is unavailable.
+									}
+									return next;
+								});
+							}}
+							onFilterChange={setWorkFilter}
+							value={grouping}
+						/>
+					</div>
 				</>
+			)}
+			{space === "bot" && (
+				<BotDirectoryToolbar
+					busy={busy}
+					counts={botCounts}
+					filter={botFilter}
+					onCreateBot={onCreateBot}
+					onCreateGroup={botGroups?.onCreate}
+					onCreateSection={handleCreateBotSection}
+					onFilterChange={setBotFilter}
+					onOpenSearch={triggerSearch}
+				/>
 			)}
 			<nav
 				aria-label={t("Conversation list")}
 				className="project-list"
 				data-empty={!hasSessions || undefined}
-				data-grouping={grouping}
+				data-grouping={space === "bot" ? "none" : grouping}
+				data-grouping-header={showFlatTasksHeader || undefined}
+				onScroll={updateScrollFade}
+				ref={listRef}
 			>
-				{space === "work" && (
-					<SessionGroupingMenu
-						onChange={(nextGrouping: SessionGroupBy) => {
-							setGroupingByMode(() => {
-								const next = { chat: nextGrouping, code: nextGrouping };
-								try {
-									saveSessionGroupingPreferences(localStorage, next);
-								} catch {
-									// The preference remains renderer-local when storage is unavailable.
-								}
-								return next;
-							});
-						}}
-						value={grouping}
-					/>
-				)}
+				<span aria-hidden="true" className="sidebar-selection-indicator" ref={selectionIndicatorRef} />
+				{showFlatTasksHeader && <span className="session-grouping-label">{t("Tasks")}</span>}
 				<SidebarListMotion
 					layoutKey={motionLayoutKey}
 					ownerKey={`unified:${space}:${grouping}:${destination}`}
 					scope={`unified:${space}:${grouping}:${destination}:${isClosing ? "closing" : "open"}`}
 				>
 					{space === "bot" && (
-						<SessionSection
-							actions={
-								<div className="bot-section-actions">
-									<button
-										aria-label={t("New bot")}
-										className="session-section-action"
-										disabled={busy}
-										onClick={onCreateBot}
-										title={t("New bot")}
-										type="button"
-									>
-										<Plus aria-hidden="true" size={iconSize.md} />
-									</button>
-								</div>
-							}
-							label={t("Bots")}
-							motionKey="unified:section:bots"
-						>
-							{botSessions.map(renderSession)}
-						</SessionSection>
+						<BotDirectorySidebar
+							activityBySession={activityBySession}
+							agentNavigation={agentNavigation}
+							botGroups={botGroups}
+							botSessions={botSessions}
+							busy={busy}
+							destination={destination}
+							editingSectionId={editingBotSectionId}
+							layout={botLayout}
+							onCancelEditingSection={() => setEditingBotSectionId(null)}
+							onLayoutChange={updateBotLayout}
+							onOpenSession={onOpen}
+							onStartEditingSection={setEditingBotSectionId}
+							selectedSessionId={selectedSessionId}
+							visibleGroups={visibleGroups}
+						/>
 					)}
-					{!hasSessions && <p className="empty-copy">{t(space === "bot" ? "No bots yet." : "No tasks yet.")}</p>}
+					{!hasSessions && (
+						<p className="empty-copy">
+							{t(
+								space === "bot"
+									? botFiltersActive
+										? "No matches"
+										: "No bots yet."
+									: workFiltersActive
+										? "No matches"
+										: "No tasks yet.",
+							)}
+						</p>
+					)}
 					{pinnedSessions.length > 0 && (
 						<SessionSection label={t("Pinned")} motionKey="unified:section:pinned">
 							{pinnedSessions.map(renderSession)}
 						</SessionSection>
 					)}
-					{space === "work" && grouping === "project" && tree.projects.length > 0 && (
+					{space === "work" && grouping === "project" && filteredTree.projects.length > 0 && (
 						<h2 className="ordinary-session-heading" data-sidebar-motion-key="unified:ordinary-projects:header">
 							{t("Projects")}
 						</h2>
 					)}
 					{space === "work" &&
 						grouping === "project" &&
-						tree.projects.map((group) => (
+						filteredTree.projects.map((group) => (
 							<ProjectGroup
 								activityBySession={activityBySession}
 								agentNavigation={agentNavigation}
@@ -715,12 +989,12 @@ export const SessionSidebar = memo(function SessionSidebar({
 								workspace={workspace}
 							/>
 						))}
-					{space === "work" && grouping === "project" && tree.tasks.length > 0 && (
+					{space === "work" && grouping === "project" && filteredTree.tasks.length > 0 && (
 						<section className="loose-tasks" data-sidebar-motion-key="unified:loose">
 							<h2 data-sidebar-motion-exit="true" data-sidebar-motion-key="unified:loose:header">
 								{t("Tasks")}
 							</h2>
-							{tree.tasks.map(renderSession)}
+							{filteredTree.tasks.map(renderSession)}
 						</section>
 					)}
 					{grouping === "date" &&
@@ -844,6 +1118,19 @@ export const SessionSidebar = memo(function SessionSidebar({
 				}}
 				tabIndex={0}
 			/>
+			{!onOpenGlobalSearch && botSearchOpen && (
+				<BotGlobalSearchDialog
+					bots={directory?.botsById ?? EMPTY_BOTS}
+					formatTime={(value) => botMessageTime(value, locale)}
+					groups={space === "bot" ? (botGroups?.items ?? []) : []}
+					onClose={() => setBotSearchOpen(false)}
+					onOpenGroup={(id) => botGroups?.onSelect(id)}
+					onOpenSession={(sessionId) => void onOpen(sessionId)}
+					scope={space}
+					sessions={spaceSessions}
+					sessionTitle={(session) => taskTitle(session, locale, t("Task"))}
+				/>
+			)}
 		</aside>
 	);
 });

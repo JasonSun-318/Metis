@@ -15,14 +15,14 @@ const selectors = {
 	task: ".new-task-button",
 	customize: ".sidebar-nav-button:has(.animated-nav-icon-customize)",
 	schedule: ".sidebar-nav-button:has(.animated-nav-icon-schedule)",
-	chat: ".mode-switch button:has(.sidebar-mode-icon-chat)",
-	code: ".mode-switch button:has(.sidebar-mode-icon-code)",
 };
 
 async function open(page: Page, query = "") {
 	await page.setViewportSize({ width: 1040, height: 780 });
 	await page.goto(`${url}/?locale=en&grouping=project&${query}`);
-	await expect(page.locator(".session-sidebar")).toBeVisible();
+	const sidebar = page.locator(".session-sidebar");
+	await expect(sidebar).toBeVisible();
+	await sidebar.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));
 	await page.mouse.move(800, 700);
 }
 
@@ -123,12 +123,10 @@ test.afterAll(async () => {
 	if (directory) await rm(directory, { recursive: true, force: true });
 });
 
-for (const [kind, moving] of [
-	["task", [1, 2]],
-	["customize", [1, 2, 3, 4]],
-	["schedule", [1, 2, 3]],
-	["chat", [2, 3, 4]],
-	["code", [1, 2, 3]],
+for (const [kind, moving, fullTurnParts] of [
+	["task", [1, 2], []],
+	["customize", [1, 2, 3, 4], []],
+	["schedule", [1, 2, 3], [3]],
 ] as const) {
 	test(`${kind} holds its official semantic parts until leave and then returns without looping`, async ({
 		page,
@@ -163,7 +161,10 @@ for (const [kind, moving] of [
 			expect(effect.iterations).toBe(1);
 		}
 		expectStill(start.box, held.box);
-		for (const number of moving) expect(held.parts[number - 1]).not.toEqual(start.parts[number - 1]);
+		for (const number of moving) {
+			if (fullTurnParts.some((part) => part === number)) continue;
+			expect(held.parts[number - 1]).not.toEqual(start.parts[number - 1]);
+		}
 		await page.waitForTimeout(400);
 		expect((await sample(button, null)).parts).toEqual(held.parts);
 		expect(await count(button)).toBe(moving.length);
@@ -171,6 +172,14 @@ for (const [kind, moving] of [
 			.locator(".session-sidebar")
 			.screenshot({ path: info.outputPath(`${kind}-held.png`), animations: "allow" });
 		await page.mouse.move(800, 700);
+		if (fullTurnParts.length > 0) {
+			// Full-turn parts actively unwind counter-clockwise after leave instead of snapping.
+			const unwinding = await sample(button, 0.45);
+			for (const number of fullTurnParts) {
+				expect(unwinding.parts[number - 1]!.transform).not.toBe("none");
+				expect(unwinding.parts[number - 1]!.transform).not.toBe("matrix(1, 0, 0, 1, 0, 0)");
+			}
+		}
 		await finish(button);
 		await expect.poll(() => count(button)).toBe(0);
 		const ended = await sample(button, 1);
@@ -182,6 +191,17 @@ for (const [kind, moving] of [
 			.screenshot({ path: info.outputPath(`${kind}-after-leave.png`), animations: "allow" });
 	});
 }
+
+test("mode switcher icons remain static on hover", async ({ page }) => {
+	await open(page);
+	const modeButtons = page.locator(".mode-switch button");
+	await expect(modeButtons).toHaveCount(2);
+	for (let index = 0; index < 2; index++) {
+		const button = modeButtons.nth(index);
+		await button.hover();
+		expect(await count(button)).toBe(0);
+	}
+});
 
 test("quick leave recovers from the live frame and rapid reentry does not jump", async ({ page }) => {
 	await open(page);
@@ -257,19 +277,21 @@ test("keyboard focus-visible triggers once and overlaps hover without stealing f
 		list: document.querySelector(".project-list")!.scrollTop,
 	}));
 	await page.keyboard.press("Tab");
-	const chat = page.locator(selectors.chat);
-	await expect(chat).toBeFocused();
-	expect(await chat.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
-	await sample(chat, 0.4);
-	const original = await chat.evaluate((element) => {
+	await page.keyboard.press("Tab");
+	await page.keyboard.press("Tab");
+	const task = page.locator(selectors.task);
+	await expect(task).toBeFocused();
+	expect(await task.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
+	await sample(task, 0.4);
+	const original = await task.evaluate((element) => {
 		const animations = Array.from(element.querySelectorAll("svg > path")).flatMap((part) => part.getAnimations());
 		(window as typeof window & { __focusedIconAnimations?: Animation[] }).__focusedIconAnimations = animations;
 		return animations.length;
 	});
-	expect(original).toBe(3);
-	await chat.hover();
+	expect(original).toBe(2);
+	await task.hover();
 	expect(
-		await chat.evaluate((element) => {
+		await task.evaluate((element) => {
 			const previous = (window as typeof window & { __focusedIconAnimations?: Animation[] })
 				.__focusedIconAnimations!;
 			const current = Array.from(element.querySelectorAll("svg > path")).flatMap((part) => part.getAnimations());
@@ -279,12 +301,12 @@ test("keyboard focus-visible triggers once and overlaps hover without stealing f
 		}),
 	).toBe(true);
 	await page.mouse.move(800, 700);
-	await expect(chat).toBeFocused();
-	expect(await count(chat)).toBe(3);
+	await expect(task).toBeFocused();
+	expect(await count(task)).toBe(2);
 	await page.keyboard.press("Tab");
-	await expect(page.locator(selectors.code)).toBeFocused();
-	await page.locator(selectors.task).hover();
-	await expect(page.locator(selectors.code)).toBeFocused();
+	await expect(page.locator(selectors.customize)).toBeFocused();
+	await page.locator(selectors.schedule).hover();
+	await expect(page.locator(selectors.customize)).toBeFocused();
 	expect(
 		await page.evaluate(() => ({ x: scrollX, y: scrollY, list: document.querySelector(".project-list")!.scrollTop })),
 	).toEqual(before);

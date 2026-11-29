@@ -128,7 +128,6 @@ async function launchWorkspace(options: {
 		agentDir,
 		homeDir,
 		diagnostics,
-		extraArguments: process.platform === "darwin" ? ["--use-mock-keychain"] : [],
 		env: { METIS_UPDATE_BASE_URL: "", ELECTRON_DISABLE_SECURITY_WARNINGS: "1" },
 	});
 	const { browser, page } = await connectToApp(debuggingPort, app, diagnostics);

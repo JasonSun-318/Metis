@@ -17,6 +17,7 @@ const generalPreferences: GeneralPreferences = {
 	chatFont: "anthropic-serif",
 	codeFont: "system-sans",
 	contentFontSize: "15px",
+	botShowTabbar: true,
 };
 
 const modelSettings: ModelSettingsView = {
@@ -500,6 +501,8 @@ describe("SettingsDialog", () => {
 		expect(onThemeChange).toHaveBeenCalledWith("light");
 		await act(async () => button(container, "减少动效").click());
 		expect(onGeneralPreferencesChange).toHaveBeenCalledWith({ ...generalPreferences, motion: "reduced" });
+		await act(async () => button(container, "隐藏").click());
+		expect(onGeneralPreferencesChange).toHaveBeenCalledWith({ ...generalPreferences, botShowTabbar: false });
 		await act(async () => button(container, "日常工作回复字体").click());
 		await act(async () =>
 			container
@@ -1671,12 +1674,18 @@ describe("WebSearchSettingsPanel", () => {
 		await flush();
 		const backdrop = container.querySelector(".settings-backdrop")!;
 		expect(backdrop.classList.contains("is-closing")).toBe(false);
-		await act(async () => button(container, "Back to app").click());
-		expect(backdrop.classList.contains("is-closing")).toBe(true);
-		expect(onClose).not.toHaveBeenCalled();
-		await act(async () => new Promise((resolve) => setTimeout(resolve, 180)));
-		expect(onClose).toHaveBeenCalledTimes(1);
-		await act(async () => root.unmount());
+		vi.useFakeTimers();
+		try {
+			await act(async () => button(container, "Back to app").click());
+			expect(backdrop.classList.contains("is-closing")).toBe(true);
+			await act(async () => vi.advanceTimersByTimeAsync(159));
+			expect(onClose).not.toHaveBeenCalled();
+			await act(async () => vi.advanceTimersByTimeAsync(1));
+			expect(onClose).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+			await act(async () => root.unmount());
+		}
 	});
 });
 

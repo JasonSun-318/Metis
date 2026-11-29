@@ -23,6 +23,8 @@ export function MenuSelect<T extends string>({
 	menuBoundary = "dialog",
 	menuMinWidth = 156,
 	onChange,
+	onOpenChange,
+	open: controlledOpen,
 	options,
 	placeholder = "Select",
 	popoverClassName = "",
@@ -38,6 +40,8 @@ export function MenuSelect<T extends string>({
 	readonly menuBoundary?: "dialog" | "viewport";
 	readonly menuMinWidth?: number;
 	readonly onChange: (value: T) => void;
+	readonly onOpenChange?: (open: boolean) => void;
+	readonly open?: boolean;
 	readonly options: readonly MenuSelectOption<T>[];
 	readonly placeholder?: string;
 	readonly popoverClassName?: string;
@@ -46,7 +50,18 @@ export function MenuSelect<T extends string>({
 	readonly value: T;
 }) {
 	const { t } = useTranslation();
-	const [open, setOpen] = useState(false);
+	const [internalOpen, setInternalOpen] = useState(false);
+	const isControlled = controlledOpen !== undefined;
+	const open = isControlled ? controlledOpen : internalOpen;
+	const onOpenChangeRef = useRef(onOpenChange);
+	onOpenChangeRef.current = onOpenChange;
+	const setOpenState = useCallback(
+		(next: boolean) => {
+			if (!isControlled) setInternalOpen(next);
+			onOpenChangeRef.current?.(next);
+		},
+		[isControlled],
+	);
 	const [position, setPosition] = useState<
 		React.CSSProperties & { "--menu-offset"?: string; "--menu-origin"?: string }
 	>({});
@@ -88,14 +103,17 @@ export function MenuSelect<T extends string>({
 					},
 		);
 	}, [menuAlign, menuBoundary, menuMinWidth, options.length]);
-	const close = useCallback((restoreFocus = false) => {
-		setOpen(false);
-		if (restoreFocus) queueMicrotask(() => trigger.current?.focus());
-	}, []);
+	const close = useCallback(
+		(restoreFocus = false) => {
+			setOpenState(false);
+			if (restoreFocus) queueMicrotask(() => trigger.current?.focus());
+		},
+		[setOpenState],
+	);
 
 	useEffect(() => {
-		if (disabled) close();
-	}, [close, disabled]);
+		if (disabled && open) close();
+	}, [close, disabled, open]);
 
 	useLayoutEffect(() => {
 		if (!open) return;
@@ -216,7 +234,7 @@ export function MenuSelect<T extends string>({
 				className="menu-select-trigger"
 				disabled={disabled}
 				id={triggerId}
-				onClick={() => setOpen((current) => !current)}
+				onClick={() => setOpenState(!open)}
 				onKeyDown={(event) => {
 					if (!open || event.key !== "Escape") return;
 					event.preventDefault();

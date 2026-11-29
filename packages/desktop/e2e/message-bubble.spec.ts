@@ -206,10 +206,19 @@ test("bot identity frames bubbled replies and opens its organized profile sideba
 	await expect(conversation.locator(".bot-message-row")).toHaveCount(1);
 	const avatar = await conversation.locator(".bot-message-row > .bot-identity-avatar").boundingBox();
 	const answer = await conversation.locator(".turn-answer").boundingBox();
-	const user = await conversation.locator(".turn-user").first().boundingBox();
+	const userBubbles = conversation.locator(".bot-transcript-turn .message-user");
+	const firstUser = await userBubbles.first().boundingBox();
+	const secondUser = await userBubbles.nth(1).boundingBox();
 	expect(answer!.x).toBeGreaterThan(avatar!.x + avatar!.width);
 	expect(Math.abs(answer!.y - avatar!.y)).toBeLessThan(4);
-	expect(user!.x).toBeLessThan(answer!.x);
+	expect(firstUser!.x).toBeGreaterThan(answer!.x);
+	const gapBelowUser = answer!.y - (firstUser!.y + firstUser!.height);
+	const gapAboveNextUser = secondUser!.y - (answer!.y + answer!.height);
+	expect(Math.abs(gapBelowUser - 24)).toBeLessThanOrEqual(1);
+	expect(Math.abs(gapAboveNextUser - 24)).toBeLessThanOrEqual(1);
+	expect(Math.abs(gapBelowUser - gapAboveNextUser)).toBeLessThanOrEqual(1);
+	await expect(userBubbles.first()).toHaveCSS("border-radius", "12px");
+	await expect(conversation.locator(".turn-answer")).toHaveCSS("border-radius", "12px");
 	expect(
 		await conversation.locator(".turn-answer").evaluate((node) => getComputedStyle(node).backgroundColor),
 	).not.toBe("rgba(0, 0, 0, 0)");

@@ -194,6 +194,7 @@ export interface DesktopCreateBrowserInput {
 	readonly sessionId: string;
 	readonly browserId: string;
 	readonly profileId: string;
+	readonly startAtGoogle?: boolean;
 	readonly deliveredHtml?: DesktopDeliveredHtmlTarget;
 }
 
@@ -202,7 +203,7 @@ export interface DesktopCloseBrowserInput {
 	readonly browserId: string;
 }
 
-export type DesktopBrowserCommand = "find" | "print" | "zoom-in" | "zoom-out" | "zoom-reset" | "close-tab";
+export type DesktopBrowserCommand = "find" | "print" | "zoom-in" | "zoom-out" | "zoom-reset" | "close-tab" | "escape";
 
 export interface DesktopBrowserState {
 	readonly browserId: string;
@@ -1345,26 +1346,33 @@ export function validateListBrowserHistoryInput(value: unknown): DesktopListBrow
 }
 
 export function validateCreateBrowserInput(value: unknown): DesktopCreateBrowserInput {
-	const input = exactRecord(
+	const input = recordWithKeys(
 		value,
-		value && typeof value === "object" && Object.hasOwn(value, "deliveredHtml")
-			? ["sessionId", "browserId", "profileId", "deliveredHtml"]
-			: ["sessionId", "browserId", "profileId"],
+		["sessionId", "browserId", "profileId", "startAtGoogle", "deliveredHtml"],
 		"browser create input",
+		true,
 	);
-	const sessionId = browserSessionId(input.sessionId);
-	const profileId = browserProfileId(input.profileId);
-	const id = browserId(input.browserId);
-	if (!Object.hasOwn(input, "deliveredHtml")) return { sessionId, browserId: id, profileId };
+	const target = {
+		sessionId: browserSessionId(input.sessionId),
+		browserId: browserId(input.browserId),
+		profileId: browserProfileId(input.profileId),
+	};
+	if (Object.hasOwn(input, "startAtGoogle")) {
+		if (typeof input.startAtGoogle !== "boolean" || Object.hasOwn(input, "deliveredHtml")) {
+			throw new TypeError("Invalid browser start page");
+		}
+		return { ...target, startAtGoogle: input.startAtGoogle };
+	}
+	if (!Object.hasOwn(input, "deliveredHtml")) return target;
 	const deliveredHtml = validateReadPreviewFileInput(input.deliveredHtml);
 	if (
 		deliveredHtml.source !== "delivered" ||
-		(deliveredHtml.rootSessionId ?? deliveredHtml.sessionId) !== sessionId ||
-		profileId !== DEFAULT_BROWSER_PROFILE_ID
+		(deliveredHtml.rootSessionId ?? deliveredHtml.sessionId) !== target.sessionId ||
+		target.profileId !== DEFAULT_BROWSER_PROFILE_ID
 	) {
 		throw new TypeError("Invalid delivered HTML browser owner");
 	}
-	return { sessionId, browserId: id, profileId, deliveredHtml };
+	return { ...target, deliveredHtml };
 }
 
 export function validateCloseBrowserInput(value: unknown): DesktopCloseBrowserInput {
@@ -1529,7 +1537,7 @@ export function validateDesktopBrowserEvent(value: unknown): DesktopBrowserEvent
 	if (type === "command") {
 		const event = exactRecord(value, ["type", "browserId", "command"], "browser command event");
 		if (
-			!(["find", "print", "zoom-in", "zoom-out", "zoom-reset", "close-tab"] as const).includes(
+			!(["find", "print", "zoom-in", "zoom-out", "zoom-reset", "close-tab", "escape"] as const).includes(
 				event.command as DesktopBrowserCommand,
 			)
 		) {

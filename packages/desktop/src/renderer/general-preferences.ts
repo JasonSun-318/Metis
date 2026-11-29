@@ -21,6 +21,7 @@ export interface GeneralPreferences {
 	readonly chatFont: ProseFontPreference;
 	readonly codeFont: ProseFontPreference;
 	readonly contentFontSize: ContentFontSizePreference;
+	readonly botShowTabbar: boolean;
 }
 
 export const DEFAULT_GENERAL_PREFERENCES: GeneralPreferences = {
@@ -28,6 +29,7 @@ export const DEFAULT_GENERAL_PREFERENCES: GeneralPreferences = {
 	chatFont: "system-sans",
 	codeFont: "system-sans",
 	contentFontSize: "15px",
+	botShowTabbar: true,
 };
 
 export const PROSE_FONT_OPTIONS = [
@@ -67,6 +69,10 @@ export function loadGeneralPreferences(storage: Pick<Storage, "getItem">): Gener
 			contentFontSize: isContentFontSizePreference(parsed?.contentFontSize)
 				? parsed.contentFontSize
 				: DEFAULT_GENERAL_PREFERENCES.contentFontSize,
+			botShowTabbar:
+				typeof parsed?.botShowTabbar === "boolean"
+					? parsed.botShowTabbar
+					: DEFAULT_GENERAL_PREFERENCES.botShowTabbar,
 		};
 	} catch {
 		return DEFAULT_GENERAL_PREFERENCES;

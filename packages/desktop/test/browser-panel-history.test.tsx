@@ -524,4 +524,35 @@ describe("BrowserPanel history", () => {
 		await flush();
 		expect(container.textContent).toBe("");
 	});
+
+	it("aborts opening a stale history menu when its preview capture is superseded", async () => {
+		const pendingPreview = deferred<string>();
+		const { api, emitBrowserEvent } = browserPanelApi();
+		api.captureBrowserPreview = vi.fn().mockReturnValue(pendingPreview.promise);
+		const { container } = renderPanel(api);
+		await flush();
+		await act(async () => {
+			emitBrowserEvent({
+				type: "state",
+				state: {
+					browserId: "browser-1",
+					profileId: DEFAULT_BROWSER_PROFILE_ID,
+					url: "https://example.com/",
+					title: "Example",
+					faviconUrl: null,
+					loading: false,
+					canGoBack: false,
+					canGoForward: false,
+					zoomPercent: 100,
+				},
+			});
+		});
+
+		await act(async () => button(container, "History")!.click());
+		// Closing history via Escape (or switching before capture completes) bumps previewRequestRef.
+		await act(async () => button(container, "History")!.click());
+		await act(async () => pendingPreview.resolve("data:image/png;base64,iVBORw0KGgo="));
+		await flush();
+		expect(container.querySelector(".browser-history-menu")).toBeNull();
+	});
 });

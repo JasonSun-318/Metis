@@ -13,7 +13,7 @@ export function DialogFrame({
 	readonly cancellable: boolean;
 	readonly children: React.ReactNode;
 	readonly className?: string;
-	readonly descriptionId: string;
+	readonly descriptionId?: string;
 	readonly initialFocus: RefObject<HTMLElement | null>;
 	readonly onCancel: () => void;
 	readonly titleId: string;

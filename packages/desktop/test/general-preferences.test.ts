@@ -23,13 +23,20 @@ describe("general preferences", () => {
 		expect(loadGeneralPreferences(localStorage)).toEqual(DEFAULT_GENERAL_PREFERENCES);
 		localStorage.setItem(
 			GENERAL_PREFERENCES_STORAGE_KEY,
-			JSON.stringify({ motion: "reduced", chatFont: "unknown", codeFont: "system-serif", contentFontSize: "99px" }),
+			JSON.stringify({
+				motion: "reduced",
+				chatFont: "unknown",
+				codeFont: "system-serif",
+				contentFontSize: "99px",
+				botShowTabbar: "nope",
+			}),
 		);
 		expect(loadGeneralPreferences(localStorage)).toEqual({
 			motion: "reduced",
 			chatFont: "system-sans",
 			codeFont: "system-serif",
 			contentFontSize: "15px",
+			botShowTabbar: true,
 		});
 		localStorage.setItem(GENERAL_PREFERENCES_STORAGE_KEY, "{");
 		expect(loadGeneralPreferences(localStorage)).toEqual(DEFAULT_GENERAL_PREFERENCES);
@@ -41,9 +48,11 @@ describe("general preferences", () => {
 			chatFont: "system-sans",
 			codeFont: "anthropic-serif",
 			contentFontSize: "20px",
+			botShowTabbar: false,
 		} as const;
 		saveGeneralPreferences(localStorage, value);
 		expect(JSON.parse(localStorage.getItem(GENERAL_PREFERENCES_STORAGE_KEY)!)).toEqual(value);
+		expect(loadGeneralPreferences(localStorage).botShowTabbar).toBe(false);
 	});
 
 	it("resolves system motion and applies resolved motion, font stacks, and content size", () => {
@@ -51,7 +60,13 @@ describe("general preferences", () => {
 		expect(resolveReducedMotion("system", { matches: false })).toBe(false);
 		expect(resolveReducedMotion("reduced", { matches: false })).toBe(true);
 		applyGeneralPreferencesToDocument(
-			{ motion: "reduced", chatFont: "anthropic-serif", codeFont: "system-sans", contentFontSize: "20px" },
+			{
+				motion: "reduced",
+				chatFont: "anthropic-serif",
+				codeFont: "system-sans",
+				contentFontSize: "20px",
+				botShowTabbar: true,
+			},
 			{ matches: false },
 		);
 		expect(document.documentElement.dataset.motion).toBe("reduced");
@@ -67,7 +82,7 @@ describe("general preferences", () => {
 			["system-sans", "-apple-system"],
 		] as const) {
 			applyGeneralPreferencesToDocument(
-				{ motion: "system", chatFont: font, codeFont: font, contentFontSize: "15px" },
+				{ motion: "system", chatFont: font, codeFont: font, contentFontSize: "15px", botShowTabbar: true },
 				{ matches: false },
 			);
 			expect(document.documentElement.style.getPropertyValue("--chat-prose-font")).toContain(expected);

@@ -32,6 +32,7 @@ function archive(selection: DesktopAttachmentSelection): ImportInput | null {
 }
 
 export function SkillCreationDialog({
+	bot,
 	initialCwd,
 	onCancel,
 	onChooseProject,
@@ -44,6 +45,7 @@ export function SkillCreationDialog({
 	projects,
 	source,
 }: {
+	readonly bot?: boolean;
 	readonly source: WritableSkillSourceView;
 	readonly initialCwd: string | null;
 	readonly projects: readonly SkillProjectOption[];
@@ -58,7 +60,7 @@ export function SkillCreationDialog({
 		inspection: Inspection,
 		candidateIds: readonly string[],
 	) => Promise<void>;
-	readonly onCreateWithMetis: (target: SkillCreationTarget) => Promise<void>;
+	readonly onCreateWithMetis?: (target: SkillCreationTarget) => Promise<void>;
 	readonly onCustom: (target: SkillCreationTarget) => void;
 }) {
 	const { t } = useTranslation();
@@ -200,12 +202,16 @@ export function SkillCreationDialog({
 					</button>
 				)}
 				<div>
-					<h2 id="skill-create-title">{t(source === "project" ? "Create Project Skill" : "Create User Skill")}</h2>
+					<h2 id="skill-create-title">
+						{t(bot ? "New Skill" : source === "project" ? "Create Project Skill" : "Create User Skill")}
+					</h2>
 					<p id="skill-create-description">
 						{t(
-							source === "project"
-								? "Choose where to create the Skill, then how to create it."
-								: "Choose how you want to create this user-wide Skill.",
+							bot
+								? "Choose how to create this Skill."
+								: source === "project"
+									? "Choose where to create the Skill, then how to create it."
+									: "Choose how you want to create this user-wide Skill.",
 						)}
 					</p>
 				</div>
@@ -237,23 +243,26 @@ export function SkillCreationDialog({
 			)}
 			{step === "methods" && (
 				<div className="skill-create-methods">
+					{onCreateWithMetis && (
+						<button
+							aria-label={t("Create with Metis")}
+							disabled={!target || pending}
+							onClick={() => void run(() => onCreateWithMetis(target!))}
+							ref={firstMethod}
+							type="button"
+						>
+							<span>
+								<Robot aria-hidden="true" size={iconSize.xl} />
+							</span>
+							<span>
+								<strong>{t("Create with Metis")}</strong>
+								<small>{t("Start a Chat that helps define and build the Skill.")}</small>
+							</span>
+							<CaretRight aria-hidden="true" size={iconSize.lg} />
+						</button>
+					)}
 					<button
-						aria-label={t("Create with Metis")}
-						disabled={!target || pending}
-						onClick={() => void run(() => onCreateWithMetis(target!))}
-						ref={firstMethod}
-						type="button"
-					>
-						<span>
-							<Robot aria-hidden="true" size={iconSize.xl} />
-						</span>
-						<span>
-							<strong>{t("Create with Metis")}</strong>
-							<small>{t("Start a Chat that helps define and build the Skill.")}</small>
-						</span>
-						<CaretRight aria-hidden="true" size={iconSize.lg} />
-					</button>
-					<button
+						ref={onCreateWithMetis ? undefined : firstMethod}
 						aria-label={t("Upload Skill")}
 						disabled={!target || pending}
 						onClick={() => setStep("upload")}

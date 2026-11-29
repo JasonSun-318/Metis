@@ -17,8 +17,12 @@ function rules(): CSSRuleList {
 }
 
 function rule(selector: string, scope = rules()): CSSStyleDeclaration {
+	const normalized = selector.replace(/\s+/gu, " ").trim();
 	const match = Array.from(scope).find(
-		(candidate): candidate is CSSStyleRule => "selectorText" in candidate && candidate.selectorText === selector,
+		(candidate): candidate is CSSStyleRule =>
+			"selectorText" in candidate &&
+			typeof candidate.selectorText === "string" &&
+			candidate.selectorText.replace(/\s+/gu, " ").trim() === normalized,
 	);
 	if (!match) throw new Error(`Missing CSS rule: ${selector}`);
 	return match.style;
@@ -89,5 +93,38 @@ describe("Browser chrome geometry and interaction styles", () => {
 		for (const selector of [".browser-toolbar-button", ".browser-address-open"]) {
 			expect(rule(selector).animation).toBe("");
 		}
+	});
+
+	it("styles the expanded Bot browser as a full-window Chrome frame with macOS traffic-light clearance and rounded browser card", () => {
+		expect(rule(".modal-backdrop:has(> .bot-expanded-browser)").padding).toBe("0px");
+		expect(rule(':root[data-platform="win32"] .modal-backdrop:has(> .bot-expanded-browser)').top).toBe(
+			"var(--windows-titlebar-height)",
+		);
+		expect(rule(".bot-expanded-browser").width).toBe("100%");
+		expect(rule(".bot-expanded-browser").height).toBe("100%");
+		expect(rule(".bot-chrome-tabstrip").height).toBe("var(--titlebar-height, 46px)");
+		expect(rule(':root[data-platform="darwin"]:not([data-fullscreen="true"]) .bot-chrome-tabstrip').paddingLeft).toBe(
+			"84px",
+		);
+		expect(rule(".bot-chrome-card").borderRadius).toBe("12px 12px 0 0");
+		expect(rule(".bot-expanded-browser .browser-toolbar").height).toBe("44px");
+		expect(rule(".bot-expanded-browser .browser-navigation").order).toBe("1");
+		expect(rule(".bot-expanded-browser .browser-address-form").order).toBe("2");
+		expect(rule(".bot-expanded-browser .browser-history").order).toBe("3");
+		expect(rule(".bot-expanded-browser .browser-downloads").order).toBe("4");
+		expect(rule(".bot-expanded-browser .browser-profile-select").order).toBe("5");
+		expect(rule(".bot-expanded-browser .browser-more").order).toBe("6");
+		expect(rule(".bot-expanded-browser .browser-address-field").borderRadius).toBe("var(--radius-full)");
+		expect(rule(".bot-expanded-browser .browser-toolbar-button").borderRadius).toBe("var(--radius-full)");
+		expect(
+			rule(
+				".bot-expanded-browser .browser-view-anchor, .bot-expanded-browser .browser-start-page, .bot-expanded-browser .browser-empty",
+			).top,
+		).toBe("44px");
+		expect(
+			rule(
+				".bot-expanded-browser .browser-panel.has-control-bar:has(.browser-handoff-bar) .browser-view-anchor, .bot-expanded-browser .browser-panel.has-control-bar:has(.browser-handoff-bar) .browser-start-page, .bot-expanded-browser .browser-panel.has-control-bar:has(.browser-handoff-bar) .browser-empty",
+			).top,
+		).toBe("102px");
 	});
 });

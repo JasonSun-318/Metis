@@ -8,12 +8,14 @@ import type {
 } from "@metis/app-protocol";
 import type { BotComposerInteraction } from "@metis/bot";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useTranscriptScrollFade } from "../hooks/use-transcript-scroll-fade.ts";
 import { ArrowDown } from "../icons.tsx";
 import { iconSize } from "../ui/icon-size.ts";
 import type { WorkMode } from "../work-mode.ts";
+import { BotPeerHistory, BotPeerNotice, type ReadBotMessageHistory } from "./BotPeerHistory.tsx";
+import { type BotPeerMessageRow, groupBotPeerMessageRows } from "./bot-peer-message-groups.ts";
 import { CodeTranscriptTurn } from "./CodeTranscriptTurn.tsx";
 import {
 	ConversationInteractionContext,
@@ -31,6 +33,7 @@ import { buildTurnPresentation, isInternalAgentCoordinationItem, messageText } f
 
 interface TranscriptProps {
 	readonly bot?: BotView;
+	readonly readBotMessageHistory?: ReadBotMessageHistory;
 	readonly interactions?: ConversationInteractions;
 	readonly quoteSessionId?: string;
 	readonly showNavigation?: boolean;
@@ -62,10 +65,7 @@ interface TranscriptProps {
 	readonly ariaLabel?: string;
 }
 
-interface TranscriptRow {
-	readonly key: string;
-	readonly itemIds: string[];
-}
+type TranscriptRow = BotPeerMessageRow;
 
 export function shouldAdjustTranscriptScroll(rowEnd: number, scrollTop: number): boolean {
 	return rowEnd < scrollTop;
@@ -120,8 +120,26 @@ function transcriptRows(
 	return rows;
 }
 
+function hasVisibleBotRowContent(
+	items: readonly ItemView[],
+	pendingToolIds: ReadonlySet<string>,
+	activeTurnId: string | null | undefined,
+): boolean {
+	if (items.length === 0) return false;
+	if (activeTurnId != null && items.some((item) => item.turnId === activeTurnId)) return true;
+	if (items[0]?.botMessage) return true;
+	if (items.some((item) => item.content.some((block) => block.type === "compaction" || block.type === "plan")))
+		return true;
+	const presentation = buildTurnPresentation(items);
+	if (presentation.users.length > 0 || presentation.deliveredFiles.length > 0) return true;
+	return presentation.segments.some(
+		(segment) => segment.type !== "activity" || segment.calls.some((call) => pendingToolIds.has(call.toolCallId)),
+	);
+}
+
 export function Transcript({
 	bot,
+	readBotMessageHistory,
 	interactions,
 	quoteSessionId,
 	showNavigation = false,
@@ -153,6 +171,10 @@ export function Transcript({
 	planActionsBusy = false,
 }: TranscriptProps) {
 	const { t } = useTranslation();
+	const [peerHistory, setPeerHistory] = useState<{
+		peer: NonNullable<ItemView["botMessage"]>["sender"];
+		anchor: string;
+	} | null>(null);
 	const [receipts, setReceipts] = useState<ReadonlyMap<string, InteractionReceipt>>(new Map());
 	const boundInteractions = useMemo(() => {
 		if (!interactions) return undefined;
@@ -228,7 +250,17 @@ export function Transcript({
 		setQuoteJump(null);
 	}, []);
 	const transcript = useMemo(() => {
-		const rows = transcriptRows(appearance, itemIds, itemsById);
+		const rawRows = groupBotPeerMessageRows(transcriptRows(appearance, itemIds, itemsById), itemsById, bot?.botId);
+		const pendingToolIds = new Set(boundInteractions?.requests.map(interactionToolId).filter(Boolean) as string[]);
+		const rows = bot
+			? rawRows.filter((row) => {
+					const items = row.itemIds.flatMap((id) => {
+						const item = itemsById.get(id);
+						return item ? [item] : [];
+					});
+					return hasVisibleBotRowContent(items, pendingToolIds, activeTurnId);
+				})
+			: rawRows;
 		const calls = new Set(
 			itemIds.flatMap(
 				(id) =>
@@ -239,7 +271,7 @@ export function Transcript({
 		if (boundInteractions?.requests.some((request) => !calls.has(interactionToolId(request) ?? "")))
 			rows.push({ key: "pending-interactions", itemIds: [] });
 		return rows;
-	}, [appearance, itemIds, itemsById, boundInteractions]);
+	}, [activeTurnId, appearance, itemIds, itemsById, boundInteractions, bot]);
 	const latestAnswerActionsTurnKey = useMemo(() => {
 		for (let index = transcript.length - 1; index >= 0; index -= 1) {
 			const row = transcript[index]!;
@@ -264,7 +296,7 @@ export function Transcript({
 	);
 	const botHost = [...virtualRows]
 		.reverse()
-		.find((row) => row.key === "session-bot-presence" || row.itemIds.length > 0);
+		.find((row) => row.key === "session-bot-presence" || row.itemIds.some((id) => !itemsById.get(id)?.botMessage));
 	const botHostKey = botHost?.key;
 	const botItems = useMemo(
 		() =>
@@ -624,6 +656,7 @@ export function Transcript({
 		<ConversationInteractionContext.Provider value={interactionContext}>
 			<section
 				ref={rootRef}
+				style={bot ? ({ "--bot-user-color": bot.appearance.color } as CSSProperties) : undefined}
 				className={`transcript transcript-${appearance}${navigation.length > 0 ? " has-navigation" : ""}`}
 				aria-label={t(ariaLabel)}
 			>
@@ -784,6 +817,7 @@ export function Transcript({
 								);
 							}
 							if (items.length === 0) return null;
+							const mail = items[0]!.botMessage;
 							const planBlock = items
 								.flatMap((item) => item.content)
 								.find(
@@ -813,6 +847,7 @@ export function Transcript({
 								);
 							}
 							const compaction = items.some((item) => item.content.some((block) => block.type === "compaction"));
+							const nextIsPeerNotice = Boolean(nextItems[0]?.botMessage);
 							const running =
 								activeTurnId !== null &&
 								activeTurnId !== undefined &&
@@ -825,18 +860,27 @@ export function Transcript({
 										compaction
 											? "transcript-compaction-row"
 											: appearance === "chat"
-												? `transcript-turn${bot ? " bot-transcript-turn" : ""}`
+												? `transcript-turn${bot ? " bot-transcript-turn" : ""}${mail ? " bot-peer-notice-row" : ""}`
 												: "code-transcript-turn"
 									}
 									data-index={row.index}
 									data-transcript-item={appearance === "code" ? transcriptRow.itemIds.at(-1) : undefined}
 									data-transcript-turn={transcriptRow.key}
 									data-continues={continues || undefined}
+									data-before-peer-notice={!mail && nextIsPeerNotice ? "true" : undefined}
 									key={row.key}
 									ref={virtualizer.measureElement}
 									style={{ transform: `translateY(${row.start}px)` }}
 								>
-									{compaction ? (
+									{mail ? (
+										<BotPeerNotice
+											items={items}
+											bot={bot}
+											onOpen={(peer) =>
+												setPeerHistory({ peer, anchor: items.at(-1)!.botMessage!.messageId })
+											}
+										/>
+									) : compaction ? (
 										<div>
 											<hr aria-label={t("Compacted")} className="sr-only" />
 											<span aria-hidden="true">{t("Compacted")}</span>
@@ -922,6 +966,19 @@ export function Transcript({
 					)
 				)}
 			</section>
+			{peerHistory && bot && readBotMessageHistory && (
+				<BotPeerHistory
+					key={peerHistory.anchor}
+					bot={bot}
+					peer={peerHistory.peer}
+					anchor={peerHistory.anchor}
+					liveItems={itemsById}
+					readHistory={readBotMessageHistory}
+					onOpenFile={onOpenDeliveredFile}
+					onPreviewFile={onPreviewDeliveredFile}
+					onClose={() => setPeerHistory(null)}
+				/>
+			)}
 		</ConversationInteractionContext.Provider>
 	);
 }

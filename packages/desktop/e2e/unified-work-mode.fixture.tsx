@@ -157,6 +157,7 @@ const api = {
 	listSchedules: async () => ({ tasks: [], nextAfterTaskId: null, unreadCount: 0 }),
 	listSessions: async () => ({ sessions, nextAfterSessionId: null }),
 	listBots: async () => ({ bots: [] }),
+	listBotGroups: async () => ({ groups: [] }),
 	listArchivedConversations: async () => ({ conversations: [], nextCursor: null }),
 	openSession: async ({ sessionId }: { sessionId: string }) => snapshot(sessionId),
 	subscribeSession: async ({ sessionId }: { sessionId: string }) => snapshot(sessionId),

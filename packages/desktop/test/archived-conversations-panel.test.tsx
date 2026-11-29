@@ -261,6 +261,7 @@ describe("archived conversations settings", () => {
 						chatFont: "anthropic-serif",
 						codeFont: "system-sans",
 						contentFontSize: "15px",
+						botShowTabbar: true,
 					}}
 					onClose={vi.fn()}
 					onGeneralPreferencesChange={vi.fn()}

@@ -95,7 +95,7 @@ export default function BotAvatar({
 		botRef.current?.setAttribute("shape", appearance.shape);
 		botRef.current?.setAttribute("color", appearance.color);
 		botRef.current?.setAttribute("eye-color", eyeColor(appearance.color));
-	}, [appearance]);
+	}, [appearance.color, appearance.shape]);
 
-	return <span aria-hidden="true" className="turn-runtime-bot" ref={hostRef} />;
+	return <span aria-hidden="true" className="turn-runtime-bot" ref={hostRef} style={{ width: size, height: size }} />;
 }

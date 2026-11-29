@@ -1,3 +1,4 @@
+import type { WorkspaceSpace } from "./workspace-space.ts";
 import type { SessionWorkspace, WorkspacePane, WorkspaceTab } from "./workspace-tabs.ts";
 
 /**
@@ -8,6 +9,11 @@ import type { SessionWorkspace, WorkspacePane, WorkspaceTab } from "./workspace-
  */
 
 export const WORKSPACE_LAYOUT_STORAGE_KEY = "metis.workspace-layout.v1";
+export const BOT_WORKSPACE_LAYOUT_STORAGE_KEY = "metis.workspace-layout.bot.v1";
+
+export function workspaceLayoutStorageKey(space: WorkspaceSpace = "work"): string {
+	return space === "bot" ? BOT_WORKSPACE_LAYOUT_STORAGE_KEY : WORKSPACE_LAYOUT_STORAGE_KEY;
+}
 
 const SCHEMA_VERSION = 1;
 const MAX_SAVED_PANES = 6;
@@ -214,10 +220,11 @@ export function restoreWorkspaceLayout(
 export function loadWorkspaceLayout(
 	storage: LayoutStorage,
 	predicate: (id: string) => boolean,
+	storageKey = WORKSPACE_LAYOUT_STORAGE_KEY,
 ): SessionWorkspace | null {
 	let raw: string | null = null;
 	try {
-		raw = storage.getItem(WORKSPACE_LAYOUT_STORAGE_KEY);
+		raw = storage.getItem(storageKey);
 	} catch {
 		return null;
 	}
@@ -228,9 +235,13 @@ export function loadWorkspaceLayout(
  * Persists the layout whitelist. Storage failures (quota, private mode, unavailable backend)
  * leave existing data untouched; layout persistence is best-effort and never blocks the app.
  */
-export function saveWorkspaceLayout(storage: LayoutStorage, workspace: SessionWorkspace): void {
+export function saveWorkspaceLayout(
+	storage: LayoutStorage,
+	workspace: SessionWorkspace,
+	storageKey = WORKSPACE_LAYOUT_STORAGE_KEY,
+): void {
 	try {
-		storage.setItem(WORKSPACE_LAYOUT_STORAGE_KEY, serializeWorkspaceLayout(workspace));
+		storage.setItem(storageKey, serializeWorkspaceLayout(workspace));
 	} catch {
 		// Unavailable or full storage must not surface in the workspace lifecycle.
 	}

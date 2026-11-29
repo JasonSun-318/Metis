@@ -1,7 +1,9 @@
-import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from "react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMenuPresence } from "../hooks/use-menu-presence.ts";
+import { Check } from "../icons.tsx";
+import { iconSize } from "../ui/icon-size.ts";
 import { AnimatedMenu } from "./AnimatedMenu.tsx";
 import "../styles/workspace-tab-menu.css";
 
@@ -15,6 +17,12 @@ export interface WorkspaceTabMenuItem {
 	readonly label: string;
 	readonly title?: string;
 	readonly disabled?: boolean;
+	readonly icon?: ReactNode;
+	readonly trailing?: string;
+	readonly selected?: boolean;
+	readonly separatorBefore?: boolean;
+	readonly closeOnSelect?: boolean;
+	readonly role?: "menuitem" | "menuitemcheckbox" | "menuitemradio";
 	readonly onSelect: () => void;
 }
 
@@ -31,13 +39,43 @@ interface WorkspaceTabMenuProps {
 	readonly open?: boolean;
 	readonly restoreFocusTo?: HTMLElement | null;
 	readonly portalContainer?: HTMLElement;
+	/** Keep pointerdown on an element anchor from closing before the anchor's click toggles it. */
+	readonly toggleOnAnchor?: boolean;
 }
 
-const enabledItems = (menu: HTMLElement): HTMLButtonElement[] => [
-	...menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
-];
+const enabledItems = (menu: HTMLElement): HTMLButtonElement[] =>
+	Array.from(menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
 
 const clamp = (value: number, maximum: number): number => Math.max(VIEWPORT_MARGIN, Math.min(maximum, value));
+
+function WorkspaceMenuItem({ item, onSelect }: { readonly item: WorkspaceTabMenuItem; readonly onSelect: () => void }) {
+	const children = (
+		<>
+			{item.icon && <span className="workspace-tab-menu-item-icon">{item.icon}</span>}
+			<span>{item.label}</span>
+			{item.trailing && <span className="workspace-tab-menu-item-trailing">{item.trailing}</span>}
+			{item.selected && <Check aria-hidden="true" className="workspace-tab-menu-item-check" size={iconSize.md} />}
+		</>
+	);
+	const props = { disabled: item.disabled, onClick: onSelect, title: item.title, type: "button" as const };
+	if (item.role === "menuitemcheckbox")
+		return (
+			<button {...props} aria-checked={item.selected ?? false} role="menuitemcheckbox">
+				{children}
+			</button>
+		);
+	if (item.role === "menuitemradio")
+		return (
+			<button {...props} aria-checked={item.selected ?? false} role="menuitemradio">
+				{children}
+			</button>
+		);
+	return (
+		<button {...props} role="menuitem">
+			{children}
+		</button>
+	);
+}
 
 /**
  * Body-portal tab action menu with fixed viewport positioning. A null anchor
@@ -51,6 +89,7 @@ export function WorkspaceTabMenu({
 	open = true,
 	restoreFocusTo = null,
 	portalContainer = document.body,
+	toggleOnAnchor = false,
 }: WorkspaceTabMenuProps) {
 	const isOpen = open && anchor !== null;
 	const presence = useMenuPresence(isOpen);
@@ -131,7 +170,9 @@ export function WorkspaceTabMenu({
 		if (!opened) return;
 		const onPointerDown = (event: PointerEvent) => {
 			// An outside press closes without stealing the new target's focus.
-			if (menuRef.current?.contains(event.target as Node)) return;
+			const target = event.target as Node;
+			if (menuRef.current?.contains(target)) return;
+			if (toggleOnAnchor && renderedAnchor?.kind === "element" && renderedAnchor.element.contains(target)) return;
 			close(false);
 		};
 		const onKeyDown = (event: KeyboardEvent) => {
@@ -155,7 +196,7 @@ export function WorkspaceTabMenu({
 			window.removeEventListener("scroll", onUpdate, true);
 			window.removeEventListener("blur", onBlur);
 		};
-	}, [opened, measure, close]);
+	}, [opened, measure, close, renderedAnchor, toggleOnAnchor]);
 
 	const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
 		if (event.key === "Escape") {
@@ -207,19 +248,16 @@ export function WorkspaceTabMenu({
 			style={style}
 		>
 			{lastContent.items.map((item) => (
-				<button
-					disabled={item.disabled}
-					key={item.key}
-					onClick={() => {
-						item.onSelect();
-						close(true);
-					}}
-					role="menuitem"
-					title={item.title}
-					type="button"
-				>
-					<span>{item.label}</span>
-				</button>
+				<Fragment key={item.key}>
+					{item.separatorBefore && <hr />}
+					<WorkspaceMenuItem
+						item={item}
+						onSelect={() => {
+							item.onSelect();
+							if (item.closeOnSelect !== false) close(true);
+						}}
+					/>
+				</Fragment>
 			))}
 		</AnimatedMenu>,
 		lastContent.portalContainer,

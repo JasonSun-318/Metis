@@ -147,4 +147,50 @@ describe("MenuSelect", () => {
 			"Choose model",
 		);
 	});
+
+	it("keeps keyboard focus on the navigated option when parent re-renders with a fresh onOpenChange", async () => {
+		let open = false;
+		const renderControlled = async (onOpenChange: (next: boolean) => void) => {
+			await act(async () =>
+				root.render(
+					<MenuSelect
+						ariaLabel="Profile"
+						onChange={vi.fn()}
+						onOpenChange={onOpenChange}
+						open={open}
+						options={[
+							{ value: "default", label: "Default" },
+							{ value: "work", label: "Work" },
+							{ value: "personal", label: "Personal" },
+						]}
+						value="default"
+					/>,
+				),
+			);
+		};
+		await renderControlled((next) => {
+			open = next;
+		});
+		const trigger = container.querySelector<HTMLButtonElement>("button")!;
+		await act(async () => trigger.click());
+		await renderControlled((next) => {
+			open = next;
+		});
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(document.activeElement?.textContent).toBe("Default");
+
+		await press(document.activeElement!, "ArrowDown");
+		expect(document.activeElement?.textContent).toBe("Work");
+
+		// Parent re-renders with a brand new unmemoized callback; focus must remain on "Work".
+		await renderControlled((next) => {
+			open = next;
+		});
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(document.activeElement?.textContent).toBe("Work");
+	});
 });

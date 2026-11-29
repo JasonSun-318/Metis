@@ -10,6 +10,7 @@ import { useTranslation } from "react-i18next";
 import { localeForIntl } from "../i18n.ts";
 import { ArrowsClockwise, CaretRight, Key, PencilSimple, Trash } from "../icons.tsx";
 import { iconSize } from "../ui/icon-size.ts";
+import { sourceLabel } from "./extension-source-label.ts";
 import { stateLabel } from "./mcp-state-label.ts";
 
 function message(cause: unknown): string {
@@ -247,6 +248,7 @@ function McpConfiguration({ server }: { readonly server: McpServerSummaryView })
 }
 
 export function McpDetail({
+	hideScope,
 	actionsEnabled,
 	detail,
 	detailError,
@@ -261,6 +263,7 @@ export function McpDetail({
 	pendingAction,
 	refreshedAt,
 }: {
+	readonly hideScope?: boolean;
 	readonly actionsEnabled: boolean;
 	readonly detail: McpServerDetailView;
 	readonly detailError: string | null;
@@ -325,7 +328,7 @@ export function McpDetail({
 					</h1>
 					<p>{server.transport === "http" ? server.url : server.command}</p>
 					<span>
-						{t(server.scope === "plugin" ? "Plugin" : server.scope === "user" ? "User" : "Project")} ·{" "}
+						{!hideScope && `${t(sourceLabel(server.scope))} · `}
 						{t(stateLabel(server.state))}
 					</span>
 				</div>
@@ -466,8 +469,12 @@ export function McpDetail({
 				</article>
 				<aside className="plugins-detail-meta">
 					<dl>
-						<dt>{t("Scope")}</dt>
-						<dd>{t(server.scope === "plugin" ? "Plugin" : server.scope === "user" ? "User" : "Project")}</dd>
+						{!hideScope && (
+							<>
+								<dt>{t("Scope")}</dt>
+								<dd>{t(sourceLabel(server.scope))}</dd>
+							</>
+						)}
 						{server.pluginOwner && (
 							<>
 								<dt>{t("Plugin")}</dt>

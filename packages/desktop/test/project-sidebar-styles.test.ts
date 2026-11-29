@@ -33,20 +33,20 @@ describe("Project sidebar motion", () => {
 		expect(css).not.toContain(".turn-answer { color: var(--text-27); font-family: ui-serif");
 	});
 
-	it("uses flat neutral-gray hover and active states", () => {
+	it("uses neutral hover states and token-driven depth on selected items", () => {
 		const hover = rule(
 			".session-row:hover > .session-button:not(:disabled), .session-row:focus-within > .session-button:not(:disabled)",
 		);
-		expect(hover.background).toBe("var(--surface-09)");
+		expect(hover.background).toBe("var(--panel-hover)");
 		expect(hover.boxShadow).toBe("");
 		const active = rule('.session-button[aria-current="page"]');
 		expect(active.background).toBe("var(--panel-selected)");
-		expect(active.boxShadow).toBe("none");
+		expect(active.boxShadow).toBe("var(--sidebar-selected-shadow)");
 		const activeInteraction = rule(
 			'.session-row:hover > .session-button[aria-current="page"], .session-row:focus-within > .session-button[aria-current="page"]',
 		);
 		expect(activeInteraction.background).toBe("var(--panel-selected)");
-		expect(activeInteraction.boxShadow).toBe("none");
+		expect(activeInteraction.boxShadow).toBe("var(--sidebar-selected-shadow)");
 		const action = rule(
 			'.session-actions > button:hover:not(:disabled), .session-actions > button[aria-expanded="true"]',
 		);
@@ -58,6 +58,18 @@ describe("Project sidebar motion", () => {
 		expect(rule(".mode-switch").boxShadow).toBe("var(--mode-switch-track-shadow)");
 		expect(rule(".mode-switch-indicator").background).toBe("var(--mode-switch-active)");
 		expect(rule(".mode-switch-indicator").boxShadow).toBe("var(--mode-switch-shadow)");
+		expect(rule(".new-task-button, .sidebar-nav-button").height).toBe("32px");
+		expect(rule(".session-button").height).toBe("32px");
+		expect(rule(".project-heading").height).toBe("32px");
+		expect(rule('.session-sidebar[data-space="work"] .session-motion-item + .session-motion-item').marginTop).toBe(
+			"2px",
+		);
+		expect(css).toContain('.project-list[data-scroll-fade="true"]');
+		const indicator = rule(".sidebar-selection-indicator");
+		expect(indicator.background).toBe("var(--panel-selected)");
+		expect(indicator.boxShadow).toBe("var(--sidebar-selected-shadow)");
+		expect(indicator.transition).toContain("transform");
+		expect(css).toContain(':root[data-motion="reduced"] .sidebar-selection-indicator { transition: none; }');
 		expect(tokens).toContain("--shadow: 0 1px 3px rgb(0 0 0 / 12%);");
 	});
 
@@ -71,7 +83,8 @@ describe("Project sidebar motion", () => {
 					value === "var(--shadow-float)" ||
 					value === "var(--overlay-shadow)" ||
 					value === "var(--mode-switch-shadow)" ||
-					value === "var(--mode-switch-track-shadow)",
+					value === "var(--mode-switch-track-shadow)" ||
+					value === "var(--sidebar-selected-shadow)",
 			),
 		).toBe(true);
 		expect(tokens).toContain("--overlay-shadow: 0 10px 24px rgb(0 0 0 / 28%), 0 1px 4px rgb(0 0 0 / 18%);");
@@ -92,13 +105,13 @@ describe("Project sidebar motion", () => {
 	});
 
 	it("matches the nested session grouping menu geometry and neutral palette", () => {
-		expect(rule(".session-grouping-label").top).toBe("12px");
-		expect(rule(".session-grouping-label").left).toBe("7px");
-		expect(rule(".session-grouping-label").height).toBe("24px");
-		expect(rule(".session-grouping-control").top).toBe("12px");
-		expect(rule(".session-grouping-control").right).toBe("4px");
-		expect(rule(".session-grouping-trigger").width).toBe("24px");
-		expect(rule(".session-grouping-trigger").height).toBe("24px");
+		expect(rule(".session-grouping-label").top).toBe("10px");
+		expect(rule(".session-grouping-label").left).toBe("10px");
+		expect(rule(".session-grouping-label").height).toBe("28px");
+		expect(rule(".session-grouping-control").top).toBe("10px");
+		expect(rule(".session-grouping-control").right).toBe("2px");
+		expect(rule(".session-grouping-trigger").width).toBe("28px");
+		expect(rule(".session-grouping-trigger").height).toBe("28px");
 		expect(rule(".session-grouping-menu").background).toBe("var(--menu-bg)");
 		expect(rule(".session-grouping-menu").boxShadow).toBe("var(--overlay-shadow)");
 		expect(rule(".session-grouping-menu").display).toBe("grid");
@@ -209,8 +222,8 @@ describe("Project sidebar motion", () => {
 	it("reveals row actions on interaction and slides sessions into a collapsed drawer", () => {
 		expect(rule(".project-action-buttons").opacity).toBe("0");
 		expect(rule(".project-action-buttons").pointerEvents).toBe("none");
-		expect(rule(".project-actions").top).toBe("2px");
-		expect(rule(".project-actions").right).toBe("2px");
+		expect(rule(".project-actions").top).toBe("4px");
+		expect(rule(".project-actions").right).toBe("4px");
 		expect(rule(".project-action-buttons").height).toBe("24px");
 		expect(rule(".project-action-buttons").gap).toBe("2px");
 		expect(rule(".project-action-buttons > button").width).toBe("24px");
@@ -225,7 +238,7 @@ describe("Project sidebar motion", () => {
 			rule(
 				".project-heading:hover:not(:disabled), .project-heading:has(+ .project-actions:hover):not(:disabled), .project-heading:has(+ .project-actions:focus-within):not(:disabled)",
 			).background,
-		).toBe("var(--surface-09)");
+		).toBe("var(--panel-hover)");
 		expect(rule(".project-group:hover > .project-actions, .project-actions:focus-within").pointerEvents).toBe("auto");
 		expect(
 			rule(
@@ -240,7 +253,7 @@ describe("Project sidebar motion", () => {
 		expect(rule(".session-actions > button").opacity).toBe("0");
 		expect(rule(".session-actions").pointerEvents).toBe("none");
 		expect(rule(".session-actions > button").pointerEvents).toBe("auto");
-		expect(rule(".session-actions").top).toBe("0px");
+		expect(rule(".session-actions").top).toBe("2px");
 		expect(rule(".session-actions").right).toBe("2px");
 		expect(rule(".session-actions > button").width).toBe("28px");
 		expect(rule(".session-actions > button").height).toBe("28px");

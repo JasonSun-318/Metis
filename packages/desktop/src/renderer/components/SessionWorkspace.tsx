@@ -1,4 +1,4 @@
-import type { PlanView, SessionProcessView, SessionSummary } from "@metis/app-protocol";
+import type { BotView, PlanView, SessionProcessView, SessionSummary } from "@metis/app-protocol";
 import type {
 	CSSProperties,
 	DragEvent,
@@ -21,7 +21,7 @@ import { useWorkspaceFileEditing } from "../hooks/use-workspace-file-editing.ts"
 import { Books, ClipboardText, ClockCounterClockwise, FileText, Globe, Plus, TerminalWindow, X } from "../icons.tsx";
 import { SESSION_INDICATOR_LABELS, sessionIndicator } from "../session-view-utils.ts";
 import type { AppStore } from "../store/app-store.ts";
-import { useWorkspaceLayout } from "../use-workspace-layout.ts";
+import { crossSpaceChatTabIds, useWorkspaceLayout } from "../use-workspace-layout.ts";
 import type { WorkMode } from "../work-mode.ts";
 import {
 	displayFileName,
@@ -32,6 +32,7 @@ import {
 	saveStoredFiles,
 } from "../workspace-files.ts";
 import { projectPaneSizes } from "../workspace-layout.ts";
+import { sessionBelongsToSpace, type WorkspaceSpace } from "../workspace-space.ts";
 import { tabMotionAnimationsSupported, tabMotionReduced, tabStripLayout } from "../workspace-tab-motion.ts";
 import { applyWorkspaceTabSizing, useWorkspaceTabSizing } from "../workspace-tab-sizing.ts";
 import {
@@ -70,8 +71,9 @@ import {
 	workspaceTabs,
 } from "../workspace-tabs.ts";
 import { AgentConversation } from "./AgentConversation.tsx";
+import { BotBrowserEmpty, BotBrowserPreview, ExpandedBotBrowser } from "./BotBrowserPreview.tsx";
 import { useBotDirectory } from "./BotDirectoryContext.tsx";
-import { BotSidebar, type BotSidebarPage } from "./BotSidebar.tsx";
+import { type BotExtensionCounts, type BotExtensionPage, BotSidebar, type BotSidebarPage } from "./BotSidebar.tsx";
 import { BrowserPanel } from "./BrowserPanel.tsx";
 import { CodeChangesNavigationContext } from "./CodeChangesNavigationContext.ts";
 import { FilePanel } from "./FilePanel.tsx";
@@ -179,6 +181,7 @@ interface SessionWorkspaceViewProps {
 	/** Bumped by the Cmd/Ctrl+W shortcut to close the focused tab. */
 	readonly closeTabRequest?: number;
 	readonly mode: WorkMode;
+	readonly space?: WorkspaceSpace;
 	readonly onActivateSession: (sessionId: string) => void;
 	readonly onChatSession: (sessionId: string | null) => void;
 	readonly onCleanupSessionIdsHandled: (sessionIds: readonly string[]) => void;
@@ -204,9 +207,12 @@ interface SessionWorkspaceViewProps {
 	readonly store: AppStore;
 	readonly theme: "dark" | "light";
 	readonly titlebarTabsSlot?: HTMLElement | null;
+	/** Suppresses tab strips (both titlebar and in-pane) for single-header Bot mode. */
+	readonly hideTabbar?: boolean;
 	/** Titlebar region (right end) that hosts the tools strip; it owns the sidebar's width. */
 	readonly titlebarToolsSlot?: HTMLElement | null;
 	readonly botSidebarPage?: BotSidebarPage;
+	readonly renderBotExtensions?: (bot: BotView, page: BotExtensionPage) => ReactNode;
 	readonly onBotSidebarPageChange?: (page: BotSidebarPage) => void;
 	readonly toolsSidebarOpen?: boolean;
 	readonly toolsSidebarClosing?: boolean;
@@ -294,6 +300,7 @@ export function SessionWorkspaceView({
 	cleanupSessionIds,
 	closeTabRequest,
 	mode,
+	space = "work",
 	onActivateSession,
 	onChatSession,
 	onCleanupSessionIdsHandled,
@@ -313,8 +320,10 @@ export function SessionWorkspaceView({
 	store,
 	theme,
 	titlebarTabsSlot,
+	hideTabbar = false,
 	titlebarToolsSlot,
 	botSidebarPage = "overview",
+	renderBotExtensions,
 	onBotSidebarPageChange,
 	toolsSidebarOpen,
 	toolsSidebarClosing,
@@ -325,10 +334,19 @@ export function SessionWorkspaceView({
 }: SessionWorkspaceViewProps) {
 	const { t } = useTranslation();
 	const botDirectory = useBotDirectory();
-	const { workspace, setWorkspace, cancelRestore, markLayoutIntent, setLayoutResizing } = useWorkspaceLayout({
+	const {
+		workspace,
+		setWorkspace,
+		updateSpaceWorkspace,
+		updateAllSpaceWorkspaces,
+		cancelRestore,
+		markLayoutIntent,
+		setLayoutResizing,
+	} = useWorkspaceLayout({
 		api,
 		sessionsById,
 		chatSessionId,
+		space,
 		store,
 	});
 	const [reviewFocus, setReviewFocus] = useState<{ sessionId: string; path?: string; id: string }>();
@@ -471,7 +489,18 @@ export function SessionWorkspaceView({
 	const focusedChatSession = focusedChatTab(workspace)?.sessionId;
 	const focusedBinding = focusedChatSession ? sessionsById.get(focusedChatSession)?.bot : undefined;
 	const focusedBot = focusedBinding?.kind === "main" ? botDirectory?.botsById.get(focusedBinding.botId) : undefined;
-	const toolsContentVisible = !focusedBot || botSidebarPage === "browser";
+	const botBrowserPage = focusedBinding?.kind === "main" && botSidebarPage === "browser";
+	const toolsContentVisible = focusedBinding?.kind !== "main" || botSidebarPage === "preview";
+	const [expandedBrowserId, setExpandedBrowserId] = useState<string | null>(null);
+	const expandedBrowserIdRef = useRef<string | null>(null);
+	expandedBrowserIdRef.current = expandedBrowserId;
+	const sessionsByIdRef = useRef(sessionsById);
+	sessionsByIdRef.current = sessionsById;
+	const spaceForSession = useCallback((sessionId: string): WorkspaceSpace => {
+		const session = sessionsByIdRef.current.get(sessionId);
+		if (!session) return spaceRef.current;
+		return sessionBelongsToSpace(session, "bot") ? "bot" : "work";
+	}, []);
 	// The aside stays mounted through the slide-out animation.
 	const sidebarOpen = toolsSidebarOpen ?? true;
 	const sidebarClosing = toolsSidebarClosing ?? false;
@@ -479,6 +508,63 @@ export function SessionWorkspaceView({
 		focusedChatSession === undefined || focusedChatSession === null
 			? { tabs: [] as readonly WorkspaceTab[], activeId: "" }
 			: toolStripOf(workspace, focusedChatSession);
+	const browserTabs = toolsStrip.tabs.filter((tab) => tab.kind === "browser");
+	const browserActive = browserTabs.some((tab) => tab.controlState === "agent");
+	const hasFilePreview = toolsStrip.tabs.some((tab) => tab.kind === "file");
+	const [botExtensionCountsState, setBotExtensionCountsState] = useState<{
+		readonly botId: string;
+		readonly counts: BotExtensionCounts;
+	} | null>(null);
+	const focusedBotId = focusedBot?.botId;
+	const focusedBotMainSessionId = focusedBot?.mainSessionId;
+	const botExtensionCounts =
+		focusedBotId && botExtensionCountsState?.botId === focusedBotId ? botExtensionCountsState.counts : undefined;
+	useEffect(() => {
+		if (
+			!visible ||
+			!sidebarOpen ||
+			sidebarClosing ||
+			!focusedBotId ||
+			!focusedBotMainSessionId ||
+			botSidebarPage !== "overview"
+		)
+			return;
+		let active = true;
+		void Promise.allSettled([
+			api
+				.listSkills({ botId: focusedBotId })
+				.then((result) => result.skills.filter((skill) => skill.enabled !== false).length),
+			api
+				.listMcpServers({ sessionId: focusedBotMainSessionId })
+				.then((result) => result.servers.filter((server) => server.enabled).length),
+			api.listHooks({ botId: focusedBotId }).then((result) => result.hooks.filter((hook) => hook.enabled).length),
+		]).then(([skillsResult, mcpResult, hooksResult]) => {
+			if (!active) return;
+			const skills = skillsResult.status === "fulfilled" ? skillsResult.value : undefined;
+			const mcp = mcpResult.status === "fulfilled" ? mcpResult.value : undefined;
+			const hooks = hooksResult.status === "fulfilled" ? hooksResult.value : undefined;
+			if (skills === undefined && mcp === undefined && hooks === undefined) return;
+			setBotExtensionCountsState((previous) => {
+				const base = previous?.botId === focusedBotId ? previous.counts : {};
+				return {
+					botId: focusedBotId,
+					counts: {
+						skills: skills ?? base.skills,
+						mcp: mcp ?? base.mcp,
+						hooks: hooks ?? base.hooks,
+					},
+				};
+			});
+		});
+		return () => {
+			active = false;
+		};
+	}, [api, botSidebarPage, focusedBotId, focusedBotMainSessionId, sidebarClosing, sidebarOpen, visible]);
+	const browserPreviewVisible = visible && sidebarOpen && !sidebarClosing && botBrowserPage;
+	const expandedBrowser = browserPreviewVisible ? browserTabs.find((tab) => tab.id === expandedBrowserId) : undefined;
+	useEffect(() => {
+		if (!expandedBrowser) setExpandedBrowserId(null);
+	}, [expandedBrowser]);
 	const toolsActiveTab = useRef<HTMLElement | null>(null);
 	useLayoutEffect(() => {
 		if (!visible || !sidebarOpen) return;
@@ -586,6 +672,9 @@ export function SessionWorkspaceView({
 		[],
 	);
 
+	const spaceRef = useRef(space);
+	spaceRef.current = space;
+
 	// Every mutation lands grouped, so each project shows up once per strip
 	// however its tabs were opened, dragged or moved between panes.
 	const updateWorkspace = useCallback(
@@ -597,6 +686,32 @@ export function SessionWorkspaceView({
 			});
 		},
 		[groupOf, setWorkspace],
+	);
+
+	const updateWorkspaceForSpace = useCallback(
+		(targetSpace: WorkspaceSpace, update: (workspace: SessionWorkspace) => SessionWorkspace) => {
+			updateSpaceWorkspace(targetSpace, (current) => {
+				const raw = update(current);
+				if (raw === current) return current;
+				const next = normalizeTabGroups(raw, groupOf);
+				if (targetSpace === spaceRef.current) workspaceRef.current = next;
+				return next === current ? current : next;
+			});
+		},
+		[groupOf, updateSpaceWorkspace],
+	);
+
+	const updateAllWorkspaces = useCallback(
+		(update: (workspace: SessionWorkspace) => SessionWorkspace) => {
+			updateAllSpaceWorkspaces((current, targetSpace) => {
+				const raw = update(current);
+				if (raw === current) return current;
+				const next = normalizeTabGroups(raw, groupOf);
+				if (targetSpace === spaceRef.current) workspaceRef.current = next;
+				return next === current ? current : next;
+			});
+		},
+		[groupOf, updateAllSpaceWorkspaces],
 	);
 
 	// A project keeps its group color while it has tabs open; new projects take
@@ -886,11 +1001,20 @@ export function SessionWorkspaceView({
 	// Keep one chat tab per session in sync with the projected session. Tabs
 	// adopt the draft's real sessionId when it materializes so the chat subtree
 	// (and the composer's editable DOM) survives the draft -> session transition.
+	// Also strip any cross-space tabs so Work and Bot strips never mix.
 	useEffect(() => {
-		updateWorkspace((current) =>
-			syncChatTabs(current, chatSessionId, chatIsDraft, pendingChatFocus.current, placeTab),
-		);
-	}, [chatIsDraft, chatSessionId, placeTab, updateWorkspace]);
+		const scopedChatSessionId =
+			chatSessionId !== null &&
+			sessionsById.has(chatSessionId) &&
+			!sessionBelongsToSpace(sessionsById.get(chatSessionId)!, space)
+				? null
+				: chatSessionId;
+		updateWorkspace((current) => {
+			const wrongSpaceIds = crossSpaceChatTabIds(current, sessionsById, space);
+			const cleaned = wrongSpaceIds.size > 0 ? removeTabs(current, wrongSpaceIds) : current;
+			return syncChatTabs(cleaned, scopedChatSessionId, chatIsDraft, pendingChatFocus.current, placeTab);
+		});
+	}, [chatIsDraft, chatSessionId, placeTab, sessionsById, space, updateWorkspace]);
 
 	// Once the projected session's tab is focused, the pending focus request is
 	// satisfied and gesture reporting is free to observe the next divergence.
@@ -1001,8 +1125,25 @@ export function SessionWorkspaceView({
 		() =>
 			api.subscribeBrowser((event) => {
 				if (event.type === "command") {
-					// Cmd/Ctrl+W inside a page view closes that browser tab, like the shortcut elsewhere.
-					if (event.command === "close-tab") closeTabRef.current(event.browserId);
+					// Cmd/Ctrl+W inside a Bot browser exits takeover without closing the persistent Bot page;
+					// in Work mode it closes that browser tab like elsewhere.
+					if (event.command === "close-tab") {
+						const browserTab = workspaceTabs(workspaceRef.current).find(
+							(tab): tab is Extract<WorkspaceTab, { kind: "browser" }> =>
+								tab.kind === "browser" && tab.id === event.browserId,
+						);
+						const isBotBrowser =
+							expandedBrowserIdRef.current === event.browserId ||
+							(browserTab !== undefined &&
+								sessionsByIdRef.current.get(browserTab.sessionId)?.bot?.kind === "main");
+						if (isBotBrowser) {
+							setExpandedBrowserId((current) => (current === event.browserId ? null : current));
+						} else {
+							closeTabRef.current(event.browserId);
+						}
+					}
+					if (event.command === "escape")
+						setExpandedBrowserId((current) => (current === event.browserId ? null : current));
 					return;
 				}
 				if (event.type === "profiles") {
@@ -1014,7 +1155,7 @@ export function SessionWorkspaceView({
 				}
 				if (event.type === "opened") {
 					const profile = browserProfilesRef.current.find(({ profileId }) => profileId === event.profileId);
-					updateWorkspace((workspace) => {
+					updateWorkspaceForSpace(spaceForSession(event.sessionId), (workspace) => {
 						if (workspaceTabs(workspace).some(({ id }) => id === event.browserId)) return workspace;
 						return placeTab(
 							workspace,
@@ -1035,7 +1176,7 @@ export function SessionWorkspaceView({
 					return;
 				}
 				if (event.type === "closed") {
-					updateWorkspace((workspace) =>
+					updateAllWorkspaces((workspace) =>
 						workspaceTabs(workspace).some(({ id }) => id === event.browserId)
 							? removeTab(workspace, event.browserId)
 							: workspace,
@@ -1043,7 +1184,7 @@ export function SessionWorkspaceView({
 					return;
 				}
 				if (event.type !== "activity" && event.type !== "handoff") return;
-				updateWorkspace((workspace) => {
+				updateAllWorkspaces((workspace) => {
 					let changed = false;
 					const next = mapTabs(workspace, (tab) => {
 						if (tab.kind !== "browser" || tab.id !== event.browserId) return tab;
@@ -1068,7 +1209,7 @@ export function SessionWorkspaceView({
 					onActivateSession(event.sessionId);
 				}
 			}),
-		[api, onActivateSession, placeTab, t, updateWorkspace],
+		[api, onActivateSession, placeTab, spaceForSession, t, updateAllWorkspaces, updateWorkspaceForSpace],
 	);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies(chatSessionId): Changing sessions dismisses tab actions and remeasures the active panes.
@@ -1113,7 +1254,7 @@ export function SessionWorkspaceView({
 				onError(cause);
 			}
 		}
-		updateWorkspace((current) => removeTabs(current, removedTabIds));
+		updateAllWorkspaces((current) => removeTabs(current, removedTabIds));
 		setExpandedBySession((current) => new Map([...current].filter(([id]) => !removedSessions.has(id))));
 		setFileDrafts((current) => new Map([...current].filter(([id]) => !removedTabIds.has(id))));
 		setSavingFileTabIds((current) => new Set([...current].filter((id) => !removedTabIds.has(id))));
@@ -1124,7 +1265,7 @@ export function SessionWorkspaceView({
 		cleanupSessionIds,
 		onCleanupSessionIdsHandled,
 		onError,
-		updateWorkspace,
+		updateAllWorkspaces,
 		workspace,
 		setFileDrafts,
 		setPendingFileClose,
@@ -1277,7 +1418,7 @@ export function SessionWorkspaceView({
 			target: { sessionId: string | null; cwd: string | null },
 			profile = browserProfiles.find((candidate) => candidate.profileId === preferredBrowserProfileId.current) ??
 				browserProfiles[0],
-			onlyIfEmpty = false,
+			onlyIfEmpty: "strip" | "browsers" | undefined = undefined,
 		) => {
 			const { sessionId: ownerSessionId } = target;
 			if (!ownerSessionId || !profile) return;
@@ -1292,6 +1433,7 @@ export function SessionWorkspaceView({
 				kind: "browser",
 				id,
 				sessionId: ownerSessionId,
+				...(onlyIfEmpty === "browsers" ? { startAtGoogle: true } : {}),
 				title: t("New tab"),
 				url: "",
 				profileId: profile.profileId,
@@ -1299,27 +1441,36 @@ export function SessionWorkspaceView({
 				controlState: "idle",
 			};
 			updateWorkspace((workspace) =>
-				onlyIfEmpty && toolStripOf(workspace, ownerSessionId).tabs.length > 0
+				onlyIfEmpty &&
+				toolStripOf(workspace, ownerSessionId).tabs.some(
+					(existing) => onlyIfEmpty === "strip" || existing.kind === "browser",
+				)
 					? workspace
 					: placeTab(workspace, tab),
 			);
+			return onlyIfEmpty ? undefined : id;
 		},
 		[browserProfiles, placeTab, t, updateWorkspace],
 	);
 
 	useEffect(() => {
-		if (
-			!visible ||
-			!sidebarOpen ||
-			sidebarClosing ||
-			!toolsContentVisible ||
-			!toolsTarget.sessionId ||
-			toolsStrip.tabs.length > 0
-		)
+		if (!visible || !sidebarOpen || sidebarClosing || !toolsTarget.sessionId || suppressEmptyStripBrowserTab.current)
 			return;
-		if (suppressEmptyStripBrowserTab.current) return;
-		addBrowser(toolsTarget, undefined, true);
-	}, [addBrowser, sidebarClosing, sidebarOpen, toolsContentVisible, toolsTarget, toolsStrip.tabs.length, visible]);
+		if (botBrowserPage && browserTabs.length === 0) addBrowser(toolsTarget, undefined, "browsers");
+		else if (focusedBinding?.kind !== "main" && toolsContentVisible && toolsStrip.tabs.length === 0)
+			addBrowser(toolsTarget, undefined, "strip");
+	}, [
+		addBrowser,
+		botBrowserPage,
+		browserTabs.length,
+		focusedBinding,
+		sidebarClosing,
+		sidebarOpen,
+		toolsContentVisible,
+		toolsTarget,
+		toolsStrip.tabs.length,
+		visible,
+	]);
 
 	const browserProfileImported = (profile: DesktopBrowserProfile) => {
 		setBrowserProfiles((current) =>
@@ -1645,6 +1796,10 @@ export function SessionWorkspaceView({
 		if (closeTabRequest === undefined || closeTabRequest === handledCloseTabRequest.current) return;
 		handledCloseTabRequest.current = closeTabRequest;
 		if (!visible) return;
+		if (expandedBrowserIdRef.current !== null) {
+			setExpandedBrowserId(null);
+			return;
+		}
 		const current = workspaceRef.current;
 		if (sidebarOpen && toolsFocusedRef.current) {
 			const sessionId = focusedChatTab(current)?.sessionId;
@@ -1688,8 +1843,13 @@ export function SessionWorkspaceView({
 			const next = mapTabs(workspace, (tab) => {
 				if (tab.kind !== "browser" || tab.id !== state.browserId) return tab;
 				const title = tab.deliveredHtml && state.title === "New tab" ? tab.deliveredHtml.name : state.title;
-				changed = tab.title !== title || tab.url !== state.url;
-				return changed ? { ...tab, title, url: state.url } : tab;
+				const faviconUrl = state.faviconUrl ?? null;
+				changed =
+					tab.title !== title ||
+					tab.url !== state.url ||
+					(tab.faviconUrl ?? null) !== faviconUrl ||
+					(tab.loading ?? false) !== state.loading;
+				return changed ? { ...tab, title, url: state.url, faviconUrl, loading: state.loading } : tab;
 			});
 			return changed ? next : workspace;
 		});
@@ -2294,19 +2454,74 @@ export function SessionWorkspaceView({
 	const renderToolPanels = () =>
 		[...workspace.tools.entries()].flatMap(([toolSessionId, strip]) => {
 			const stripFocused = toolSessionId === focusedChatSession;
+			const isBotMainSession = sessionsById.get(toolSessionId)?.bot?.kind === "main";
 			const ownerTarget = { sessionId: toolSessionId, cwd: sessionsById.get(toolSessionId)?.cwd ?? null };
 			const fileTabs = strip.tabs.filter(
 				(tab): tab is Extract<WorkspaceTab, { kind: "file" }> => tab.kind === "file",
 			);
 			const activeTab = strip.tabs.find((tab) => tab.id === strip.activeId);
 			const panelVisible = (tabId: string) =>
-				visible && sidebarOpen && toolsContentVisible && stripFocused && strip.activeId === tabId;
+				expandedBrowser?.id === tabId ||
+				(visible && sidebarOpen && toolsContentVisible && stripFocused && strip.activeId === tabId);
 			const wrap = (tabId: string, content: ReactNode) => (
 				<div className="tool-sidebar-panel" hidden={!panelVisible(tabId)} key={tabId}>
 					{content}
 				</div>
 			);
+			const sessionBrowserTabs = isBotMainSession
+				? strip.tabs.filter((tab): tab is Extract<WorkspaceTab, { kind: "browser" }> => tab.kind === "browser")
+				: [];
+			const expandedForStrip =
+				expandedBrowser && expandedBrowser.sessionId === toolSessionId ? expandedBrowser : undefined;
+			const renderBrowserPanel = (tab: Extract<WorkspaceTab, { kind: "browser" }>) => (
+				<BrowserPanel
+					key={tab.id}
+					api={api}
+					browserId={tab.id}
+					startAtGoogle={tab.startAtGoogle}
+					controlState={tab.controlState}
+					covered={tabMenu !== null || resizingAxis !== null}
+					deliveredHtml={tab.deliveredHtml}
+					handoffReason={tab.handoffReason}
+					sessionId={tab.sessionId}
+					onError={onError}
+					onOpenProfile={(profile) => {
+						const selected = browserProfiles.find((candidate) => candidate.profileId === profile.profileId);
+						if (!selected) return;
+						const createdId = addBrowser(ownerTarget, selected);
+						if (expandedBrowser?.id === tab.id && createdId) setExpandedBrowserId(createdId);
+					}}
+					onProfileImported={browserProfileImported}
+					onShowSource={
+						tab.deliveredHtml ? () => tab.deliveredHtml && openPreviewTab(tab.deliveredHtml) : undefined
+					}
+					onState={updateBrowserState}
+					profile={{ profileId: tab.profileId, name: tab.profileName }}
+					profiles={browserProfiles}
+					startPageTools={isBotMainSession ? undefined : toolLauncher(ownerTarget)}
+					visible={panelVisible(tab.id)}
+				/>
+			);
 			return [
+				...(sessionBrowserTabs.length > 0
+					? [
+							createPortal(
+								<ExpandedBotBrowser
+									activeTabId={expandedForStrip?.id ?? sessionBrowserTabs[0]!.id}
+									controlState={expandedForStrip?.controlState}
+									onBack={() => setExpandedBrowserId(null)}
+									onSelectTab={setExpandedBrowserId}
+									open={Boolean(expandedForStrip)}
+									tabs={sessionBrowserTabs}
+									title={expandedForStrip?.title ?? sessionBrowserTabs[0]!.title}
+								>
+									{sessionBrowserTabs.map((tab) => renderBrowserPanel(tab))}
+								</ExpandedBotBrowser>,
+								document.body,
+								`bot-browser-${toolSessionId}`,
+							),
+						]
+					: []),
 				...strip.tabs.flatMap((tab) =>
 					tab.kind === "process"
 						? wrap(
@@ -2333,36 +2548,9 @@ export function SessionWorkspaceView({
 									/>,
 								)
 							: tab.kind === "browser"
-								? wrap(
-										tab.id,
-										<BrowserPanel
-											api={api}
-											browserId={tab.id}
-											controlState={tab.controlState}
-											covered={tabMenu !== null || resizingAxis !== null}
-											deliveredHtml={tab.deliveredHtml}
-											handoffReason={tab.handoffReason}
-											sessionId={tab.sessionId}
-											onError={onError}
-											onOpenProfile={(profile) => {
-												const selected = browserProfiles.find(
-													(candidate) => candidate.profileId === profile.profileId,
-												);
-												if (selected) addBrowser(ownerTarget, selected);
-											}}
-											onProfileImported={browserProfileImported}
-											onShowSource={
-												tab.deliveredHtml
-													? () => tab.deliveredHtml && openPreviewTab(tab.deliveredHtml)
-													: undefined
-											}
-											onState={updateBrowserState}
-											profile={{ profileId: tab.profileId, name: tab.profileName }}
-											profiles={browserProfiles}
-											startPageTools={toolLauncher(ownerTarget)}
-											visible={panelVisible(tab.id)}
-										/>,
-									)
+								? isBotMainSession
+									? []
+									: wrap(tab.id, renderBrowserPanel(tab))
 								: tab.kind === "knowledge"
 									? wrap(
 											tab.id,
@@ -2623,7 +2811,7 @@ export function SessionWorkspaceView({
 			onPointerDownCapture={cancelRestore}
 			onKeyDownCapture={cancelRestore}
 		>
-			{visible && stripsInTitlebar
+			{visible && stripsInTitlebar && !hideTabbar
 				? createPortal(
 						<div
 							className="workspace-titlebar-strips"
@@ -2730,7 +2918,7 @@ export function SessionWorkspaceView({
 													else handleDropOnStrip(pane.id, pane.tabs.length);
 												}}
 											>
-												{stripsInTitlebar && pane.row === 0 ? null : renderTabStrip(pane)}
+												{hideTabbar || (stripsInTitlebar && pane.row === 0) ? null : renderTabStrip(pane)}
 												<div
 													className="workspace-pane-body"
 													ref={(element) => {
@@ -2818,12 +3006,36 @@ export function SessionWorkspaceView({
 					{focusedBot && botDirectory ? (
 						<BotSidebar
 							bot={focusedBot}
-							headerSlot={visible && sidebarOpen ? titlebarToolsSlot : null}
+							browserActive={browserActive}
+							browserCount={browserTabs.length}
+							extensionCounts={botExtensionCounts}
+							hasFilePreview={hasFilePreview}
+							headerSlot={visible && sidebarOpen && !toolsContentVisible ? titlebarToolsSlot : null}
 							key={focusedBot.botId}
 							onNavigate={(page) => onBotSidebarPageChange?.(page)}
 							onSave={botDirectory.onUpdateBot}
 							page={botSidebarPage}
-						/>
+						>
+							{browserPreviewVisible && (
+								<div className="bot-browser-previews">
+									{browserTabs.length === 0 ? (
+										<BotBrowserEmpty />
+									) : (
+										browserTabs.map((tab) => (
+											<BotBrowserPreview
+												key={tab.id}
+												tab={tab}
+												api={api}
+												paused={!!expandedBrowser}
+												onExpand={() => setExpandedBrowserId(tab.id)}
+											/>
+										))
+									)}
+								</div>
+							)}
+							{(botSidebarPage === "skills" || botSidebarPage === "mcp" || botSidebarPage === "hooks") &&
+								renderBotExtensions?.(focusedBot, botSidebarPage)}
+						</BotSidebar>
 					) : null}
 					{titlebarToolsSlot || !toolsContentVisible ? null : (
 						<div className="tool-sidebar-head">{renderToolsStrip()}</div>

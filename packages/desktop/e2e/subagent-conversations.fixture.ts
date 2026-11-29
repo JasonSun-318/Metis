@@ -394,9 +394,7 @@ export async function launchSubagentApp(environment: SubagentEnvironment): Promi
 		agentDir: environment.agentDir,
 		homeDir: environment.homeDir,
 		diagnostics: environment.diagnostics,
-		extraArguments: [
-			...(process.platform === "darwin" ? ["--use-mock-keychain", "--no-sandbox", "--disable-gpu"] : []),
-		],
+		extraArguments: process.platform === "darwin" ? ["--no-sandbox", "--disable-gpu"] : [],
 	});
 	try {
 		const { browser, page } = await connectToApp(debuggingPort, app, environment.diagnostics);

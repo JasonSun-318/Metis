@@ -24,6 +24,9 @@ export interface BrowserTab {
 	readonly sessionId: string;
 	readonly title: string;
 	readonly url: string;
+	readonly faviconUrl?: string | null;
+	readonly startAtGoogle?: boolean;
+	readonly loading?: boolean;
 	readonly profileId: string;
 	readonly profileName: string;
 	readonly controlState: "idle" | "agent" | "handoff";

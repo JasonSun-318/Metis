@@ -200,6 +200,27 @@ describe("WorkspaceTabMenu", () => {
 		await act(async () => root.unmount());
 	});
 
+	it("keeps a multi-select item open and exposes its checked state", async () => {
+		const onSelect = vi.fn();
+		const onClose = vi.fn();
+		const items = [
+			{
+				key: "unread",
+				label: "Unread",
+				role: "menuitemcheckbox" as const,
+				selected: true,
+				closeOnSelect: false,
+				onSelect,
+			},
+		];
+		await mountMenu({ items, onClose });
+		const item = menu(document.body as unknown as HTMLElement)!.querySelector("button")!;
+		expect(item.getAttribute("aria-checked")).toBe("true");
+		await act(async () => item.click());
+		expect(onSelect).toHaveBeenCalledTimes(1);
+		expect(onClose).not.toHaveBeenCalled();
+	});
+
 	it("runs the selected item and closes", async () => {
 		const onSelect = vi.fn();
 		const onClose = vi.fn();

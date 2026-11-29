@@ -27,12 +27,18 @@ describe("BotAvatar", () => {
 		await act(async () => root.render(<BotAvatar state="thinking" reducedMotion />));
 		await vi.waitFor(() => expect(container.querySelector("metis-bot")).not.toBeNull());
 		const bot = container.querySelector("metis-bot");
+		const host = container.querySelector<HTMLSpanElement>(".turn-runtime-bot");
+		expect(host?.style.width).toBe("28px");
+		expect(host?.style.height).toBe("28px");
 		expect(bot?.getAttribute("state")).toBe("thinking");
 		expect(bot?.hasAttribute("paused")).toBe(true);
 		expect(bot?.getAttribute("thumbnail")).toBe("");
 		expect(bot?.getAttribute("color")).toBe("#ffffff");
 
-		await act(async () => root.render(<BotAvatar state="searching" reducedMotion={false} settling />));
+		await act(async () => root.render(<BotAvatar state="searching" size={88} reducedMotion={false} settling />));
+		expect(host?.style.width).toBe("88px");
+		expect(host?.style.height).toBe("88px");
+		expect(bot?.getAttribute("size")).toBe("88");
 		expect(bot?.getAttribute("state")).toBe("searching");
 		expect(bot?.hasAttribute("paused")).toBe(false);
 		expect(bot?.hasAttribute("settling")).toBe(true);

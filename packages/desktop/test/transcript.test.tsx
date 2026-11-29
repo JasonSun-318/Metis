@@ -1717,6 +1717,104 @@ describe("Transcript", () => {
 		await act(async () => root.unmount());
 	});
 
+	it("shows Bot sender, recipient, linked request and a usable attachment in the existing transcript", async () => {
+		const from = { botId: "research", name: "Research" };
+		const to = { botId: "design", name: "Design" };
+		const file = {
+			fileId: "0123456789abcdef",
+			name: "brief.txt",
+			byteLength: 12,
+			deliveredAt: "2026-07-22T00:00:00.000Z",
+			availability: "available" as const,
+		};
+		const request: ItemView = {
+			...item("request", "system", [{ type: "text", text: "Review brief" }]),
+			botMessage: { messageId: "request", kind: "request", sender: from, recipient: to, files: [file] },
+		};
+		const answer: ItemView = {
+			...item("response", "system", [{ type: "text", text: "Looks good" }]),
+			botMessage: {
+				messageId: "response",
+				kind: "reply",
+				sender: to,
+				recipient: from,
+				replyTo: { messageId: "request", excerpt: "Review brief" },
+			},
+		};
+		const container = document.createElement("div");
+		document.body.append(container);
+		const root = createRoot(container);
+		const onPreview = vi.fn();
+		const loadOlder = vi.fn(async () => undefined);
+		const later: ItemView = {
+			...request,
+			itemId: "later",
+			botMessage: { ...request.botMessage!, messageId: "later", files: undefined },
+			content: [{ type: "text", text: "Next assignment" }],
+		};
+		const readHistory = vi
+			.fn()
+			.mockResolvedValueOnce({ items: [later], nextBeforeSequence: 7 })
+			.mockResolvedValueOnce({ items: [request, answer] });
+		const render = (live: ItemView[]) =>
+			root.render(
+				<Transcript
+					appearance="chat"
+					hasOlder
+					bot={{
+						...from,
+						appearance: { shape: "hex", color: "#705cff" },
+						description: "",
+						systemPrompt: "",
+						mainSessionId: SESSION_ID,
+						createdAt: request.createdAt,
+						updatedAt: request.createdAt,
+					}}
+					readBotMessageHistory={readHistory}
+					itemIds={live.map((entry) => entry.itemId)}
+					itemsById={new Map(live.map((entry) => [entry.itemId, entry]))}
+					loadingOlder={false}
+					onLoadOlder={loadOlder}
+					onOpenDeliveredFile={vi.fn()}
+					onPreviewDeliveredFile={onPreview}
+				/>,
+			);
+		await act(async () => render([request, answer]));
+		const notices = container.querySelectorAll<HTMLButtonElement>(".bot-peer-notice");
+		expect(notices).toHaveLength(1);
+		expect(notices[0]?.textContent).toContain("Design");
+		expect(notices[0]?.textContent).toContain("Exchanged 2 messages");
+		expect(notices[0]?.getAttribute("data-group-count")).toBe("2");
+		expect(container.textContent).not.toContain("Looks good");
+		await act(async () => notices[0]!.click());
+		const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+		expect(dialog.querySelector("article[data-selected]")?.textContent).toContain("Looks good");
+		expect(dialog.textContent).toContain("In reply to Review brief");
+		expect(dialog.textContent).toContain("Next assignment");
+		expect(readHistory).toHaveBeenLastCalledWith({ botId: from.botId, peerBotId: to.botId, beforeSequence: 7 });
+		const liveReply: ItemView = {
+			...answer,
+			itemId: "live",
+			botMessage: { ...answer.botMessage!, messageId: "live" },
+			content: [{ type: "text", text: "Reply while open" }],
+		};
+		const unrelated: ItemView = {
+			...liveReply,
+			itemId: "unrelated",
+			botMessage: { ...liveReply.botMessage!, messageId: "unrelated", sender: { botId: "third", name: "Third" } },
+			content: [{ type: "text", text: "Private third party reply" }],
+		};
+		await act(async () => render([request, answer, liveReply, unrelated]));
+		expect(dialog.textContent).toContain("Reply while open");
+		expect(dialog.textContent).not.toContain("Private third party reply");
+		expect(readHistory).toHaveBeenCalledTimes(2);
+		await act(async () => dialog.querySelector<HTMLButtonElement>(".transcript-delivered-file-open")!.click());
+		expect(onPreview).toHaveBeenCalledWith(file);
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		expect(loadOlder).not.toHaveBeenCalled();
+		await act(async () => root.unmount());
+	});
+
 	it("groups a Code turn and renders a compact tool execution disclosure", async () => {
 		const container = document.createElement("div");
 		document.body.append(container);

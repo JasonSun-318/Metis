@@ -99,6 +99,7 @@ async function mount(fullSettings = false, view = settings()) {
 						chatFont: "anthropic-serif",
 						codeFont: "system-sans",
 						contentFontSize: "15px",
+						botShowTabbar: true,
 					}}
 					onClose={onClose}
 					onGeneralPreferencesChange={() => undefined}

@@ -757,7 +757,7 @@ test("bot rows place the name and latest reply beside the avatar", async ({ page
 		preview.boundingBox(),
 	]);
 	expect(buttonBox?.height).toBe(62);
-	expect(ordinaryBox?.height).toBe(28);
+	expect(ordinaryBox?.height).toBe(32);
 	expect(nameBox!.x).toBeGreaterThanOrEqual(avatarBox!.x + avatarBox!.width);
 	expect(previewBox!.y).toBeGreaterThan(nameBox!.y);
 	expect(Math.abs(previewBox!.x - nameBox!.x)).toBeLessThan(1);
@@ -788,4 +788,88 @@ test("bot sidebar avatars stay still until the pointer moves over them", async (
 	const followed = await eyeTransform();
 	await page.mouse.move(800, 500);
 	await expect.poll(eyeTransform).not.toBe(followed);
+});
+
+test("sliding selection indicator glides smoothly between sessions across projects and hides when collapsed", async ({
+	page,
+}) => {
+	await open(page, "grouping=project&motion=full");
+	const indicator = page.locator(".sidebar-selection-indicator");
+	const firstSession = page.locator(`${item("a1")} .session-button`);
+	const secondSession = page.locator(`${item("b1")} .session-button`);
+	await firstSession.click();
+	await expect(indicator).toHaveAttribute("data-visible", "true");
+	const firstBox = (await firstSession.boundingBox())!;
+	const indicatorAtFirst = (await indicator.boundingBox())!;
+	expect(Math.abs(indicatorAtFirst.y - firstBox.y)).toBeLessThanOrEqual(1);
+	expect(Math.abs(indicatorAtFirst.height - firstBox.height)).toBeLessThanOrEqual(1);
+
+	await secondSession.click();
+	const hasTransformTransition = await indicator.evaluate((element) =>
+		element
+			.getAnimations()
+			.some((animation) => animation instanceof CSSTransition && animation.transitionProperty === "transform"),
+	);
+	expect(hasTransformTransition).toBe(true);
+	await indicator.evaluate((element) =>
+		Promise.all(element.getAnimations().map((animation) => animation.finished.catch(() => undefined))),
+	);
+	const secondBox = (await secondSession.boundingBox())!;
+	const indicatorAtSecond = (await indicator.boundingBox())!;
+	expect(Math.abs(indicatorAtSecond.y - secondBox.y)).toBeLessThanOrEqual(1);
+	expect(Math.abs(indicatorAtSecond.x - secondBox.x)).toBeLessThanOrEqual(1);
+	expect(Math.abs(indicatorAtSecond.width - secondBox.width)).toBeLessThanOrEqual(1);
+
+	const betaHeading = page.locator(".project-group", { has: secondSession }).locator(".project-heading");
+	await betaHeading.click();
+	await expect(indicator).not.toHaveAttribute("data-visible", "true");
+});
+
+test("bot sidebar supports search bar, pinned avatar grid, and custom folders via context menu", async ({
+	page,
+}, info) => {
+	await open(page, "bots=1&motion=reduced");
+	await page.getByRole("button", { name: "Bot", exact: true }).click();
+	const sidebar = page.locator(".session-sidebar");
+	await expect(sidebar.locator(".bot-directory-search-bar")).toBeVisible();
+
+	const popcornRow = sidebar.locator(".bot-session-row").first();
+	const popcornButton = popcornRow.locator(".session-button");
+	await popcornButton.click();
+	const indicator = sidebar.locator(".sidebar-selection-indicator");
+	await expect(indicator).toHaveAttribute("data-visible", "true");
+	const [listBox, rowButtonBox, rowIndicatorBox] = await Promise.all([
+		sidebar.locator(".project-list").boundingBox(),
+		popcornButton.boundingBox(),
+		indicator.boundingBox(),
+	]);
+	expect(rowIndicatorBox!.x + rowIndicatorBox!.width).toBeLessThanOrEqual(listBox!.x + listBox!.width + 0.5);
+	expect(Math.abs(rowIndicatorBox!.width - rowButtonBox!.width)).toBeLessThanOrEqual(1);
+	await expect(indicator).toHaveCSS("border-radius", "8px");
+
+	await popcornRow.click({ button: "right" });
+	await page.getByRole("menuitem", { name: /^(Pin to top|置顶到顶部)$/ }).click();
+
+	const pinnedTile = sidebar.locator(".bot-pinned-grid .bot-pinned-tile-button", { hasText: "popcorn" });
+	await expect(pinnedTile).toBeVisible();
+	await pinnedTile.click();
+	await expect(indicator).toHaveAttribute("data-visible", "true");
+	const [tileBox, indicatorBox] = await Promise.all([pinnedTile.boundingBox(), indicator.boundingBox()]);
+	expect(Math.abs(indicatorBox!.y - tileBox!.y)).toBeLessThanOrEqual(1);
+	expect(Math.abs(indicatorBox!.height - tileBox!.height)).toBeLessThanOrEqual(1);
+
+	await sidebar.locator(".bot-directory-toolbar > button.bot-directory-icon-btn").last().click();
+	await page.getByRole("menuitem", { name: /^(New folder|新建文件夹)$/ }).click();
+	const renameInput = sidebar.locator(".bot-section-rename-input");
+	await expect(renameInput).toBeVisible();
+	await renameInput.fill("Product");
+	await renameInput.press("Enter");
+	await expect(sidebar.locator(".bot-custom-section")).toContainText("Product");
+	await page.screenshot({ path: info.outputPath("bot-pinned-and-section.png") });
+
+	await pinnedTile.click({ button: "right" });
+	await page.getByRole("menuitem", { name: /^(Move to Product|移至「Product」)$/ }).click();
+	await expect(sidebar.locator(".bot-pinned-grid")).toHaveCount(0);
+	await expect(sidebar.locator(".bot-custom-section .bot-session-row")).toContainText("popcorn");
+	await page.screenshot({ path: info.outputPath("bot-folder-populated.png") });
 });

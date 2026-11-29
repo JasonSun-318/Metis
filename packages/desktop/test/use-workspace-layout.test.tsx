@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppStore } from "../src/renderer/store/app-store.ts";
 import { useWorkspaceLayout } from "../src/renderer/use-workspace-layout.ts";
 import {
+	BOT_WORKSPACE_LAYOUT_STORAGE_KEY,
 	restoreWorkspaceLayout,
 	serializeWorkspaceLayout,
 	WORKSPACE_LAYOUT_STORAGE_KEY,
@@ -281,5 +282,100 @@ describe("useWorkspaceLayout", () => {
 				(pane) => pane.weight,
 			),
 		).toEqual([0.75, 0.25]);
+	});
+
+	it("migrates Bot tabs from the legacy layout key when bot storage is absent without overwriting existing bot storage", async () => {
+		const workSession = session("work-1");
+		const botOne = { ...session("bot-1"), bot: { kind: "main" as const, botId: "b1" } };
+		const botTwo = { ...session("bot-2"), bot: { kind: "main" as const, botId: "b2" } };
+		const sessions = new Map([workSession, botOne, botTwo].map((value) => [value.sessionId, value]));
+		const legacyPaneOne: ChatTab = { kind: "chat", id: "t-w", sessionId: "work-1" };
+		const legacyPaneTwoA: ChatTab = { kind: "chat", id: "t-b1", sessionId: "bot-1" };
+		const legacyPaneTwoB: ChatTab = { kind: "chat", id: "t-b2", sessionId: "bot-2" };
+		localStorage.setItem(
+			WORKSPACE_LAYOUT_STORAGE_KEY,
+			serializeWorkspaceLayout({
+				panes: [
+					{ id: "pane-1", row: 0, weight: 0.5, tabs: [legacyPaneOne], activeId: legacyPaneOne.id },
+					{
+						id: "pane-2",
+						row: 0,
+						weight: 0.5,
+						tabs: [legacyPaneTwoA, legacyPaneTwoB],
+						activeId: legacyPaneTwoA.id,
+					},
+				],
+				activePaneId: "pane-1",
+				nextNumber: 3,
+				tools: new Map(),
+			}),
+		);
+
+		const migrated = await mount({
+			space: "work",
+			sessionsById: sessions,
+			chatSessionId: "work-1",
+		});
+		expect(references(migrated.state.workspace)).toEqual(["work-1"]);
+		const persistedBot = restoreWorkspaceLayout(localStorage.getItem(BOT_WORKSPACE_LAYOUT_STORAGE_KEY), () => true);
+		expect(persistedBot?.panes.flatMap((pane) => pane.tabs.map((tab) => tab.sessionId))).toEqual(["bot-1", "bot-2"]);
+
+		await migrated.rerender({ space: "bot", chatSessionId: "bot-1" });
+		expect(references(migrated.state.workspace)).toEqual(["bot-1", "bot-2"]);
+	});
+
+	it("keeps existing bot layout intact instead of re-migrating from the legacy key", async () => {
+		const workSession = session("work-1");
+		const botOld = { ...session("bot-old"), bot: { kind: "main" as const, botId: "b-old" } };
+		const botNew = { ...session("bot-new"), bot: { kind: "main" as const, botId: "b-new" } };
+		const sessions = new Map([workSession, botOld, botNew].map((value) => [value.sessionId, value]));
+		saved(layout("work-1", "bot-old"));
+		localStorage.setItem(BOT_WORKSPACE_LAYOUT_STORAGE_KEY, serializeWorkspaceLayout(layout("bot-new")));
+
+		const result = await mount({
+			space: "bot",
+			sessionsById: sessions,
+			chatSessionId: "bot-new",
+		});
+		expect(references(result.state.workspace)).toEqual(["bot-new"]);
+	});
+
+	it("updates the target space layout without polluting the active space", async () => {
+		const workSession = session("work-1");
+		const botSession = { ...session("bot-1"), bot: { kind: "main" as const, botId: "b1" } };
+		const sessions = new Map([workSession, botSession].map((value) => [value.sessionId, value]));
+		const result = await mount({
+			space: "work",
+			sessionsById: sessions,
+			chatSessionId: "work-1",
+		});
+		await result.change((state) => {
+			state.updateSpaceWorkspace("bot", (current) => ({
+				...current,
+				tools: new Map([
+					[
+						"bot-1",
+						{
+							tabs: [
+								{
+									kind: "browser",
+									id: "browser-bot",
+									sessionId: "bot-1",
+									title: "Google",
+									url: "https://www.google.com/",
+									profileId: "default",
+									profileName: "Default",
+									controlState: "idle",
+								},
+							],
+							activeId: "browser-bot",
+						},
+					],
+				]),
+			}));
+		});
+		expect(result.state.workspace.tools.size).toBe(0);
+		await result.rerender({ space: "bot", chatSessionId: "bot-1" });
+		expect(result.state.workspace.tools.get("bot-1")?.tabs.map((tab) => tab.id)).toEqual(["browser-bot"]);
 	});
 });

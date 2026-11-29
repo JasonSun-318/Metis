@@ -69,6 +69,8 @@ export function launchPackagedDesktop(options: PackagedDesktopLaunchOptions): Ch
 		[
 			`--remote-debugging-port=${options.debuggingPort}`,
 			`--user-data-dir=${options.userDataDir}`,
+			// Keep Chromium's cookie store inside the test environment without prompting for the user's keychain.
+			...(process.platform === "darwin" ? ["--use-mock-keychain"] : []),
 			// The packaged directory's chrome-sandbox helper is not setuid root and
 			// Ubuntu runners restrict unprivileged user namespaces via AppArmor, so
 			// Chromium cannot sandbox itself here. The probe covers Metis's own

@@ -1,4 +1,5 @@
 import type {
+	BotView,
 	ClientParams,
 	ClientResult,
 	DeclarativeHookView,
@@ -33,6 +34,7 @@ import {
 	CaretDown,
 	CaretRight,
 	CheckCircle,
+	DownloadSimple,
 	FolderOpen,
 	Lightning,
 	MagnifyingGlass,
@@ -40,6 +42,7 @@ import {
 	Plug,
 	Plus,
 	PuzzlePiece,
+	SlidersHorizontal,
 	Trash,
 	X,
 	XCircle,
@@ -48,7 +51,9 @@ import type { AppStoreSnapshot } from "../store/app-store.ts";
 import type { ProjectPreferenceMap } from "../store/project-preferences.ts";
 import { iconSize } from "../ui/icon-size.ts";
 import { AnimatedMenu } from "./AnimatedMenu.tsx";
+import { BotExtensionImportDialog } from "./BotExtensionImportDialog.tsx";
 import { DelayedPlaceholder } from "./DelayedPlaceholder.tsx";
+import { sourceLabel } from "./extension-source-label.ts";
 import { type HookDraft, HookEditorDialog } from "./HookEditorDialog.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { McpCreationDialog, type McpCreationTarget } from "./McpCreationDialog.tsx";
@@ -64,6 +69,7 @@ import { PluginMarketplacePanel } from "./PluginMarketplacePanel.tsx";
 import { RemoveHookDialog, RemoveMcpDialog, RemoveSkillDialog } from "./PluginRemovalDialogs.tsx";
 import { SkillCreationDialog, type SkillCreationTarget } from "./SkillCreationDialog.tsx";
 import { SkillEditorDialog } from "./SkillEditorDialog.tsx";
+import { WorkspaceTabMenu } from "./WorkspaceTabMenu.tsx";
 
 const BUILTIN_SKILL_DESCRIPTIONS: Readonly<Record<string, string>> = {
 	"create-skill": "Create reusable skills for recurring workflows.",
@@ -83,6 +89,8 @@ type PluginPage =
 	| { readonly kind: "hook"; readonly hookId: string };
 type PluginApi = Pick<
 	MetisDesktopApi,
+	| "importBotExtension"
+	| "setBotSkillEnabled"
 	| "listSkills"
 	| "getSkill"
 	| "upsertSkill"
@@ -125,6 +133,7 @@ type PluginApi = Pick<
 interface PluginsPanelProps {
 	readonly api: PluginApi;
 	readonly initialSection?: PluginSection;
+	readonly bot?: BotView;
 	readonly onCreateSkillWithMetis?: (target: SkillCreationTarget) => Promise<void>;
 	readonly onSkillsChanged?: () => void;
 	readonly preferences: ProjectPreferenceMap;
@@ -267,10 +276,6 @@ function message(cause: unknown): string {
 
 function isConflict(cause: unknown): boolean {
 	return typeof cause === "object" && cause !== null && "code" in cause && cause.code === -32014;
-}
-
-function sourceLabel(source: SkillSourceView): "System" | "User" | "Project" | "Plugin" {
-	return source === "system" ? "System" : source === "user" ? "User" : source === "project" ? "Project" : "Plugin";
 }
 
 function mcpProtocolTarget(
@@ -459,12 +464,14 @@ function CatalogList({
 }
 
 function CatalogEmptyState({
+	icon,
 	message,
 	description,
 	actionLabel,
 	onAction,
 	disabled = false,
 }: {
+	readonly icon?: ReactNode;
 	readonly message: string;
 	readonly description: string;
 	readonly actionLabel: string;
@@ -473,6 +480,11 @@ function CatalogEmptyState({
 }) {
 	return (
 		<div className="plugins-catalog-message">
+			{icon && (
+				<span aria-hidden="true" className="plugins-catalog-empty-icon">
+					{icon}
+				</span>
+			)}
 			<p>{message}</p>
 			<p>{description}</p>
 			<button className="settings-secondary-button" disabled={disabled} onClick={onAction} type="button">
@@ -512,6 +524,7 @@ function keyNavigation(event: KeyboardEvent<HTMLDivElement>): void {
 
 export function PluginsPanel({
 	api,
+	bot,
 	initialSection = "skills",
 	onCreateSkillWithMetis = async () => undefined,
 	onSkillsChanged = noop,
@@ -520,7 +533,11 @@ export function PluginsPanel({
 	state,
 }: PluginsPanelProps) {
 	const { t } = useTranslation();
+	const botId = bot?.botId;
+	const botSessionId = bot?.mainSessionId;
+	const [importingWork, setImportingWork] = useState(false);
 	const [section, setSection] = useState<PluginSection>(initialSection);
+	const loadSkills = !botId || section === "skills";
 	const [marketplaceActionsTarget, setMarketplaceActionsTarget] = useState<HTMLDivElement | null>(null);
 	const [page, setPage] = useState<PluginPage>({ kind: "catalog" });
 	const [skillFilter, setSkillFilter] = useState<SkillFilter>("all");
@@ -541,6 +558,7 @@ export function PluginsPanel({
 	const [hooksState, setHooksState] = useState<LoadState<readonly DeclarativeHookView[]>>({ status: "idle" });
 	const [hooksRefresh, setHooksRefresh] = useState(0);
 	const [hookFilter, setHookFilter] = useState<"all" | HookEventNameView>("all");
+	const [hookFilterAnchor, setHookFilterAnchor] = useState<HTMLButtonElement | null>(null);
 	const [hookQuery, setHookQuery] = useState("");
 	const [hookCursor, setHookCursor] = useState<string | null>(null);
 	const [dialog, setDialog] = useState<DialogState | null>(null);
@@ -564,8 +582,13 @@ export function PluginsPanel({
 	const detailHeading = useRef<HTMLHeadingElement>(null);
 	const catalogSearch = useRef<HTMLInputElement>(null);
 	const restoreFocus = useRef<HTMLButtonElement | null>(null);
-	const activeSession = state.activeSessionId ? state.sessionsById.get(state.activeSessionId) : undefined;
-	const activeCwd = activeSession?.cwd ?? null;
+	const selectedSession = state.activeSessionId ? state.sessionsById.get(state.activeSessionId) : undefined;
+	const activeSession = botSessionId
+		? state.sessionsById.get(botSessionId)
+		: selectedSession?.bot
+			? undefined
+			: selectedSession;
+	const activeCwd = botId ? null : (activeSession?.cwd ?? null);
 	const activeProjectCwd = activeSession?.cwdOrigin === "managed" ? null : activeCwd;
 	const projects = useMemo(() => {
 		const names = new Map<string, string>();
@@ -573,7 +596,7 @@ export function PluginsPanel({
 			[...preferences.values()].flatMap((entry) => (entry.alias ? [[entry.cwd, entry.alias] as const] : [])),
 		);
 		for (const session of state.sessionsById.values()) {
-			if (!session.cwd || session.cwdOrigin === "managed") continue;
+			if (session.bot || !session.cwd || session.cwdOrigin === "managed") continue;
 			names.set(
 				session.cwd,
 				aliases.get(session.cwd) ?? session.cwd.split(/[\\/]/u).filter(Boolean).at(-1) ?? session.cwd,
@@ -588,12 +611,22 @@ export function PluginsPanel({
 	const activeSessionId = activeSession?.sessionId;
 	const activeSessionState = activeSession?.state;
 	const skillTarget = useMemo<ClientParams<"skill/list">>(
-		() => (activeSessionId && activeSessionState !== "running" ? { sessionId: activeSessionId } : { cwd: activeCwd }),
-		[activeCwd, activeSessionId, activeSessionState],
+		() =>
+			botId
+				? { botId }
+				: activeSessionId && activeSessionState !== "running"
+					? { sessionId: activeSessionId }
+					: { cwd: activeCwd },
+		[activeCwd, activeSessionId, activeSessionState, botId],
 	);
 	const mcpTarget = useMemo<McpTarget>(
-		() => (activeSessionId && activeSessionState !== "running" ? { sessionId: activeSessionId } : { cwd: activeCwd }),
-		[activeCwd, activeSessionId, activeSessionState],
+		() =>
+			botSessionId
+				? { sessionId: botSessionId }
+				: activeSessionId && activeSessionState !== "running"
+					? { sessionId: activeSessionId }
+					: { cwd: activeCwd },
+		[activeCwd, activeSessionId, activeSessionState, botSessionId],
 	);
 	const displayedMcpTarget = page.kind === "mcp" ? page.target : mcpTarget;
 	const mcpSessionId = "sessionId" in displayedMcpTarget ? displayedMcpTarget.sessionId : null;
@@ -606,6 +639,7 @@ export function PluginsPanel({
 	// biome-ignore lint/correctness/useExhaustiveDependencies(skillRetry): Retry explicitly reloads the skill list.
 	useEffect(() => {
 		const generation = ++skillListGeneration.current;
+		if (!loadSkills) return;
 		if (!serverReady) {
 			setSkillsState({ status: "loading" });
 			return;
@@ -627,7 +661,7 @@ export function PluginsPanel({
 		return () => {
 			if (generation === skillListGeneration.current) skillListGeneration.current += 1;
 		};
-	}, [api, serverReady, skillRetry, skillTarget]);
+	}, [api, serverReady, skillRetry, skillTarget, loadSkills]);
 
 	useEffect(() => {
 		const generation = ++skillDetailGeneration.current;
@@ -642,7 +676,7 @@ export function PluginsPanel({
 			return;
 		}
 		setSkillDetail(null);
-		void api.getSkill({ cwd: page.cwd, source: page.source, name: page.name }).then(
+		void api.getSkill({ ...(botId ? { botId } : {}), cwd: page.cwd, source: page.source, name: page.name }).then(
 			(detail) => {
 				if (generation === skillDetailGeneration.current) setSkillDetail(detail);
 			},
@@ -653,7 +687,7 @@ export function PluginsPanel({
 		return () => {
 			if (generation === skillDetailGeneration.current) skillDetailGeneration.current += 1;
 		};
-	}, [api, page]);
+	}, [api, page, botId]);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies(mcpRefresh): MCP mutations and retry requests invalidate the server list.
 	useEffect(() => {
@@ -695,7 +729,7 @@ export function PluginsPanel({
 			return;
 		}
 		setHooksState({ status: "loading" });
-		void api.listHooks().then(
+		void (botId ? api.listHooks({ botId }) : api.listHooks()).then(
 			(result) => {
 				if (generation === hooksListGeneration.current) setHooksState({ status: "success", value: result.hooks });
 			},
@@ -706,7 +740,7 @@ export function PluginsPanel({
 		return () => {
 			if (generation === hooksListGeneration.current) hooksListGeneration.current += 1;
 		};
-	}, [api, hooksRefresh, section, serverReady]);
+	}, [api, hooksRefresh, section, serverReady, botId]);
 
 	const selectedMcp =
 		page.kind === "mcp" && mcpState.status === "success"
@@ -860,7 +894,12 @@ export function PluginsPanel({
 	const applySkill = (detail: SkillDetailView) =>
 		setSkillsState((current) => {
 			if (current.status !== "success") return current;
-			const summary = { name: detail.name, description: detail.description, source: detail.source };
+			const summary = {
+				...(detail.enabled === undefined ? {} : { enabled: detail.enabled }),
+				name: detail.name,
+				description: detail.description,
+				source: detail.source,
+			};
 			const rows = current.value.filter((row) => !(row.name === detail.name && row.source === detail.source));
 			return { status: "success", value: [...rows, summary].sort((a, b) => a.name.localeCompare(b.name)) };
 		});
@@ -871,6 +910,7 @@ export function PluginsPanel({
 		setDialogError(null);
 		try {
 			const detail = await api.upsertSkill({
+				...(botId ? { botId } : {}),
 				requestId: crypto.randomUUID(),
 				cwd: dialog.cwd,
 				source: dialog.source,
@@ -900,6 +940,7 @@ export function PluginsPanel({
 		setDialogError(null);
 		try {
 			const result = await api.removeSkill({
+				...(botId ? { botId } : {}),
 				requestId: crypto.randomUUID(),
 				cwd,
 				source: skill.source as WritableSkillSourceView,
@@ -950,12 +991,14 @@ export function PluginsPanel({
 		}
 	};
 	const creationSession = dialog?.kind === "mcp-create" ? dialog.initialSession : undefined;
+	const creationTarget = (target: McpCreationTarget): McpTarget =>
+		botSessionId ? { sessionId: botSessionId } : mcpProtocolTarget(target, creationSession);
 	const createMcpServer = async (
 		target: McpCreationTarget,
 		draft: McpServerDraft,
 		expectedRevision: string | null,
 	) => {
-		const protocolTarget = mcpProtocolTarget(target, creationSession);
+		const protocolTarget = creationTarget(target);
 		const result = await api.upsertMcpServer({
 			...protocolTarget,
 			requestId: crypto.randomUUID(),
@@ -971,7 +1014,7 @@ export function PluginsPanel({
 	};
 	const inspectMcpCreation = (target: McpCreationTarget, text: string) =>
 		api.inspectMcpImport({
-			...mcpProtocolTarget(target, creationSession),
+			...creationTarget(target),
 			scope: target.scope,
 			text,
 		} as ClientParams<"mcp/import/inspect">);
@@ -983,7 +1026,7 @@ export function PluginsPanel({
 	) => {
 		const selected = new Set(candidateIds);
 		const result = await api.importMcpServers({
-			...mcpProtocolTarget(target, creationSession),
+			...creationTarget(target),
 			requestId: crypto.randomUUID(),
 			scope: target.scope,
 			text,
@@ -1107,7 +1150,7 @@ export function PluginsPanel({
 				...(draft.statusMessage.trim() ? { statusMessage: draft.statusMessage.trim() } : {}),
 				...(metadata ? { metadata } : {}),
 			};
-			const result = await api.upsertHook({ hook: hookInput });
+			const result = await api.upsertHook({ ...(botId ? { botId } : {}), hook: hookInput });
 			setHooksState({ status: "success", value: result.hooks });
 			setDialog(null);
 		} catch (cause) {
@@ -1121,7 +1164,7 @@ export function PluginsPanel({
 		setPendingAction("hook-remove");
 		setDialogError(null);
 		try {
-			const result = await api.deleteHook({ id: hook.id });
+			const result = await api.deleteHook({ ...(botId ? { botId } : {}), id: hook.id });
 			setHooksState({ status: "success", value: result.hooks });
 			if (page.kind === "hook" && page.hookId === hook.id) {
 				setPage({ kind: "catalog" });
@@ -1140,7 +1183,10 @@ export function PluginsPanel({
 		setHookTogglePending(true);
 		setHookActionError(null);
 		try {
-			const result = await api.upsertHook({ hook: { ...hook, enabled: !hook.enabled } });
+			const result = await api.upsertHook({
+				...(botId ? { botId } : {}),
+				hook: { ...hook, enabled: !hook.enabled },
+			});
 			setHooksState({ status: "success", value: result.hooks });
 		} catch (cause) {
 			if (hookPageRef.current === hook.id) setHookActionError(message(cause));
@@ -1157,127 +1203,136 @@ export function PluginsPanel({
 			}
 			className="plugins-catalog-page"
 		>
-			<header className="plugins-page-header">
-				<div>
-					<h1 id="plugins-title">{t("Customize")}</h1>
-					<p>{t("Extend Metis with built-in capabilities, MCP servers, and hooks.")}</p>
-				</div>
-				{section === "plugins" ? (
-					<div className="plugins-page-actions" ref={setMarketplaceActionsTarget} />
-				) : (
-					<div className="plugins-page-actions">
-						{section === "skills" && (
-							<button
-								aria-label={t(skillsState.status === "loading" ? "Reloading skills…" : "Reload Skills")}
-								className="plugins-reload"
-								disabled={
-									!serverReady || skillsState.status === "loading" || activeSession?.state === "running"
-								}
-								onClick={() => {
-									onSkillsChanged();
-									setSkillRetry((value) => value + 1);
-								}}
-								title={t("Reload Skills")}
-								type="button"
-							>
-								<ArrowsClockwise
-									aria-hidden="true"
-									className={skillsState.status === "loading" ? "plugins-spin" : undefined}
-									size={iconSize.lg}
-								/>
-								{t("Reload")}
-							</button>
-						)}
-						{section === "hooks" && (
-							<button
-								aria-label={t(hooksState.status === "loading" ? "Reloading hooks…" : "Reload Hooks")}
-								className="plugins-reload"
-								disabled={!serverReady || hooksState.status === "loading"}
-								onClick={() => setHooksRefresh((v) => v + 1)}
-								title={t("Reload Hooks")}
-								type="button"
-							>
-								<ArrowsClockwise
-									aria-hidden="true"
-									className={hooksState.status === "loading" ? "plugins-spin" : undefined}
-									size={iconSize.lg}
-								/>
-								{t("Reload")}
-							</button>
-						)}
-						{section === "hooks" ? (
-							<button
-								className="plugins-new-btn"
-								disabled={!serverReady}
-								onClick={() => openDialog({ kind: "hook-editor", mode: "create" })}
-								type="button"
-							>
-								<Plus aria-hidden="true" size={iconSize.lg} />
-								<span>{t("New Hook")}</span>
-							</button>
-						) : (
-							<NewPluginMenu
-								disabled={!serverReady}
-								onSelect={(scope, trigger) =>
-									openDialog(
-										section === "skills"
-											? {
-													kind: "skill-create",
-													source: scope,
-													initialCwd: scope === "project" ? activeProjectCwd : null,
-												}
-											: {
-													kind: "mcp-create",
-													scope,
-													initialCwd: scope === "project" ? activeProjectCwd : null,
-													initialSession: activeSession,
-												},
-										trigger,
-									)
-								}
-								section={section}
-							/>
-						)}
+			{!bot && (
+				<header className="plugins-page-header">
+					<div>
+						<h1 id="plugins-title">{t("Customize")}</h1>
+						<p>{t("Extend Metis with built-in capabilities, MCP servers, and hooks.")}</p>
 					</div>
-				)}
-			</header>
-			<div className="plugins-section-switch-row">
-				<div
-					aria-label={t("Plugin sections")}
-					className="plugins-section-switch"
-					data-section={section}
-					role="tablist"
-				>
-					<span aria-hidden="true" className="plugins-section-indicator" />
-					<button
-						aria-selected={section === "skills"}
-						onClick={() => switchSection("skills")}
-						role="tab"
-						type="button"
+					{section === "plugins" ? (
+						<div className="plugins-page-actions" ref={setMarketplaceActionsTarget} />
+					) : (
+						<div className="plugins-page-actions">
+							{section === "skills" && (
+								<button
+									aria-label={t(skillsState.status === "loading" ? "Reloading skills…" : "Reload Skills")}
+									className="plugins-reload"
+									disabled={
+										!serverReady || skillsState.status === "loading" || activeSession?.state === "running"
+									}
+									onClick={() => {
+										onSkillsChanged();
+										setSkillRetry((value) => value + 1);
+									}}
+									title={t("Reload Skills")}
+									type="button"
+								>
+									<ArrowsClockwise
+										aria-hidden="true"
+										className={skillsState.status === "loading" ? "plugins-spin" : undefined}
+										size={iconSize.lg}
+									/>
+									{t("Reload")}
+								</button>
+							)}
+							{section === "hooks" && (
+								<button
+									aria-label={t(hooksState.status === "loading" ? "Reloading hooks…" : "Reload Hooks")}
+									className="plugins-reload"
+									disabled={!serverReady || hooksState.status === "loading"}
+									onClick={() => setHooksRefresh((v) => v + 1)}
+									title={t("Reload Hooks")}
+									type="button"
+								>
+									<ArrowsClockwise
+										aria-hidden="true"
+										className={hooksState.status === "loading" ? "plugins-spin" : undefined}
+										size={iconSize.lg}
+									/>
+									{t("Reload")}
+								</button>
+							)}
+							{section === "hooks" ? (
+								<button
+									className="plugins-new-btn"
+									disabled={!serverReady}
+									onClick={() => openDialog({ kind: "hook-editor", mode: "create" })}
+									type="button"
+								>
+									<Plus aria-hidden="true" size={iconSize.lg} />
+									<span>{t("New Hook")}</span>
+								</button>
+							) : (
+								<NewPluginMenu
+									disabled={!serverReady}
+									onSelect={(scope, trigger) =>
+										openDialog(
+											section === "skills"
+												? {
+														kind: "skill-create",
+														source: scope,
+														initialCwd: scope === "project" ? activeProjectCwd : null,
+													}
+												: {
+														kind: "mcp-create",
+														scope,
+														initialCwd: scope === "project" ? activeProjectCwd : null,
+														initialSession: activeSession,
+													},
+											trigger,
+										)
+									}
+									section={section}
+								/>
+							)}
+						</div>
+					)}
+				</header>
+			)}
+			{!bot && (
+				<div className="plugins-section-switch-row">
+					<div
+						aria-label={t("Plugin sections")}
+						className="plugins-section-switch"
+						data-section={section}
+						role="tablist"
 					>
-						{t("Skills")}
-					</button>
-					<button aria-selected={section === "mcp"} onClick={() => switchSection("mcp")} role="tab" type="button">
-						{t("MCP")}
-					</button>
-					<button
-						aria-selected={section === "hooks"}
-						onClick={() => switchSection("hooks")}
-						role="tab"
-						type="button"
-					>
-						{t("Hooks")}
-					</button>
-					<button
-						aria-selected={section === "plugins"}
-						onClick={() => switchSection("plugins")}
-						role="tab"
-						type="button"
-					>
-						{t("Plugins")}
-					</button>
+						<span aria-hidden="true" className="plugins-section-indicator" />
+						<button
+							aria-selected={section === "skills"}
+							onClick={() => switchSection("skills")}
+							role="tab"
+							type="button"
+						>
+							{t("Skills")}
+						</button>
+						<button
+							aria-selected={section === "mcp"}
+							onClick={() => switchSection("mcp")}
+							role="tab"
+							type="button"
+						>
+							{t("MCP")}
+						</button>
+						<button
+							aria-selected={section === "hooks"}
+							onClick={() => switchSection("hooks")}
+							role="tab"
+							type="button"
+						>
+							{t("Hooks")}
+						</button>
+						<button
+							aria-selected={section === "plugins"}
+							onClick={() => switchSection("plugins")}
+							role="tab"
+							type="button"
+						>
+							{t("Plugins")}
+						</button>
+					</div>
 				</div>
-			</div>
+			)}
 			{section === "plugins" ? (
 				<PluginMarketplacePanel
 					headerActionsTarget={marketplaceActionsTarget}
@@ -1302,64 +1357,222 @@ export function PluginsPanel({
 				/>
 			) : (
 				<>
-					<div className="plugins-list-controls">
-						<SearchBox
-							inputRef={catalogSearch}
-							label={t(
-								section === "skills"
-									? "Search Skills"
-									: section === "mcp"
-										? "Search MCP servers"
-										: "Search Hooks",
+					{bot ? (
+						<>
+							<div className="bot-plugins-toolbar">
+								<SearchBox
+									inputRef={catalogSearch}
+									label={t(
+										section === "skills"
+											? "Search Skills"
+											: section === "mcp"
+												? "Search MCP servers"
+												: "Search Hooks",
+									)}
+									query={section === "skills" ? skillQuery : section === "mcp" ? mcpQuery : hookQuery}
+									setQuery={
+										section === "skills" ? setSkillQuery : section === "mcp" ? setMcpQuery : setHookQuery
+									}
+								/>
+								{section === "hooks" && (
+									<>
+										<button
+											aria-expanded={!!hookFilterAnchor}
+											aria-haspopup="menu"
+											aria-label={t("Hook events")}
+											className="bot-plugins-icon-btn"
+											data-active={hookFilter !== "all" || undefined}
+											onClick={(event) => {
+												const anchor = event.currentTarget;
+												setHookFilterAnchor((current) => (current ? null : anchor));
+											}}
+											title={t("Hook events")}
+											type="button"
+										>
+											<SlidersHorizontal aria-hidden="true" size={iconSize.md} />
+										</button>
+										<WorkspaceTabMenu
+											anchor={hookFilterAnchor && { kind: "element", element: hookFilterAnchor }}
+											ariaLabel={t("Hook events")}
+											items={[
+												{
+													key: "all",
+													label: t("All events"),
+													role: "menuitemradio",
+													selected: hookFilter === "all",
+													onSelect: () => setHookFilter("all"),
+												},
+												...HOOK_EVENTS.map((ev) => ({
+													key: ev,
+													label: t(eventLabelKey(ev)),
+													role: "menuitemradio" as const,
+													selected: hookFilter === ev,
+													onSelect: () => setHookFilter(ev),
+												})),
+												...(hookFilter !== "all"
+													? [
+															{
+																key: "clear-filter",
+																label: t("Clear filters"),
+																separatorBefore: true,
+																onSelect: () => setHookFilter("all"),
+															},
+														]
+													: []),
+											]}
+											onClose={() => setHookFilterAnchor(null)}
+											restoreFocusTo={hookFilterAnchor}
+											toggleOnAnchor
+										/>
+									</>
+								)}
+								{section === "skills" && (
+									<button
+										aria-label={t(skillsState.status === "loading" ? "Reloading skills…" : "Reload Skills")}
+										className="bot-plugins-icon-btn"
+										disabled={
+											!serverReady || skillsState.status === "loading" || activeSession?.state === "running"
+										}
+										onClick={() => {
+											onSkillsChanged();
+											setSkillRetry((value) => value + 1);
+										}}
+										title={t("Reload Skills")}
+										type="button"
+									>
+										<ArrowsClockwise
+											aria-hidden="true"
+											className={skillsState.status === "loading" ? "plugins-spin" : undefined}
+											size={iconSize.md}
+										/>
+									</button>
+								)}
+								{section === "hooks" && (
+									<button
+										aria-label={t(hooksState.status === "loading" ? "Reloading hooks…" : "Reload Hooks")}
+										className="bot-plugins-icon-btn"
+										disabled={!serverReady || hooksState.status === "loading"}
+										onClick={() => setHooksRefresh((v) => v + 1)}
+										title={t("Reload Hooks")}
+										type="button"
+									>
+										<ArrowsClockwise
+											aria-hidden="true"
+											className={hooksState.status === "loading" ? "plugins-spin" : undefined}
+											size={iconSize.md}
+										/>
+									</button>
+								)}
+								<button
+									aria-label={t("Import from Work")}
+									className="bot-plugins-icon-btn"
+									disabled={!serverReady}
+									onClick={() => setImportingWork(true)}
+									title={t("Import from Work")}
+									type="button"
+								>
+									<DownloadSimple aria-hidden="true" size={iconSize.md} />
+								</button>
+								<button
+									aria-label={t(
+										section === "skills" ? "New Skill" : section === "mcp" ? "New MCP" : "New Hook",
+									)}
+									className="bot-plugins-add-btn"
+									disabled={!serverReady}
+									onClick={(event) =>
+										openDialog(
+											section === "skills"
+												? { kind: "skill-create", source: "user", initialCwd: null }
+												: section === "mcp"
+													? {
+															kind: "mcp-create",
+															scope: "user",
+															initialCwd: null,
+															initialSession: activeSession,
+														}
+													: { kind: "hook-editor", mode: "create" },
+											event.currentTarget,
+										)
+									}
+									title={t(section === "skills" ? "New Skill" : section === "mcp" ? "New MCP" : "New Hook")}
+									type="button"
+								>
+									<Plus aria-hidden="true" size={iconSize.md} />
+								</button>
+							</div>
+							{section === "hooks" && hookFilter !== "all" && (
+								<div className="bot-plugins-active-filters">
+									<button
+										className="bot-plugins-filter-chip"
+										onClick={() => setHookFilter("all")}
+										type="button"
+									>
+										<span>{t(eventLabelKey(hookFilter))}</span>
+										<X aria-hidden="true" size={iconSize.sm} />
+									</button>
+								</div>
 							)}
-							query={section === "skills" ? skillQuery : section === "mcp" ? mcpQuery : hookQuery}
-							setQuery={section === "skills" ? setSkillQuery : section === "mcp" ? setMcpQuery : setHookQuery}
-						/>
-						{section === "skills" ? (
-							<MenuSelect
-								ariaLabel={t("Skill sources")}
-								className="plugins-filter"
-								onChange={setSkillFilter}
-								options={(["all", "system", "user", "project", "plugin"] as const).map((value) => ({
-									value,
-									label: t(value === "all" ? "All sources" : sourceLabel(value)),
-									disabled: value === "project" && activeProjectCwd === null,
-								}))}
-								value={skillFilter}
+						</>
+					) : (
+						<div className="plugins-list-controls">
+							<SearchBox
+								inputRef={catalogSearch}
+								label={t(
+									section === "skills"
+										? "Search Skills"
+										: section === "mcp"
+											? "Search MCP servers"
+											: "Search Hooks",
+								)}
+								query={section === "skills" ? skillQuery : section === "mcp" ? mcpQuery : hookQuery}
+								setQuery={section === "skills" ? setSkillQuery : section === "mcp" ? setMcpQuery : setHookQuery}
 							/>
-						) : section === "mcp" ? (
-							<MenuSelect
-								ariaLabel={t("MCP scopes")}
-								className="plugins-filter"
-								onChange={setMcpFilter}
-								options={(["all", "user", "project", "plugin"] as const).map((value) => ({
-									value,
-									label: t(
-										value === "all"
-											? "All scopes"
-											: value === "user"
-												? "User"
-												: value === "project"
-													? "Project"
-													: "Plugin",
-									),
-									disabled: value === "project" && activeProjectCwd === null,
-								}))}
-								value={mcpFilter}
-							/>
-						) : (
-							<MenuSelect
-								ariaLabel={t("Hook events")}
-								className="plugins-filter"
-								onChange={setHookFilter}
-								options={[
-									{ value: "all", label: t("All events") },
-									...HOOK_EVENTS.map((ev) => ({ value: ev, label: t(eventLabelKey(ev)) })),
-								]}
-								value={hookFilter}
-							/>
-						)}
-					</div>
+							{section === "skills" ? (
+								<MenuSelect
+									ariaLabel={t("Skill sources")}
+									className="plugins-filter"
+									onChange={setSkillFilter}
+									options={(["all", "system", "user", "project", "plugin"] as const).map((value) => ({
+										value,
+										label: t(value === "all" ? "All sources" : sourceLabel(value)),
+										disabled: value === "project" && activeProjectCwd === null,
+									}))}
+									value={skillFilter}
+								/>
+							) : section === "mcp" ? (
+								<MenuSelect
+									ariaLabel={t("MCP scopes")}
+									className="plugins-filter"
+									onChange={setMcpFilter}
+									options={(["all", "user", "project", "plugin"] as const).map((value) => ({
+										value,
+										label: t(
+											value === "all"
+												? "All scopes"
+												: value === "user"
+													? "User"
+													: value === "project"
+														? "Project"
+														: "Plugin",
+										),
+										disabled: value === "project" && activeProjectCwd === null,
+									}))}
+									value={mcpFilter}
+								/>
+							) : (
+								<MenuSelect
+									ariaLabel={t("Hook events")}
+									className="plugins-filter"
+									onChange={setHookFilter}
+									options={[
+										{ value: "all", label: t("All events") },
+										...HOOK_EVENTS.map((ev) => ({ value: ev, label: t(eventLabelKey(ev)) })),
+									]}
+									value={hookFilter}
+								/>
+							)}
+						</div>
+					)}
 					<CatalogList
 						label={t(section === "skills" ? "Skills" : section === "mcp" ? "MCP" : "Hooks")}
 						hasItems={
@@ -1381,15 +1594,20 @@ export function PluginsPanel({
 								</div>
 							) : visibleSkills.length === 0 ? (
 								<CatalogEmptyState
+									icon={bot ? <PuzzlePiece size={iconSize.lg} /> : undefined}
 									message={t(
-										catalogFiltered ? "No matching results" : "No Skills are available in this category.",
+										catalogFiltered
+											? "No matching results"
+											: bot
+												? "No Skills configured yet."
+												: "No Skills are available in this category.",
 									)}
 									description={t(
 										catalogFiltered
 											? "Try another search or clear the filters."
 											: "Create reusable instructions for tasks you do often.",
 									)}
-									actionLabel={t(catalogFiltered ? "Clear filters" : "Create User Skill")}
+									actionLabel={t(catalogFiltered ? "Clear filters" : bot ? "New Skill" : "Create User Skill")}
 									disabled={!catalogFiltered && !serverReady}
 									onAction={
 										catalogFiltered
@@ -1429,7 +1647,11 @@ export function PluginsPanel({
 											</small>
 										</span>
 										<span className="plugins-row-meta">
-											{t(sourceLabel(skill.source ?? "system"))}
+											{bot
+												? skill.enabled === false
+													? t("Disabled")
+													: ""
+												: t(sourceLabel(skill.source ?? "system"))}
 											{skill.pluginOwner && (
 												<span className="plugins-from-owner-badge">{skill.pluginOwner.displayName}</span>
 											)}
@@ -1454,13 +1676,20 @@ export function PluginsPanel({
 								</div>
 							) : visibleMcp.length === 0 ? (
 								<CatalogEmptyState
-									message={t(catalogFiltered ? "No matching results" : "No MCP servers in this scope.")}
+									icon={bot ? <Plug size={iconSize.lg} /> : undefined}
+									message={t(
+										catalogFiltered
+											? "No matching results"
+											: bot
+												? "No MCP servers configured yet."
+												: "No MCP servers in this scope.",
+									)}
 									description={t(
 										catalogFiltered
 											? "Try another search or clear the filters."
 											: "Connect tools and data through a local or remote MCP server.",
 									)}
-									actionLabel={t(catalogFiltered ? "Clear filters" : "Create User MCP")}
+									actionLabel={t(catalogFiltered ? "Clear filters" : bot ? "New MCP" : "Create User MCP")}
 									disabled={!catalogFiltered && !serverReady}
 									onAction={
 										catalogFiltered
@@ -1497,14 +1726,8 @@ export function PluginsPanel({
 											<small>{t(server.transport === "stdio" ? "Local command" : "Remote HTTP")}</small>
 										</span>
 										<span className="plugins-row-meta">
-											{t(
-												server.scope === "user"
-													? "User"
-													: server.scope === "project"
-														? "Project"
-														: "Plugin",
-											)}{" "}
-											· {t(stateLabel(server.state))}
+											{!bot && <>{t(sourceLabel(server.scope))} · </>}
+											{t(stateLabel(server.state))}
 											{server.pluginOwner && (
 												<span className="plugins-from-owner-badge">{server.pluginOwner.displayName}</span>
 											)}
@@ -1526,6 +1749,7 @@ export function PluginsPanel({
 							</div>
 						) : visibleHooks.length === 0 ? (
 							<CatalogEmptyState
+								icon={bot ? <Lightning size={iconSize.lg} /> : undefined}
 								message={t(catalogFiltered ? "No matching results" : "No Hooks configured yet.")}
 								description={t(
 									catalogFiltered
@@ -1597,9 +1821,42 @@ export function PluginsPanel({
 								</h1>
 								<p>{skillDetail.description}</p>
 								<span>
-									{t(sourceLabel(skillDetail.source))} · {t("Skill")} · {t("Available")}
+									{!bot && `${t(sourceLabel(skillDetail.source))} · `}
+									{t("Skill")} · {t(skillDetail.enabled === false ? "Disabled" : "Available")}
 								</span>
 							</div>
+							{botId && (
+								<button
+									className="button-secondary"
+									type="button"
+									disabled={pendingAction === "skill"}
+									onClick={async () => {
+										const generation = skillDetailGeneration.current;
+										setPendingAction("skill");
+										setSkillDetailError(null);
+										try {
+											const enabled = skillDetail.enabled === false;
+											const result = await api.setBotSkillEnabled({
+												requestId: crypto.randomUUID(),
+												botId,
+												name: skillDetail.name,
+												enabled,
+											});
+											setSkillsState({ status: "success", value: result.skills });
+											if (generation === skillDetailGeneration.current) {
+												setSkillDetail((current) => (current ? { ...current, enabled } : current));
+											}
+											onSkillsChanged();
+										} catch (cause) {
+											if (generation === skillDetailGeneration.current) setSkillDetailError(message(cause));
+										} finally {
+											if (generation === skillDetailGeneration.current) setPendingAction(null);
+										}
+									}}
+								>
+									{t(skillDetail.enabled === false ? "Enable" : "Disable")}
+								</button>
+							)}
 							{skillDetail.pluginOwner ? (
 								<div className="plugins-detail-actions">
 									<button onClick={() => navigateToPlugin(skillDetail.pluginOwner!.pluginId)} type="button">
@@ -1630,6 +1887,7 @@ export function PluginsPanel({
 										onClick={() =>
 											void api
 												.openSkillFolder({
+													...(botId ? { botId } : {}),
 													cwd: page.cwd,
 													source: skillDetail.source,
 													name: skillDetail.name,
@@ -1668,8 +1926,12 @@ export function PluginsPanel({
 							</article>
 							<aside className="plugins-detail-meta">
 								<dl>
-									<dt>{t("Scope")}</dt>
-									<dd>{t(sourceLabel(skillDetail.source))}</dd>
+									{!bot && (
+										<>
+											<dt>{t("Scope")}</dt>
+											<dd>{t(sourceLabel(skillDetail.source))}</dd>
+										</>
+									)}
 									{skillDetail.pluginOwner && (
 										<>
 											<dt>{t("Plugin")}</dt>
@@ -1724,6 +1986,7 @@ export function PluginsPanel({
 				<PluginBackButton label={t("Back to MCP")} onBack={() => setPage({ kind: "catalog" })} />
 				{mcpDetail ? (
 					<McpDetail
+						hideScope={Boolean(bot)}
 						actionsEnabled={Boolean(mcpSessionId)}
 						detail={mcpDetail}
 						detailError={mcpDetailError}
@@ -1916,20 +2179,38 @@ export function PluginsPanel({
 			</section>
 		);
 
-	return (
-		<section aria-labelledby="plugins-title" className="plugins-panel">
-			{content}
+	const dialogs = (
+		<>
+			{botId && importingWork && section !== "plugins" && (
+				<BotExtensionImportDialog
+					api={api}
+					botId={botId}
+					section={section}
+					projects={projects}
+					onClose={() => setImportingWork(false)}
+					onImported={() => {
+						setImportingWork(false);
+						if (section === "skills") {
+							setSkillRetry((value) => value + 1);
+							onSkillsChanged();
+						} else if (section === "mcp") setMcpRefresh((value) => value + 1);
+						else setHooksRefresh((value) => value + 1);
+					}}
+				/>
+			)}
 			{dialog?.kind === "skill-create" && (
 				<SkillCreationDialog
+					bot={Boolean(bot)}
 					initialCwd={dialog.initialCwd}
 					onCancel={closeDialog}
 					onChooseProject={() => api.selectProjectFolder()}
-					onCreateWithMetis={onCreateSkillWithMetis}
+					onCreateWithMetis={bot ? undefined : onCreateSkillWithMetis}
 					onCustom={(target) =>
 						setDialog({ kind: "skill-editor", mode: "create", source: target.source, cwd: target.cwd })
 					}
 					onImported={async (target, input, inspection, candidateIds) => {
 						const result = await api.importSkills({
+							...(botId ? { botId } : {}),
 							requestId: crypto.randomUUID(),
 							...target,
 							input,
@@ -1940,7 +2221,7 @@ export function PluginsPanel({
 						setDialog(null);
 						onSkillsChanged();
 					}}
-					onInspect={(target, input) => api.inspectSkillImport({ ...target, input })}
+					onInspect={(target, input) => api.inspectSkillImport({ ...(botId ? { botId } : {}), ...target, input })}
 					onPickFiles={() => api.selectAttachmentFiles()}
 					onResolveDroppedFiles={(files) => api.resolveDroppedFiles(files)}
 					projects={projects}
@@ -1970,6 +2251,7 @@ export function PluginsPanel({
 			)}
 			{dialog?.kind === "mcp-create" && (
 				<McpCreationDialog
+					bot={Boolean(bot)}
 					initialCwd={dialog.initialCwd}
 					onCancel={closeDialog}
 					onChooseProject={() => api.selectProjectFolder()}
@@ -2028,6 +2310,20 @@ export function PluginsPanel({
 					pending={pendingAction === "hook-remove"}
 				/>
 			)}
+		</>
+	);
+	return (
+		<section
+			aria-labelledby={bot ? undefined : "plugins-title"}
+			aria-label={bot ? t(section === "skills" ? "Skills" : section === "mcp" ? "MCP" : "Hooks") : undefined}
+			className="plugins-panel"
+		>
+			{content}
+			{bot
+				? importingWork || dialog
+					? createPortal(<div className="bot-extension-dialogs">{dialogs}</div>, document.body)
+					: null
+				: dialogs}
 		</section>
 	);
 }

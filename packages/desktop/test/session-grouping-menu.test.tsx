@@ -257,4 +257,55 @@ describe("sidebar status grouping", () => {
 		expect(project?.querySelector('[aria-label="pinned"]')).toBeNull();
 		expect(localStorage.getItem("metis.session-grouping.v2")).toBe("project");
 	});
+
+	it("provides a Work sidebar search bar without a shortcut badge and quick unread/working filters", async () => {
+		const store = new AppStore();
+		store.setSessions({
+			sessions: [
+				session("idle-read", { unread: false, state: "idle" }),
+				session("unread-task", { unread: true, state: "idle" }),
+				session("running-task", { unread: false, state: "running" }),
+			],
+			nextAfterSessionId: null,
+		});
+		const props = sidebarProps(store);
+		const view = await mount(<SessionSidebar {...props} />);
+
+		const toolbar = view.container.querySelector(".work-directory-toolbar")!;
+		expect(toolbar).not.toBeNull();
+		const searchBtn = toolbar.querySelector<HTMLButtonElement>('[aria-label="Search conversations"]')!;
+		expect(searchBtn).not.toBeNull();
+		expect(searchBtn.textContent).not.toContain("⌘K");
+		expect(searchBtn.textContent).not.toContain("Ctrl");
+
+		// Clicking search opens the Work-scoped search dialog.
+		await act(async () => searchBtn.click());
+		expect(document.body.querySelector(".bot-global-search-dialog")).not.toBeNull();
+		await act(async () => {
+			document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+		});
+
+		// Filter menu offers Unread and Working quick filters alongside grouping options.
+		const filterBtn = trigger(view.container);
+		await act(async () => filterBtn.click());
+		const unreadOption = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemcheckbox"]')].find((btn) =>
+			btn.textContent?.includes("Unread"),
+		)!;
+		expect(unreadOption).toBeDefined();
+		await act(async () => unreadOption.click());
+
+		expect(view.container.querySelector('[aria-label="unread-task"]')).not.toBeNull();
+		expect(view.container.querySelector('[aria-label="idle-read"]')).toBeNull();
+		expect(view.container.querySelector('[aria-label="running-task"]')).toBeNull();
+		expect(filterBtn.hasAttribute("data-active")).toBe(true);
+
+		const clearBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+			(btn) => btn.textContent?.trim() === "Clear filters",
+		)!;
+		expect(clearBtn).toBeDefined();
+		await act(async () => clearBtn.click());
+		expect(view.container.querySelector('[aria-label="idle-read"]')).not.toBeNull();
+		expect(view.container.querySelector('[aria-label="running-task"]')).not.toBeNull();
+		expect(filterBtn.hasAttribute("data-active")).toBe(false);
+	});
 });

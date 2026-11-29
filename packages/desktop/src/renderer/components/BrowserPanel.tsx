@@ -34,7 +34,7 @@ import {
 	User,
 	X,
 } from "../icons.tsx";
-import { useModalPresence } from "../modal-presence.ts";
+import { useCoveringModal } from "../modal-presence.ts";
 import { iconSize } from "../ui/icon-size.ts";
 import { AnimatedMenu } from "./AnimatedMenu.tsx";
 import { BrowserDownloadsMenu } from "./BrowserDownloadsMenu.tsx";
@@ -64,6 +64,7 @@ interface BrowserPanelProps {
 	readonly visible: boolean;
 	/** A React menu covers the native page; retain its last frame underneath. */
 	readonly covered?: boolean;
+	readonly startAtGoogle?: boolean;
 	readonly startPageTools?: ReactNode;
 }
 
@@ -145,10 +146,12 @@ export function BrowserPanel({
 	profiles,
 	visible,
 	covered = false,
+	startAtGoogle = false,
 	startPageTools,
 }: BrowserPanelProps) {
 	const { t } = useTranslation();
-	const modalPresent = useModalPresence();
+	const anchorRef = useRef<HTMLDivElement>(null);
+	const modalPresent = useCoveringModal(anchorRef);
 	const availableProfiles = profiles ?? [profile];
 	const currentProfile = availableProfiles.find((candidate) => candidate.profileId === profile.profileId) ?? profile;
 	const profileLabel = (candidate: BrowserProfileChoice) =>
@@ -184,11 +187,11 @@ export function BrowserPanel({
 	} = useBrowserActivity(api, profile);
 	const [downloadsOpen, setDownloadsOpen] = useState(false);
 	const [historyOpen, setHistoryOpen] = useState(false);
+	const [profileOpen, setProfileOpen] = useState(false);
 	const [takeoverBusy, setTakeoverBusy] = useState(false);
 	const [handoffBusy, setHandoffBusy] = useState(false);
 	const takeoverBusyRef = useRef(false);
 	const handoffBusyRef = useRef(false);
-	const anchorRef = useRef<HTMLDivElement>(null);
 	const handoffHeadingRef = useRef<HTMLHeadingElement>(null);
 	const previousControlStateRef = useRef(controlState);
 	const findInputRef = useRef<HTMLInputElement>(null);
@@ -221,21 +224,27 @@ export function BrowserPanel({
 		if (focusAddressOnMount.current) addressInputRef.current?.focus();
 	}, []);
 
-	function closeDownloads() {
-		previewRequestRef.current += 1;
-		setDownloadsOpen(false);
+	type OverlayMenu = "profile" | "downloads" | "history" | "more";
+
+	function setOverlayMenuOpen(target: OverlayMenu, open: boolean) {
+		if (target === "profile") setProfileOpen(open);
+		else if (target === "downloads") setDownloadsOpen(open);
+		else if (target === "history") setHistoryOpen(open);
+		else setMoreOpen(open);
 	}
 
-	function toggleDownloads() {
-		if (downloadsOpen) {
-			closeDownloads();
-			return;
-		}
+	function closeAllOverlayMenus() {
 		previewRequestRef.current += 1;
-		setMoreOpen(false);
+		setProfileOpen(false);
+		setDownloadsOpen(false);
 		setHistoryOpen(false);
+		setMoreOpen(false);
+	}
+
+	function openOverlayMenu(target: OverlayMenu) {
+		closeAllOverlayMenus();
 		if (state.url === "") {
-			setDownloadsOpen(true);
+			setOverlayMenuOpen(target, true);
 			return;
 		}
 		const request = ++previewRequestRef.current;
@@ -244,8 +253,9 @@ export function BrowserPanel({
 			try {
 				// ponytail: WebContentsView sits above React; use a static frame until a live native overlay is required.
 				const preview = await capturePreview(request);
-				if (preview) setPagePreview(preview);
-				setDownloadsOpen(true);
+				if (!preview) return;
+				setPagePreview(preview);
+				setOverlayMenuOpen(target, true);
 			} catch (cause) {
 				if (request !== previewRequestRef.current) return;
 				setStatus(translateRef.current("Browser action failed"));
@@ -254,6 +264,24 @@ export function BrowserPanel({
 				if (request === previewRequestRef.current) setPreviewBusy(false);
 			}
 		})();
+	}
+
+	function handleProfileOpenChange(nextOpen: boolean) {
+		if (!nextOpen) {
+			previewRequestRef.current += 1;
+			setProfileOpen(false);
+			return;
+		}
+		openOverlayMenu("profile");
+	}
+
+	function toggleDownloads() {
+		if (downloadsOpen) {
+			previewRequestRef.current += 1;
+			setDownloadsOpen(false);
+			return;
+		}
+		openOverlayMenu("downloads");
 	}
 
 	function runDownloadAction(type: DesktopDownloadControlType, downloadId: string) {
@@ -275,29 +303,7 @@ export function BrowserPanel({
 			closeHistory();
 			return;
 		}
-		previewRequestRef.current += 1;
-		setMoreOpen(false);
-		setDownloadsOpen(false);
-		if (state.url === "") {
-			setHistoryOpen(true);
-			return;
-		}
-		const request = ++previewRequestRef.current;
-		setPreviewBusy(true);
-		void (async () => {
-			try {
-				// ponytail: WebContentsView sits above React; use a static frame until a live native overlay is required.
-				const preview = await capturePreview(request);
-				if (preview) setPagePreview(preview);
-				setHistoryOpen(true);
-			} catch (cause) {
-				if (request !== previewRequestRef.current) return;
-				setStatus(translateRef.current("Browser action failed"));
-				onErrorRef.current(cause);
-			} finally {
-				if (request === previewRequestRef.current) setPreviewBusy(false);
-			}
-		})();
+		openOverlayMenu("history");
 	}
 
 	function openHistoryEntry(url: string) {
@@ -331,29 +337,7 @@ export function BrowserPanel({
 			setMoreOpen(false);
 			return;
 		}
-		closeDownloads();
-		closeHistory();
-		if (state.url === "") {
-			setMoreOpen(true);
-			return;
-		}
-		const request = ++previewRequestRef.current;
-		setPreviewBusy(true);
-		void (async () => {
-			try {
-				// ponytail: WebContentsView sits above React; use a static frame until a live native overlay is required.
-				const preview = await capturePreview(request);
-				if (!preview) return;
-				setPagePreview(preview);
-				setMoreOpen(true);
-			} catch (cause) {
-				if (request !== previewRequestRef.current) return;
-				setStatus(translateRef.current("Browser action failed"));
-				onErrorRef.current(cause);
-			} finally {
-				if (request === previewRequestRef.current) setPreviewBusy(false);
-			}
-		})();
+		openOverlayMenu("more");
 	}
 
 	function runZoomAction(
@@ -395,7 +379,7 @@ export function BrowserPanel({
 		if (zoomPercent !== state.zoomPercent) runZoomAction({ type: "set-zoom", zoomPercent });
 	}
 
-	function runPageAction(type: Exclude<DesktopBrowserCommand, "find" | "close-tab"> | "capture-page") {
+	function runPageAction(type: Exclude<DesktopBrowserCommand, "find" | "close-tab" | "escape"> | "capture-page") {
 		setMoreOpen(false);
 		setNotice(null);
 		setStatus(null);
@@ -430,7 +414,7 @@ export function BrowserPanel({
 	function runCommand(command: DesktopBrowserCommand) {
 		if (pageUrlRef.current === "") return;
 		// The workspace owns tab closing; the panel only reacts to in-page commands.
-		if (command === "close-tab") return;
+		if (command === "close-tab" || command === "escape") return;
 		if (command === "find") openFind();
 		else if (command === "zoom-in" || command === "zoom-out" || command === "zoom-reset") {
 			runZoomAction({ type: command });
@@ -504,6 +488,7 @@ export function BrowserPanel({
 			sessionId,
 			browserId,
 			profileId: profile.profileId,
+			...(startAtGoogle && { startAtGoogle }),
 			...(target ? { deliveredHtml: target } : {}),
 		});
 		void creationRef.current.then(
@@ -511,6 +496,7 @@ export function BrowserPanel({
 				if (!active) return;
 				setState(created);
 				onStateRef.current(created);
+				if (!addressEditedRef.current) setAddress(created.url);
 			},
 			(cause) => {
 				if (!active) return;
@@ -530,6 +516,7 @@ export function BrowserPanel({
 		browserId,
 		profile.profileId,
 		deliveredHtml,
+		startAtGoogle,
 		startActivityReads,
 		invalidateActivityReads,
 		receiveDownloads,
@@ -548,6 +535,7 @@ export function BrowserPanel({
 		setMoreOpen(false);
 		setDownloadsOpen(false);
 		setHistoryOpen(false);
+		setProfileOpen(false);
 		setFindOpen(false);
 		if (controlState === "handoff" && previous !== "handoff") {
 			requestAnimationFrame(() => handoffHeadingRef.current?.focus());
@@ -693,6 +681,7 @@ export function BrowserPanel({
 			!moreOpen &&
 			!downloadsOpen &&
 			!historyOpen &&
+			!profileOpen &&
 			!clearConfirmOpen &&
 			!importOpen &&
 			status === null;
@@ -705,6 +694,7 @@ export function BrowserPanel({
 		importOpen,
 		modalPresent,
 		moreOpen,
+		profileOpen,
 		state.url,
 		status,
 		visible,
@@ -782,11 +772,14 @@ export function BrowserPanel({
 				<MenuSelect
 					ariaLabel={t("Browser profile: {{name}}", { name: profileLabel(currentProfile) })}
 					className="browser-profile-select"
+					disabled={previewBusy}
 					menuMinWidth={220}
 					onChange={(profileId) => {
 						const selected = availableProfiles.find((candidate) => candidate.profileId === profileId);
 						if (selected) onOpenProfile?.(selected);
 					}}
+					onOpenChange={handleProfileOpenChange}
+					open={profileOpen}
 					options={availableProfiles.map((candidate) => ({
 						value: candidate.profileId,
 						label: profileLabel(candidate),
@@ -1076,6 +1069,7 @@ export function BrowserPanel({
 							onKeyDown={(event) => {
 								if (event.key === "Escape") {
 									event.preventDefault();
+									event.stopPropagation();
 									closeFind();
 								} else if (event.key === "Enter") {
 									event.preventDefault();

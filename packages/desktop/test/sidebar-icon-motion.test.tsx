@@ -51,13 +51,24 @@ beforeEach(() => {
 				resolve = done;
 				reject = fail;
 			});
-			const animation = { finished, cancel: vi.fn(() => reject()) } as unknown as Animation;
+			let playState: AnimationPlayState = "running";
+			const animation = {
+				finished,
+				get playState() {
+					return playState;
+				},
+				cancel: vi.fn(() => {
+					playState = "idle";
+					reject();
+				}),
+			} as unknown as Animation;
 			effects.push({
 				target: this,
 				frames,
 				options,
 				animation,
 				finish: () => {
+					playState = "finished";
 					const last = frames.at(-1);
 					styles.set(this, { transform: String(last?.transform ?? "none"), opacity: String(last?.opacity ?? 1) });
 					resolve();
@@ -138,14 +149,14 @@ describe("Sidebar semantic icon motion", () => {
 	});
 
 	it("holds separate official parts while engaged and recovers once on leave", async () => {
-		const cases: [() => ReactNode, number[]][] = [
+		const cases: [() => ReactNode, number[], ReadonlyMap<number, { duration: number; recover: number }>?][] = [
 			[() => <AnimatedNavIcon kind="task" />, [1, 2]],
 			[() => <AnimatedNavIcon kind="customize" />, [1, 2, 3, 4]],
-			[() => <AnimatedNavIcon kind="schedule" />, [1, 2, 3]],
+			[() => <AnimatedNavIcon kind="schedule" />, [1, 2, 3], new Map([[3, { duration: 500, recover: 440 }]])],
 			[() => <SidebarModeIcon kind="chat" />, [2, 3, 4]],
 			[() => <SidebarModeIcon kind="code" />, [1, 2, 3]],
 		];
-		for (const [icon, parts] of cases) {
+		for (const [icon, parts, exceptions] of cases) {
 			const view = await mount(control(icon()));
 			const button = view.container.querySelector("button")!;
 			const svg = button.querySelector("svg")!;
@@ -156,7 +167,12 @@ describe("Sidebar semantic icon motion", () => {
 			const started = effects.slice(before);
 			expect(started.map((effect) => paths.indexOf(effect.target as SVGPathElement) + 1)).toEqual(parts);
 			expect(started.every((effect) => effect.target !== svg)).toBe(true);
-			expect(started.every((effect) => Number(effect.options.duration) <= 340)).toBe(true);
+			for (const effect of started) {
+				const part = paths.indexOf(effect.target as SVGPathElement) + 1;
+				const custom = exceptions?.get(part);
+				if (custom) expect(Number(effect.options.duration)).toBe(custom.duration);
+				else expect(Number(effect.options.duration)).toBeLessThanOrEqual(340);
+			}
 			expect(started.every((effect) => effect.options.fill === "both")).toBe(true);
 			expect(
 				started.every((effect) => effect.options.iterations === undefined || effect.options.iterations === 1),
@@ -172,8 +188,10 @@ describe("Sidebar semantic icon motion", () => {
 			const recovery = effects.slice(before + started.length);
 			expect(recovery).toHaveLength(started.length);
 			for (const effect of recovery) {
-				expect(effect.options.duration).toBe(180);
-				expect(effect.frames.at(-1)).toEqual({ transform: "none", opacity: 1 });
+				const part = paths.indexOf(effect.target as SVGPathElement) + 1;
+				const custom = exceptions?.get(part);
+				expect(effect.options.duration).toBe(custom ? custom.recover : 180);
+				expect(effect.frames.at(-1)).toEqual({ transform: custom ? "rotate(0deg)" : "none", opacity: 1 });
 			}
 		}
 	});

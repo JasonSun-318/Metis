@@ -486,6 +486,8 @@ describe("desktop trust boundaries", () => {
 		}
 		for (const value of [
 			{ sessionId, browserId: "not-a-uuid" },
+			{ sessionId, browserId, profileId: DEFAULT_BROWSER_PROFILE_ID, startAtGoogle: "yes" },
+			{ sessionId, browserId, profileId: DEFAULT_BROWSER_PROFILE_ID, startAtGoogle: true, deliveredHtml: {} },
 			{ type: "navigate", sessionId, browserId, url: "x".repeat(8_193) },
 			{ type: "find", sessionId, browserId, text: "x".repeat(2_049), forward: true, findNext: false },
 			{ type: "find", sessionId, browserId, text: "x", forward: "yes", findNext: false },

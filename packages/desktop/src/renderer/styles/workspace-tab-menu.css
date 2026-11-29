@@ -37,3 +37,36 @@
 	color: var(--text-03);
 	cursor: default;
 }
+
+.workspace-tab-menu[data-open] hr {
+	height: 1px;
+	border: 0;
+	background: var(--border-weak);
+	margin: 3px 0;
+}
+
+.workspace-tab-menu-item-icon {
+	display: grid;
+	width: 16px;
+	height: 16px;
+	flex: none;
+	place-items: center;
+	color: var(--text-10);
+}
+
+.workspace-tab-menu-item-trailing {
+	min-width: 0;
+	flex: 1;
+	color: var(--text-07);
+	text-align: right;
+}
+
+.workspace-tab-menu-item-check {
+	flex: none;
+	margin-left: auto;
+	color: var(--text-12);
+}
+
+.workspace-tab-menu-item-trailing + .workspace-tab-menu-item-check {
+	margin-left: 0;
+}

@@ -15,7 +15,7 @@ export function BotConversationHeader({ bot }: { readonly bot: BotView }) {
 			type="button"
 		>
 			<BotIdentityAvatar bot={bot} size={24} />
-			<span>{bot.name}</span>
+			<span className="bot-conversation-header-name">{bot.name}</span>
 		</button>
 	);
 }

@@ -974,6 +974,35 @@ describe("BrowserManager", () => {
 		expect(events).not.toContainEqual({ type: "state", state: expect.objectContaining({ url: "" }) });
 	});
 
+	it("opens the Bot home page once and leaves the tab available while it is still loading", async () => {
+		const harness = browserHarness();
+		const input = {
+			sessionId: SESSION_ID,
+			browserId: "10000000-0000-4000-8000-000000000078",
+			profileId: DEFAULT_BROWSER_PROFILE_ID,
+			startAtGoogle: true,
+		};
+		let finishHome!: () => void;
+		harness.webContents.loadURL.mockReturnValueOnce(
+			new Promise<void>((resolve) => {
+				finishHome = resolve;
+			}),
+		);
+		expect(harness.manager.create(input)).toMatchObject({ url: "https://www.google.com/", loading: true });
+		await expect(
+			harness.manager.executeTool(
+				SESSION_ID,
+				{ tool: "browser_observe", input: { browserId: input.browserId } },
+				new AbortController().signal,
+			),
+		).resolves.toMatchObject({ tool: "browser_observe" });
+		const url = "https://example.com/notebook";
+		await harness.manager.control({ type: "navigate", sessionId: SESSION_ID, browserId: input.browserId, url });
+		finishHome();
+		expect(harness.manager.create(input).url).toBe(url);
+		expect(harness.webContents.loadURL.mock.calls).toEqual([["https://www.google.com/"], [url]]);
+	});
+
 	it("owns safe Chromium views through navigation, presentation, events, and cleanup", async () => {
 		const harness = browserHarness();
 		const browserId = "10000000-0000-4000-8000-000000000078";
@@ -1446,6 +1475,10 @@ describe("BrowserManager", () => {
 			expect(preventDefault).toHaveBeenCalledOnce();
 			expect(events).toContainEqual({ type: "command", browserId, command });
 		}
+		const passThrough = vi.fn();
+		harness.emit("before-input-event", { preventDefault: passThrough }, { type: "keyDown", key: "Escape" });
+		expect(events).toContainEqual({ type: "command", browserId, command: "escape" });
+		expect(passThrough).not.toHaveBeenCalled();
 
 		harness.manager.close(SESSION_ID, browserId);
 		const before = events.length;

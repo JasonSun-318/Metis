@@ -1,5 +1,5 @@
 import { forwardRef, memo } from "react";
-import type { IconComponent, IconProps as ReiconProps } from "reicon-react/createIcon";
+import { createIcon, type IconComponent, type IconProps as ReiconProps } from "reicon-react/createIcon";
 import { AddSquare as ReiconAddSquare } from "reicon-react/icons/AddSquare";
 import { AlarmClock as ReiconAlarmClock } from "reicon-react/icons/AlarmClock";
 import { AlertCircle as ReiconAlertCircle } from "reicon-react/icons/AlertCircle";
@@ -62,6 +62,7 @@ import { History as ReiconHistory } from "reicon-react/icons/History";
 import { Image as ReiconImage } from "reicon-react/icons/Image";
 import { InfoCircle as ReiconInfoCircle } from "reicon-react/icons/InfoCircle";
 import { Key as ReiconKey } from "reicon-react/icons/Key";
+import { Layers as ReiconLayers } from "reicon-react/icons/Layers";
 import { Library as ReiconLibrary } from "reicon-react/icons/Library";
 import { Lightbulb as ReiconLightbulb } from "reicon-react/icons/Lightbulb";
 import { Lightning as ReiconLightning } from "reicon-react/icons/Lightning";
@@ -150,6 +151,10 @@ function icon(Component: IconComponent, { filled = false, rotate = 0 } = {}) {
 	return memo(Icon);
 }
 
+const ReiconMetisBotMark = createIcon("MetisBotMark", {
+	O: '<path d="M12 3C16.95 3 20.75 6.6 20.75 11.65C20.75 16.8 17.15 21 12 21C6.85 21 3.25 16.8 3.25 11.65C3.25 6.6 7.05 3 12 3Z" fill="none" stroke="currentColor" stroke-width="1.65"/><path d="M9.15 10.45V13.45M14.85 10.45V13.45" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/>',
+});
+
 export const AddSquare = icon(ReiconAddSquare);
 export const AlarmClock = icon(ReiconAlarmClock);
 export const Archive = icon(ReiconArchive);
@@ -168,6 +173,7 @@ export const ArrowsOut = icon(ReiconMaximize);
 export const Article = icon(ReiconDocumentText);
 export const BellRing = icon(ReiconBellRing);
 export const Books = icon(ReiconLibrary);
+export const BotMark = icon(ReiconMetisBotMark);
 export const BracketsCurly = icon(ReiconCode);
 export const Brain = icon(ReiconSparkles);
 export const Briefcase = icon(ReiconBriefcase);
@@ -246,6 +252,7 @@ export const Graph = icon(ReiconNodes);
 export const ImageSquare = icon(ReiconImage);
 export const Info = icon(ReiconInfoCircle);
 export const Key = icon(ReiconKey);
+export const Layers = icon(ReiconLayers);
 export const Lightbulb = icon(ReiconLightbulb);
 export const Lightning = icon(ReiconLightning);
 export const LinkSimple = icon(ReiconLink);

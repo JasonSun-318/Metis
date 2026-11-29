@@ -24,6 +24,7 @@ function errorMessage(cause: unknown): string {
 }
 
 export function McpCreationDialog({
+	bot,
 	initialCwd,
 	onCancel,
 	onChooseProject,
@@ -48,6 +49,7 @@ export function McpCreationDialog({
 		draft: McpServerDraft,
 		expectedRevision: string | null,
 	) => Promise<void>;
+	readonly bot?: boolean;
 	readonly projects: readonly McpProjectOption[];
 	readonly scope: "user" | "project";
 }) {
@@ -235,9 +237,11 @@ export function McpCreationDialog({
 						{t(
 							step === "custom"
 								? "MCP configuration"
-								: scope === "project"
-									? "Create Project MCP"
-									: "Create User MCP",
+								: bot
+									? "New MCP"
+									: scope === "project"
+										? "Create Project MCP"
+										: "Create User MCP",
 						)}
 					</h2>
 					<p className={step === "custom" ? "sr-only" : undefined} id="mcp-create-description">

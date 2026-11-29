@@ -142,6 +142,30 @@ export function GeneralPanel({
 							</fieldset>
 						</div>
 					</div>
+					<div className="general-setting-row">
+						<div className="general-setting-copy">
+							<span>{t("Bot mode tab bar")}</span>
+							<p>
+								{t(
+									"Show multi-tab and split-pane tabs at the top in Bot mode. Turn off for a clean single-header chat layout.",
+								)}
+							</p>
+						</div>
+						<div className="general-setting-control">
+							<fieldset aria-label={t("Bot mode tab bar")} className="control-group settings-segmented">
+								{([true, false] as const).map((botShowTabbar) => (
+									<button
+										aria-pressed={generalPreferences.botShowTabbar === botShowTabbar}
+										key={String(botShowTabbar)}
+										onClick={() => onGeneralPreferencesChange({ ...generalPreferences, botShowTabbar })}
+										type="button"
+									>
+										{t(botShowTabbar ? "Show" : "Hide")}
+									</button>
+								))}
+							</fieldset>
+						</div>
+					</div>
 				</div>
 			</section>
 

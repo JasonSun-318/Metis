@@ -3,7 +3,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { X } from "../icons.tsx";
 import { iconSize } from "../ui/icon-size.ts";
-import { BotAppearancePicker } from "./BotAppearancePicker.tsx";
+import { BotAppearancePicker, BotAppearanceStage, randomBotAppearance } from "./BotAppearancePicker.tsx";
 
 export interface BotCreateSubmission {
 	readonly name: string;
@@ -70,38 +70,47 @@ export function BotCreateDialog({
 			ref={dialog}
 		>
 			<form onSubmit={(event) => void submit(event)}>
-				<header>
+				<header className="bot-modal-header">
 					<div>
 						<h2 id="bot-create-title">{t("New bot")}</h2>
 						<p>{t("Give your bot a name. It will introduce itself and learn what you need.")}</p>
 					</div>
 					<button aria-label={t("Close")} disabled={busy} onClick={onClose} type="button">
-						<X aria-hidden="true" size={iconSize.lg} />
+						<X aria-hidden="true" size={iconSize.md} />
 					</button>
 				</header>
-				<label>
-					<span>{t("Bot name")}</span>
-					<input
-						maxLength={256}
-						onChange={(event) => setName(event.target.value)}
-						placeholder={t("What would you like to call it?")}
-						ref={input}
-						required
-						value={name}
+				<div className="bot-modal-body bot-create-body">
+					<BotAppearanceStage
+						appearance={appearance}
+						disabled={busy}
+						name={name}
+						onRandomize={() => setAppearance((current) => randomBotAppearance(current))}
 					/>
-				</label>
-				<BotAppearancePicker
-					appearance={appearance}
-					disabled={busy}
-					onShapeChange={(shape) => setAppearance((current) => ({ ...current, shape }))}
-					onColorChange={(color) => setAppearance((current) => ({ ...current, color }))}
-				/>
-				{error && (
-					<p className="bot-create-error" role="alert">
-						{error}
-					</p>
-				)}
-				<footer className="project-dialog-actions">
+					<label className="bot-modal-field bot-create-name-field">
+						<span>{t("Bot name")}</span>
+						<input
+							maxLength={256}
+							onChange={(event) => setName(event.target.value)}
+							placeholder={t("What would you like to call it?")}
+							ref={input}
+							required
+							value={name}
+						/>
+					</label>
+					<BotAppearancePicker
+						appearance={appearance}
+						disabled={busy}
+						hidePreview
+						onShapeChange={(shape) => setAppearance((current) => ({ ...current, shape }))}
+						onColorChange={(color) => setAppearance((current) => ({ ...current, color }))}
+					/>
+					{error && (
+						<p className="bot-modal-error bot-create-error" role="alert">
+							{error}
+						</p>
+					)}
+				</div>
+				<footer className="project-dialog-actions bot-modal-footer">
 					<button className="button-secondary" disabled={busy} onClick={onClose} type="button">
 						{t("Cancel")}
 					</button>

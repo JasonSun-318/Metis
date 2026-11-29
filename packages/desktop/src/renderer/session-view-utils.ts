@@ -88,6 +88,23 @@ export function latestAssistantUsageKey(
 	return "";
 }
 
+export function taskTitle(
+	session: Pick<SessionSummary, "name" | "createdAt">,
+	locale: Intl.LocalesArgument = "en-US",
+	taskLabel = "Task",
+): string {
+	if (session.name) return session.name;
+	return `${taskLabel} · ${new Date(session.createdAt).toLocaleDateString(locale, { month: "short", day: "numeric" })}`;
+}
+
+export function botMessageTime(value: string, locale: Intl.LocalesArgument): string {
+	const date = new Date(value);
+	const now = new Date();
+	return date.toDateString() === now.toDateString()
+		? date.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })
+		: date.toLocaleDateString(locale, { month: "short", day: "numeric" });
+}
+
 export function queuedTurnActionError(cause: unknown): Error {
 	const code = rpcErrorCode(cause);
 	if (code === RPC_ERROR_CODES.CONFLICT) return new Error("This queued message changed. Review it and try again.");
