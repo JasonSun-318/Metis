@@ -196,7 +196,7 @@ describe("MetisBotElement", () => {
 		bot.remove();
 	});
 
-	it("repaints shape and color changes while paused", () => {
+	it("repaints shape and color changes immediately while paused", () => {
 		const callbacks = new Map<number, FrameRequestCallback>();
 		let frameId = 0;
 		vi.stubGlobal(
@@ -206,23 +206,41 @@ describe("MetisBotElement", () => {
 				return frameId;
 			}),
 		);
-		const bot = document.createElement("metis-bot") as MetisBotElement;
-		bot.setAttribute("thumbnail", "");
-		bot.paused = true;
-		document.body.append(bot);
+		vi.stubGlobal(
+			"cancelAnimationFrame",
+			vi.fn((id: number) => callbacks.delete(id)),
+		);
 		const flush = () => {
 			const pending = [...callbacks.values()];
 			callbacks.clear();
 			for (const callback of pending) callback(performance.now());
 		};
+		const bot = document.createElement("metis-bot") as MetisBotElement;
+		bot.setAttribute("thumbnail", "");
+		bot.setAttribute("shape", "hex");
+		bot.paused = true;
+		document.body.append(bot);
 		flush();
-		const initialPath = bot.shadowRoot?.querySelector("#head-path")?.getAttribute("d");
-		bot.shape = "hex";
+		const hexPath = bot.shadowRoot?.querySelector("#head-path")?.getAttribute("d");
+
+		const freshBlob = document.createElement("metis-bot") as MetisBotElement;
+		freshBlob.setAttribute("thumbnail", "");
+		freshBlob.setAttribute("shape", "blob");
+		freshBlob.paused = true;
+		document.body.append(freshBlob);
+		flush();
+		const expectedBlobPath = freshBlob.shadowRoot?.querySelector("#head-path")?.getAttribute("d");
+		expect(expectedBlobPath).not.toBe(hexPath);
+
+		bot.shape = "blob";
 		bot.setAttribute("color", "#705cff");
 		flush();
-		expect(bot.shadowRoot?.querySelector("#head-path")?.getAttribute("d")).not.toBe(initialPath);
+		expect(bot.shadowRoot?.querySelector("#head-path")?.getAttribute("d")).toBe(expectedBlobPath);
 		expect(bot.shadowRoot?.querySelector("svg")?.style.getPropertyValue("--fg")).toBe("#705cff");
+		expect(bot.snapshot()?.motionActive).toBe(false);
+		expect(callbacks.size).toBe(0);
 		bot.remove();
+		freshBlob.remove();
 	});
 
 	it("tracks only local pointer movement while a followed avatar is paused", () => {

@@ -711,19 +711,31 @@ export function triggerShapeChangeMotion() {
 export function resolveShape(shapeId) {
 	const requestedId = SHAPES[shapeId] ? shapeId : "blob";
 	if (requestedId !== this.shapeId) {
-		const previous = SHAPES[this.shapeId];
-		const currentAmount = cubicInOut(clamp(this.shapeBlend.x, 0, 1));
-		this.shapeFromRing =
-			currentAmount >= 1 ? previous.ring : lerpRing(this.shapeFromRing, previous.ring, currentAmount);
-		this.shapeFromFace =
-			currentAmount >= 1 ? previous.face : lerpFace(this.shapeFromFace, previous.face, currentAmount);
-		this.shapeFromTiltScale += (previous.tiltScale - this.shapeFromTiltScale) * currentAmount;
-		this.shapeFromBeltRadius += (previous.beltRadius - this.shapeFromBeltRadius) * currentAmount;
-		this.shapeId = requestedId;
-		this.shapeBlend.x = 0;
-		this.shapeBlend.v = 0;
-		this.shapeBlend.target = 1;
-		this.triggerShapeChangeMotion();
+		const target = SHAPES[requestedId];
+		if (this.paused || REDUCE_MOTION.matches) {
+			this.shapeId = requestedId;
+			this.shapeFromRing = target.ring;
+			this.shapeFromFace = target.face;
+			this.shapeFromTiltScale = target.tiltScale;
+			this.shapeFromBeltRadius = target.beltRadius;
+			this.shapeBlend.x = 1;
+			this.shapeBlend.v = 0;
+			this.shapeBlend.target = 1;
+		} else {
+			const previous = SHAPES[this.shapeId];
+			const currentAmount = cubicInOut(clamp(this.shapeBlend.x, 0, 1));
+			this.shapeFromRing =
+				currentAmount >= 1 ? previous.ring : lerpRing(this.shapeFromRing, previous.ring, currentAmount);
+			this.shapeFromFace =
+				currentAmount >= 1 ? previous.face : lerpFace(this.shapeFromFace, previous.face, currentAmount);
+			this.shapeFromTiltScale += (previous.tiltScale - this.shapeFromTiltScale) * currentAmount;
+			this.shapeFromBeltRadius += (previous.beltRadius - this.shapeFromBeltRadius) * currentAmount;
+			this.shapeId = requestedId;
+			this.shapeBlend.x = 0;
+			this.shapeBlend.v = 0;
+			this.shapeBlend.target = 1;
+			this.triggerShapeChangeMotion();
+		}
 	}
 
 	const shape = SHAPES[this.shapeId];
