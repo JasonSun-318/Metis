@@ -704,4 +704,29 @@ describe("ChromiumBrowserImporter", () => {
 		});
 		expect(readSafeStoragePassword).not.toHaveBeenCalled();
 	});
+
+	it("truncates URL fallback titles to 512 chars and skips URLs exceeding 8192 chars", async () => {
+		const { validateBrowserHistoryEntry } = await import("../src/shared/desktop-api.ts");
+		const { importer, profile } = await fixture();
+		const database = new DatabaseSync(join(profile, "History"));
+		database.exec(
+			"CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, title TEXT, last_visit_time INTEGER, hidden INTEGER DEFAULT 0)",
+		);
+		const longUrl = `https://example.com/search?q=${"a".repeat(900)}`;
+		const tooLongUrl = `https://example.com/search?q=${"b".repeat(8_200)}`;
+		const insert = database.prepare("INSERT INTO urls (url, title, last_visit_time) VALUES (?, ?, ?)");
+		insert.run(longUrl, "", 13_380_163_200_000_000n);
+		insert.run(tooLongUrl, "Too Long", 13_380_163_200_000_000n);
+		database.close();
+
+		const data = await importer.readProfile({
+			sourceId: "chrome",
+			sourceProfileId: "Default",
+			dataTypes: { cookies: false, history: true },
+		});
+		expect(data.history).toHaveLength(1);
+		expect(data.history[0]!.url).toBe(longUrl);
+		expect(data.history[0]!.title).toHaveLength(512);
+		expect(() => validateBrowserHistoryEntry(data.history[0]!)).not.toThrow();
+	});
 });

@@ -49,7 +49,27 @@ export function mergeBrowserHistory(
 		} catch {
 			continue;
 		}
-		const normalized = { ...entry, url };
+		if (url.length > 8_192 || url.includes("\0")) continue;
+		const cleanTitle = (entry.title.replace(/\0/gu, "").trim() || url).slice(0, 512);
+		const cleanFaviconUrl =
+			entry.faviconUrl && entry.faviconUrl.length <= 8_192 && !entry.faviconUrl.includes("\0")
+				? entry.faviconUrl
+				: null;
+		const visitedAt = Number.isFinite(entry.visitedAt)
+			? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.trunc(entry.visitedAt)))
+			: 0;
+		let normalized: DesktopHistoryEntry;
+		try {
+			normalized = validateBrowserHistoryEntry({
+				entryId: entry.entryId,
+				url,
+				title: cleanTitle,
+				faviconUrl: cleanFaviconUrl,
+				visitedAt,
+			});
+		} catch {
+			continue;
+		}
 		const previous = byUrl.get(url);
 		if (!previous || normalized.visitedAt > previous.visitedAt) byUrl.set(url, normalized);
 	}

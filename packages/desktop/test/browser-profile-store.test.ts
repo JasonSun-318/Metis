@@ -3,7 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { BrowserProfileStore, browserRootFingerprint, mergeBrowserHistory } from "../src/main/browser-profile-store.ts";
-import { DEFAULT_BROWSER_PROFILE_ID, type DesktopHistoryEntry } from "../src/shared/desktop-api.ts";
+import {
+	DEFAULT_BROWSER_PROFILE_ID,
+	type DesktopHistoryEntry,
+	validateBrowserHistoryList,
+} from "../src/shared/desktop-api.ts";
 
 function entry(url: string, visitedAt: number): DesktopHistoryEntry {
 	return { entryId: crypto.randomUUID(), url, title: url, faviconUrl: null, visitedAt };
@@ -98,5 +102,33 @@ describe("BrowserProfileStore", () => {
 		expect(merged).toHaveLength(500);
 		expect(merged[0]!.visitedAt).toBe(2_000);
 		expect(merged.find((item) => item.url === "https://same.example/")!.visitedAt).toBe(2_000);
+	});
+
+	it("sanitizes empty or overlong titles and skips invalid overlong URLs when merging history", () => {
+		const longUrl = `https://example.com/path?x=${"a".repeat(800)}`;
+		const hugeUrl = `https://example.com/path?x=${"b".repeat(8_200)}`;
+		const merged = mergeBrowserHistory(
+			[
+				{
+					entryId: crypto.randomUUID(),
+					url: longUrl,
+					title: "",
+					faviconUrl: null,
+					visitedAt: 100,
+				},
+			],
+			[
+				{
+					entryId: crypto.randomUUID(),
+					url: hugeUrl,
+					title: "Oversized",
+					faviconUrl: null,
+					visitedAt: 200,
+				},
+			],
+		);
+		expect(merged).toHaveLength(1);
+		expect(merged[0]!.title).toHaveLength(512);
+		expect(() => validateBrowserHistoryList(merged)).not.toThrow();
 	});
 });

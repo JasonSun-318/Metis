@@ -183,10 +183,10 @@ function parseLocalState(value: unknown, root: string): DesktopBrowserImportSour
 			if (!existingProfileDirectory(root, sourceProfileId)) continue;
 			if (typeof metadata !== "object" || metadata === null) continue;
 			const record = metadata as Record<string, unknown>;
-			const name = typeof record.name === "string" ? record.name.trim().slice(0, 128) : "";
+			const name = typeof record.name === "string" ? record.name.replace(/\0/gu, "").trim().slice(0, 128) : "";
 			const email =
-				typeof record.user_name === "string" && record.user_name.trim() !== ""
-					? record.user_name.trim().slice(0, 320)
+				typeof record.user_name === "string" && record.user_name.replace(/\0/gu, "").trim() !== ""
+					? record.user_name.replace(/\0/gu, "").trim().slice(0, 320)
 					: null;
 			profiles.push({ sourceProfileId, name: name || sourceProfileId, email });
 		} catch {
@@ -379,7 +379,10 @@ async function withDatabaseSnapshot<T>(profileRoot: string, name: string, run: (
 }
 
 function chromiumMilliseconds(value: bigint): number {
-	return Math.max(0, Number((value - CHROMIUM_EPOCH_MICROSECONDS) / 1_000n));
+	const ms = (value - CHROMIUM_EPOCH_MICROSECONDS) / 1_000n;
+	if (ms <= 0n) return 0;
+	if (ms >= BigInt(Number.MAX_SAFE_INTEGER)) return Number.MAX_SAFE_INTEGER;
+	return Number(ms);
 }
 
 function chromiumSeconds(value: bigint): number {
@@ -703,16 +706,23 @@ export class ChromiumBrowserImporter {
 					for (const row of statement.iterate() as Iterable<Record<string, unknown>>) {
 						try {
 							const url = new URL(String(row.url)).toString();
-							if ((new URL(url).protocol !== "http:" && new URL(url).protocol !== "https:") || seen.has(url))
+							const parsedUrl = new URL(url);
+							if (
+								(parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") ||
+								url.length > 8_192 ||
+								url.includes("\0") ||
+								seen.has(url)
+							) {
 								continue;
+							}
 							seen.add(url);
+							const rawTitle = String(row.title ?? "")
+								.replace(/\0/gu, "")
+								.trim();
 							history.push({
 								entryId: randomUUID(),
 								url,
-								title:
-									String(row.title ?? "")
-										.trim()
-										.slice(0, 512) || url,
+								title: (rawTitle || url).slice(0, 512),
 								faviconUrl: null,
 								visitedAt: chromiumMilliseconds(BigInt(row.last_visit_time as bigint)),
 							});
