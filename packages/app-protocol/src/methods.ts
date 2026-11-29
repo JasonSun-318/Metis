@@ -1,5 +1,17 @@
 import { type Static, type TSchema, Type } from "typebox";
 import {
+	BotGroupAddMembersParamsSchema,
+	BotGroupCreateParamsSchema,
+	BotGroupHistoryPageSchema,
+	BotGroupHistoryParamsSchema,
+	BotGroupHistoryResultSchema,
+	BotGroupListParamsSchema,
+	BotGroupListResultSchema,
+	BotGroupResultSchema,
+	BotGroupSendParamsSchema,
+	BotGroupSendResultSchema,
+} from "./bot-groups.ts";
+import {
 	KnowledgeLibrariesSchema,
 	KnowledgeLibrarySchema,
 	KnowledgeReadParamsSchema,
@@ -233,6 +245,7 @@ export const PersonalizationUpdateParamsSchema = StrictObject({
 export const SkillListParamsSchema = Type.Union([
 	StrictObject({ sessionId: SessionIdSchema }),
 	StrictObject({ cwd: Type.Union([PathSchema, Type.Null()]) }),
+	StrictObject({ botId: SessionIdSchema }),
 ]);
 
 export const SkillListResultSchema = StrictObject({
@@ -244,12 +257,13 @@ const WritableSkillIdentityFields = { source: WritableSkillSourceViewSchema, nam
 
 function skillDraftTarget<const Fields extends Record<string, TSchema>>(fields: Fields) {
 	return Type.Refine(
-		StrictObject({ cwd: Type.Union([PathSchema, Type.Null()]), ...fields }),
+		StrictObject({ cwd: Type.Union([PathSchema, Type.Null()]), botId: Type.Optional(SessionIdSchema), ...fields }),
 		(value) => {
-			const target = value as { cwd: string | null; source: string };
+			const target = value as { cwd: string | null; source: string; botId?: string };
+			if (target.botId) return target.cwd === null && target.source === "user";
 			return target.source !== "project" || target.cwd !== null;
 		},
-		"project Skills require a project cwd",
+		"Bot Skills belong to their Bot and project Skills require a project cwd",
 	);
 }
 
@@ -1346,9 +1360,11 @@ export const MemoryDreamRunResultSchema = StrictObject({
 	error: Type.Optional(PublicTextSchema),
 });
 
-export const HooksListParamsSchema = StrictObject({});
-export const HooksUpsertParamsSchema = StrictObject({ hook: DeclarativeHookViewSchema });
+const HookOwnerFields = { botId: Type.Optional(SessionIdSchema) };
+export const HooksListParamsSchema = StrictObject(HookOwnerFields);
+export const HooksUpsertParamsSchema = StrictObject({ ...HookOwnerFields, hook: DeclarativeHookViewSchema });
 export const HooksDeleteParamsSchema = StrictObject({
+	...HookOwnerFields,
 	id: Type.String({ minLength: 1, maxLength: 128 }),
 });
 
@@ -1925,9 +1941,47 @@ export const ClientRequestMethods = {
 	"session/knowledge/get": method(KnowledgeSessionParamsSchema, KnowledgeLibrariesSchema),
 	"session/knowledge/set": method(KnowledgeSetParamsSchema, KnowledgeLibrariesSchema),
 	initialize: method(InitializeParamsSchema, InitializeResultSchema),
+	"bot/group/list": method(BotGroupListParamsSchema, BotGroupListResultSchema),
+	"bot/group/create": method(BotGroupCreateParamsSchema, BotGroupResultSchema),
+	"bot/group/addMembers": method(BotGroupAddMembersParamsSchema, BotGroupResultSchema),
+	"bot/messages/history": method(
+		StrictObject({ botId: SessionIdSchema, peerBotId: SessionIdSchema, ...BotGroupHistoryPageSchema.properties }),
+		StrictObject({
+			items: Type.Array(ItemViewSchema, { maxItems: 50 }),
+			nextBeforeSequence: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+		}),
+	),
+	"bot/group/history": method(BotGroupHistoryParamsSchema, BotGroupHistoryResultSchema),
+	"bot/group/send": method(BotGroupSendParamsSchema, BotGroupSendResultSchema),
 	"bot/list": method(BotListParamsSchema, BotListResultSchema),
 	"bot/create": method(BotCreateParamsSchema, BotCreateResultSchema),
 	"bot/update": method(BotUpdateParamsSchema, BotUpdateResultSchema),
+	"bot/extensions/import": method(
+		StrictObject({
+			requestId: UuidSchema,
+			botId: SessionIdSchema,
+			item: Type.Union([
+				StrictObject({
+					kind: Type.Literal("skill"),
+					cwd: Type.Union([PathSchema, Type.Null()]),
+					source: SkillSourceViewSchema,
+					name: NameSchema,
+				}),
+				StrictObject({
+					kind: Type.Literal("mcp"),
+					cwd: Type.Union([PathSchema, Type.Null()]),
+					scope: McpScopeViewSchema,
+					name: NameSchema,
+				}),
+				StrictObject({ kind: Type.Literal("hook"), id: Type.String({ minLength: 1, maxLength: 128 }) }),
+			]),
+		}),
+		StrictObject({}),
+	),
+	"bot/skill/setEnabled": method(
+		StrictObject({ requestId: UuidSchema, botId: SessionIdSchema, name: SkillNameSchema, enabled: Type.Boolean() }),
+		SkillListResultSchema,
+	),
 	"session/list": method(SessionListParamsSchema, SessionListResultSchema),
 	"session/archived/list": method(ArchivedConversationListParamsSchema, ArchivedConversationListResultSchema),
 	"skill/list": method(SkillListParamsSchema, SkillListResultSchema),

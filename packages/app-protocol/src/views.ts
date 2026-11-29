@@ -1,4 +1,5 @@
 import { type Static, Type } from "typebox";
+import { BotGroupMessageViewSchema, BotGroupViewSchema, BotMessagePeerSchema } from "./bot-groups.ts";
 import { BotShapeSchema } from "./generated/bot-shapes.ts";
 import {
 	CursorSchema,
@@ -87,11 +88,14 @@ export const PublicErrorDataSchema = StrictObject({
 	interactionId: Type.Optional(UuidSchema),
 });
 
-export const BotSessionBindingSchema = StrictObject({
-	botId: SessionIdSchema,
-	kind: Type.Union([Type.Literal("main"), Type.Literal("worker")]),
-	sourceSessionId: Type.Optional(SessionIdSchema),
-});
+export const BotSessionBindingSchema = Type.Union([
+	StrictObject({
+		botId: SessionIdSchema,
+		kind: Type.Union([Type.Literal("main"), Type.Literal("worker")]),
+		sourceSessionId: Type.Optional(SessionIdSchema),
+	}),
+	StrictObject({ botId: SessionIdSchema, kind: Type.Literal("group"), sourceSessionId: SessionIdSchema }),
+]);
 
 export const BotDescriptionSchema = Utf8String(4096, { maxLength: 4096 });
 export { BotShapeSchema };
@@ -181,6 +185,7 @@ export const SkillNameSchema = Type.String({
 export const SkillContentSchema = Utf8String(256 * 1024, { minLength: 1, maxLength: 256 * 1024 });
 
 export const SkillSummaryViewSchema = StrictObject({
+	enabled: Type.Optional(Type.Boolean()),
 	name: NameSchema,
 	description: PublicTextSchema,
 	source: Type.Optional(SkillSourceViewSchema),
@@ -190,6 +195,7 @@ export const SkillSummaryViewSchema = StrictObject({
 
 export const SkillDetailViewSchema = Type.Refine(
 	StrictObject({
+		enabled: Type.Optional(Type.Boolean()),
 		name: SkillNameSchema,
 		description: Utf8String(1024, { minLength: 1, maxLength: 1024 }),
 		source: SkillSourceViewSchema,
@@ -724,7 +730,21 @@ export const ConversationQuoteViewSchema = StrictObject({
 	selectedTextTruncated: Type.Optional(Type.Boolean()),
 });
 
+export const BotMessageViewSchema = StrictObject({
+	messageId: OpaqueIdSchema,
+	files: Type.Optional(Type.Array(SessionDeliveredFileViewSchema, { maxItems: 10 })),
+	sender: BotMessagePeerSchema,
+	recipient: BotMessagePeerSchema,
+	kind: Type.Union([
+		Type.Literal("request"),
+		Type.Literal("notification"),
+		Type.Literal("reply"),
+		Type.Literal("failed"),
+	]),
+	replyTo: Type.Optional(StrictObject({ messageId: OpaqueIdSchema, excerpt: Utf8String(1024) })),
+});
 export const ItemViewSchema = StrictObject({
+	botMessage: Type.Optional(BotMessageViewSchema),
 	itemId: OpaqueIdSchema,
 	sessionId: SessionIdSchema,
 	origin: Type.Optional(
@@ -786,6 +806,7 @@ export const InteractionChoiceSchema = StrictObject({
 });
 
 const InteractionBase = {
+	botGroup: Type.Optional(StrictObject({ groupId: UuidSchema, botId: SessionIdSchema })),
 	toolCallId: Type.Optional(OpaqueIdSchema),
 	interactionId: UuidSchema,
 	sessionId: SessionIdSchema,
@@ -1884,6 +1905,11 @@ export const DomainEventSchema = Type.Union([
 	ProcessChangedEventSchema,
 	SessionUpdatedEventSchema,
 	StrictObject({ type: Type.Literal("bot/updated"), bot: BotViewSchema }),
+	StrictObject({
+		type: Type.Literal("bot/group/changed"),
+		group: BotGroupViewSchema,
+		message: Type.Optional(BotGroupMessageViewSchema),
+	}),
 	SessionInvalidatedEventSchema,
 	ProjectInvalidatedEventSchema,
 	TurnStartedEventSchema,

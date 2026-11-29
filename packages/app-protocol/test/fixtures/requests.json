@@ -7,7 +7,7 @@
 			"id": "client-1",
 			"method": "initialize",
 			"params": {
-				"protocolVersion": 32,
+				"protocolVersion": 36,
 				"client": {
 					"name": "Metis Desktop",
 					"version": "0.80.6"
@@ -1205,6 +1205,78 @@
 	},
 	{
 		"direction": "client",
+		"method": "bot/group/list",
+		"envelope": {
+			"jsonrpc": "2.0",
+			"id": "group-list",
+			"method": "bot/group/list",
+			"params": {}
+		}
+	},
+	{
+		"direction": "client",
+		"method": "bot/group/create",
+		"envelope": {
+			"jsonrpc": "2.0",
+			"id": "group-create",
+			"method": "bot/group/create",
+			"params": {
+				"requestId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+				"name": "Review",
+				"memberIds": [
+					"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+					"cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+				]
+			}
+		}
+	},
+	{
+		"direction": "client",
+		"method": "bot/group/addMembers",
+		"envelope": {
+			"jsonrpc": "2.0",
+			"id": "group-addMembers",
+			"method": "bot/group/addMembers",
+			"params": {
+				"requestId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+				"groupId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+				"memberIds": [
+					"cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+				]
+			}
+		}
+	},
+	{
+		"direction": "client",
+		"method": "bot/group/history",
+		"envelope": {
+			"jsonrpc": "2.0",
+			"id": "group-history",
+			"method": "bot/group/history",
+			"params": {
+				"groupId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+			}
+		}
+	},
+	{
+		"direction": "client",
+		"method": "bot/group/send",
+		"envelope": {
+			"jsonrpc": "2.0",
+			"id": "group-send",
+			"method": "bot/group/send",
+			"params": {
+				"requestId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+				"groupId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+				"text": "Review this",
+				"mentionIds": [
+					"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+				]
+			}
+		}
+	},
+	{
+		"direction": "client",
 		"method": "bot/list",
 		"envelope": {
 			"jsonrpc": "2.0",
@@ -1240,17 +1312,67 @@
 	{
 		"direction": "client",
 		"method": "bot/update",
-			"envelope": {
-				"jsonrpc": "2.0",
-				"id": "client-bot-update",
-				"method": "bot/update",
-				"params": {
-					"requestId": "66666666-6666-4666-8666-666666666666",
-					"botId": "44444444-4444-4444-8444-444444444444",
-					"changes": {
-						"name": { "expected": "Research Bot", "value": "Product Bot" }
+		"envelope": {
+			"jsonrpc": "2.0",
+			"id": "client-bot-update",
+			"method": "bot/update",
+			"params": {
+				"requestId": "66666666-6666-4666-8666-666666666666",
+				"botId": "44444444-4444-4444-8444-444444444444",
+				"changes": {
+					"name": {
+						"expected": "Research Bot",
+						"value": "Product Bot"
 					}
 				}
 			}
 		}
+	},
+	{
+		"direction": "client",
+		"method": "bot/extensions/import",
+		"envelope": {
+			"jsonrpc": "2.0",
+			"id": "bot-extensions-import",
+			"method": "bot/extensions/import",
+			"params": {
+				"requestId": "88888888-8888-4888-8888-888888888888",
+				"botId": "66666666-6666-4666-8666-666666666666",
+				"item": {
+					"kind": "skill",
+					"cwd": null,
+					"name": "notes",
+					"source": "user"
+				}
+			}
+		}
+	},
+	{
+		"direction": "client",
+		"method": "bot/skill/setEnabled",
+		"envelope": {
+			"jsonrpc": "2.0",
+			"id": "bot-skill-setEnabled",
+			"method": "bot/skill/setEnabled",
+			"params": {
+				"requestId": "88888888-8888-4888-8888-888888888888",
+				"botId": "66666666-6666-4666-8666-666666666666",
+				"name": "notes",
+				"enabled": false
+			}
+		}
+	},
+	{
+		"direction": "client",
+		"method": "bot/messages/history",
+		"envelope": {
+			"jsonrpc": "2.0",
+			"id": "bot-messages-history",
+			"method": "bot/messages/history",
+			"params": {
+				"botId": "66666666-6666-4666-8666-666666666666",
+				"peerBotId": "88888888-8888-4888-8888-888888888888"
+			}
+		}
+	}
 ]

@@ -7,7 +7,7 @@
 			"params": {
 				"serverEpoch": "33333333-3333-4333-8333-333333333333",
 				"fromCursor": 43,
-				"toCursor": 71,
+				"toCursor": 72,
 				"events": [
 					{
 						"type": "session/updated",
@@ -212,9 +212,9 @@
 						"deliveredFiles": [
 							{
 								"fileId": "aaaaaaaaaaaaaaaa",
-								"name": "\u8d44\u6599\u5f52\u96c6.xlsx",
+								"name": "资料归集.xlsx",
 								"byteLength": 4096,
-								"message": "6\u4e2a xlsx \u6587\u4ef6\u5df2\u7ecf\u53d1\u9001\u5230\u804a\u5929\u4e2d",
+								"message": "6个 xlsx 文件已经发送到聊天中",
 								"deliveredAt": "2026-08-18T00:00:00.000Z",
 								"availability": "available"
 							}
@@ -401,6 +401,33 @@
 						"type": "server/state",
 						"state": "ready",
 						"attempt": 0
+					},
+					{
+						"type": "bot/group/changed",
+						"group": {
+							"groupId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+							"name": "Review",
+							"memberIds": [
+								"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+								"cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+							],
+							"createdAt": "2026-01-01T00:00:00.000Z"
+						},
+						"message": {
+							"messageId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+							"sequence": 1,
+							"createdAt": "2026-01-01T00:00:00.000Z",
+							"text": "Review this",
+							"author": {
+								"kind": "user"
+							},
+							"mentions": [
+								{
+									"botId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+									"name": "Legal"
+								}
+							]
+						}
 					}
 				]
 			}

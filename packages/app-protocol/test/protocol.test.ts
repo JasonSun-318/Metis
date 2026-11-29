@@ -31,6 +31,7 @@ import {
 	ProtocolValidationError,
 	parseRawEnvelope,
 	RPC_ERROR_CODES,
+	resolveBotGroupMentions,
 	ServerNotificationMethods,
 	ServerRequestMethods,
 	SessionProcessViewSchema,
@@ -987,6 +988,32 @@ describe("manual model thinking map schema", () => {
 	});
 });
 
+describe("group member mentions", () => {
+	const members = [
+		{ botId: "legal", name: "法务" },
+		{ botId: "finance", name: "财务" },
+		{ botId: "alex", name: "Alex" },
+		{ botId: "lee", name: "Alex Lee" },
+	];
+	it("resolves inline Chinese and multiple names, and leaves email addresses alone", () => {
+		expect(resolveBotGroupMentions("请@法务检查，也请＠财务核对。联系 a@example.com", members).ids).toEqual([
+			"legal",
+			"finance",
+		]);
+		expect(resolveBotGroupMentions("@Alex Lee and @Alex", members).ids).toEqual(["lee", "alex"]);
+		expect(resolveBotGroupMentions("a@example.com", members).ids).toEqual([]);
+		expect(resolveBotGroupMentions("@Everyone", [...members, { botId: "one", name: "Everyone" }]).ids).toEqual([
+			"one",
+		]);
+	});
+	it("requires an explicit member for unknown or ambiguous names", () => {
+		expect(resolveBotGroupMentions("@Other help", members).unresolved).toBeTruthy();
+		expect(
+			resolveBotGroupMentions("@Alex", [...members, { botId: "another", name: "Alex" }]).unresolved,
+		).toBeTruthy();
+	});
+});
+
 describe("golden protocol fixtures", () => {
 	it.each([
 		{ settings: null, credential: { action: "remove" } },
@@ -1447,6 +1474,7 @@ describe("golden protocol fixtures", () => {
 		expect(new Set(eventTypes)).toEqual(
 			new Set([
 				"bot/updated",
+				"bot/group/changed",
 				"session/updated",
 				"session/invalidated",
 				"project/invalidated",
@@ -2061,6 +2089,15 @@ describe("exact limits", () => {
 		expect(() => validateResponseFor("client", request, response)).not.toThrow();
 		response.result.skills[0]!.source = "temporary";
 		expect(() => validateResponseFor("client", request, response)).toThrow(ProtocolValidationError);
+	});
+
+	it("binds Bot Skills to the Bot without accepting Work project or system targets", () => {
+		const get = (cwd: string | null, source: string) =>
+			validateClientRequest(makeClientRequest("skill/get", { botId: SESSION_ID, cwd, source, name: "notes" }));
+		expect(() => get(null, "user")).not.toThrow();
+		expect(() => get("/work", "user")).toThrow(ProtocolValidationError);
+		expect(() => get("/work", "project")).toThrow(ProtocolValidationError);
+		expect(() => get(null, "system")).toThrow(ProtocolValidationError);
 	});
 
 	it("validates bounded Skill detail and mutation targets", () => {
