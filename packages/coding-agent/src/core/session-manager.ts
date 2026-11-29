@@ -256,11 +256,10 @@ export function moveSessionFileWithLease(sourcePath: string, destinationPath: st
 
 import type { AgentRoleSnapshot } from "./subagents/agent-type-registry.ts";
 
-export interface SessionBotBinding {
-	botId: string;
-	kind: "main" | "worker";
-	sourceSessionId?: string;
-}
+export type SessionBotBinding =
+	| { botId: string; kind: "main" | "worker"; sourceSessionId?: string }
+	/** A group member journal belongs to one shared group conversation. */
+	| { botId: string; kind: "group"; sourceSessionId: string };
 
 export interface SessionHeader {
 	type: "session";

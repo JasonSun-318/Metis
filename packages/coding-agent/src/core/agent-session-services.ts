@@ -76,6 +76,7 @@ export interface CreateAgentSessionFromServicesOptions {
 	noTools?: CreateAgentSessionOptions["noTools"];
 	customTools?: ToolDefinition[];
 	disableMcp?: boolean;
+	mcpConfig?: CreateAgentSessionOptions["mcpConfig"];
 	/** @internal Allow host UIs to render before optional MCP servers finish connecting. */
 	backgroundOptionalMcpStartup?: boolean;
 	onPermissionRequest?: CreateAgentSessionOptions["onPermissionRequest"];
@@ -182,11 +183,11 @@ export async function createAgentSessionServices(
 				noExtensions: true,
 			}
 		: requestedResourceLoaderOptions;
-	// Declarative hooks ride along as an inline extension resolved dynamically per reload,
-	// but only when extensions load: unattended execution requires zero extensions.
-	const declarativeHooksBridgeProvider = resourceLoaderOptions.noExtensions
+	// Isolated children cannot run hooks. Hosts may supply a private bridge independently of extension discovery.
+	const declarativeHooksBridgeProvider = options.isolatedChild
 		? undefined
-		: (resourceLoaderOptions.declarativeHooksBridgeProvider ?? createDeclarativeHooksBridge);
+		: (resourceLoaderOptions.declarativeHooksBridgeProvider ??
+			(resourceLoaderOptions.noExtensions ? undefined : createDeclarativeHooksBridge));
 	const resourceLoader = new DefaultResourceLoader({
 		...resourceLoaderOptions,
 		declarativeHooksBridgeProvider,
@@ -259,6 +260,7 @@ export async function createAgentSessionFromServices(
 		noTools: options.noTools,
 		customTools: options.customTools,
 		disableMcp: options.disableMcp,
+		mcpConfig: options.mcpConfig,
 		backgroundOptionalMcpStartup: options.backgroundOptionalMcpStartup,
 		mcpConfigurationCoordinator: options.services.mcpConfigurationCoordinator,
 		onPermissionRequest: options.onPermissionRequest,

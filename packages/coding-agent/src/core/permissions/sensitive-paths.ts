@@ -1,6 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
+import { getAgentDir } from "../../config.ts";
 import { canonicalizeActionPath, isPathInside, pathsIntersect } from "../../utils/paths.ts";
 
 const SENSITIVE_DIRECTORY_NAMES = new Set([".ssh", ".aws", ".gnupg", ".kube", ".azure"]);
@@ -10,6 +11,7 @@ const SENSITIVE_FILE_NAMES = new Set([
 	".npmrc",
 	".pypirc",
 	"auth.json",
+	"mcp-auth.json",
 	"credentials",
 	"credentials.json",
 ]);
@@ -121,6 +123,23 @@ export function isSensitivePath(
 ): boolean {
 	const target = canonicalizeActionPath(path, cwd);
 	if (hasSensitiveName(target)) return true;
+	if (traversal) {
+		if (existsSync(join(target, "mcp-auth.json"))) return true;
+		const bots = resolve(cwd, getAgentDir(), "bots");
+		if (existsSync(bots) && isPathInside(target, bots)) {
+			try {
+				if (
+					readdirSync(bots, { withFileTypes: true }).some(
+						(entry) => entry.isDirectory() && existsSync(join(bots, entry.name, "mcp-auth.json")),
+					)
+				)
+					return true;
+			} catch {
+				// An unreadable profile store cannot establish that traversal is safe.
+				return true;
+			}
+		}
+	}
 	return getSensitiveFilesystemPaths(cwd, process.env, workspaceRoots).some((sensitive) =>
 		traversal ? existsSync(sensitive) && pathsIntersect(target, sensitive) : isPathInside(sensitive, target),
 	);
@@ -130,7 +149,7 @@ export function bashReferencesSensitivePath(command: string): boolean {
 	const normalized = command.toLowerCase().replaceAll("\\", "/");
 	const environmentFiles = normalized.match(/(?:^|[\s"'=:/])\.env(?:\.[a-z0-9_.-]+)?/gu) ?? [];
 	if (environmentFiles.some((value) => !value.endsWith(".example") && !value.endsWith(".sample"))) return true;
-	return /(?:^|[\s"'=:/])(?:\.ssh|\.aws|\.gnupg|\.kube|\.azure)(?:\/|\b)|(?:^|[\s"'=:/])(?:\.git-credentials|\.netrc|\.npmrc|\.pypirc|auth\.json|credentials(?:\.json)?)(?:\b|$)/u.test(
+	return /(?:^|[\s"'=:/])(?:\.ssh|\.aws|\.gnupg|\.kube|\.azure)(?:\/|\b)|(?:^|[\s"'=:/])(?:\.git-credentials|\.netrc|\.npmrc|\.pypirc|(?:mcp-)?auth\.json|credentials(?:\.json)?)(?:\b|$)/u.test(
 		normalized,
 	);
 }

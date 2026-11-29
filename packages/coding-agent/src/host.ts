@@ -80,6 +80,7 @@ export { readBotSessionBinding } from "./core/session-record-validation.ts";
 export { agentSummaryFromRecord } from "./core/subagents/manager.ts";
 export { queuedAdmissionRequestId, queuedAgentMessages } from "./core/subagents/queued-messages.ts";
 export { type AgentCatalogMetadata, AgentStore } from "./core/subagents/store.ts";
+export { fileReadPermissionClaim, permissionClaim, permissionDescriptor } from "./core/tool-permission-adapter.ts";
 export { BUILT_IN_TOOL_NAMES } from "./core/tools/index.ts";
 export type {
 	WorkspaceSandboxCheck,
@@ -188,11 +189,13 @@ export {
 	canonicalizePathForCreation,
 	checkDreamGate,
 	configureHttpDispatcher,
+	copyMcpCredential,
 	createAgentSessionFromServices,
 	createAgentSessionRuntime,
 	createAgentSessionServices,
 	createAskUserToolDefinition,
 	createBashTool,
+	createDeclarativeHooksBridge,
 	createDialogExtensionUIContext,
 	createDreamPromptAgent,
 	createDreamPromptFn,
@@ -219,6 +222,7 @@ export {
 	getManagedWorkspaceDir,
 	getNotePath,
 	getOwnedManagedWorkspace,
+	getOwnedSessionAttachmentDir,
 	getPinnedPath,
 	getPluginCacheDir,
 	getPluginPackageDir,
@@ -244,7 +248,9 @@ export {
 	listStoredVaultProjects,
 	loadAgentTypeDefinitions,
 	loadDeclarativeHooks,
+	loadEffectiveHooks,
 	loadSkills,
+	loadSkillsFromDir,
 	MAX_SESSION_RECORD_BYTES,
 	McpConfigurationConflictError,
 	McpConfigurationCoordinator,

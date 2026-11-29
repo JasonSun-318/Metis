@@ -2,6 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { ENV_AGENT_DIR } from "../../src/config.ts";
+import { bashReferencesSensitivePath, isSensitivePath } from "../../src/core/permissions/sensitive-paths.ts";
 import { analyzeShellCommand } from "../../src/core/permissions/shell-analysis.ts";
 import { initializeShellAnalysis } from "../../src/core/permissions/shell-parser.ts";
 import { canonicalizeActionPath } from "../../src/utils/paths.ts";
@@ -11,6 +13,24 @@ let desktop: string;
 let support: string;
 
 beforeAll(initializeShellAnalysis);
+it("classifies Bot MCP credentials and their containing profile for sensitive reads", () => {
+	const agentDir = join(home, "agent");
+	const profile = join(agentDir, "bots", "example");
+	mkdirSync(profile, { recursive: true });
+	const credential = join(profile, "mcp-auth.json");
+	vi.stubEnv(ENV_AGENT_DIR, agentDir);
+	try {
+		expect(isSensitivePath(join(agentDir, "bots"), desktop, true, [desktop])).toBe(false);
+		writeFileSync(credential, "{}");
+		expect(isSensitivePath(credential, desktop, false, [desktop])).toBe(true);
+		expect(bashReferencesSensitivePath("mcp-auth.json")).toBe(true);
+		expect(isSensitivePath(profile, desktop, true, [desktop])).toBe(true);
+		expect(isSensitivePath(join(agentDir, "bots"), desktop, true, [desktop])).toBe(true);
+		expect(isSensitivePath(join(profile, "skills"), desktop, true, [desktop])).toBe(false);
+	} finally {
+		vi.unstubAllEnvs();
+	}
+});
 beforeEach(() => {
 	// These cases assert filesystem scope semantics, not the analysis time
 	// budget; freeze the clock so a loaded machine cannot turn a complete

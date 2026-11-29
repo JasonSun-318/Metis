@@ -172,6 +172,7 @@ export interface Settings {
 	packages?: PackageSource[]; // Array of npm/git package sources (string or object with filtering)
 	extensions?: string[]; // Array of local extension file paths or directories
 	skills?: string[]; // Array of local skill file paths or directories
+	disabledSkills?: string[];
 	prompts?: string[]; // Array of local prompt template paths or directories
 	themes?: string[]; // Array of local theme file paths or directories
 	enableSkillCommands?: boolean; // default: true - register skills as /skill:name commands
@@ -247,7 +248,8 @@ function parseTimeoutSetting(value: unknown, settingName: string): number | unde
 export type SettingsScope = "global" | "project";
 
 export interface SettingsManagerCreateOptions {
-	projectTrusted?: boolean;
+	/** null identifies a session without a project. Only global settings apply. */
+	projectTrusted?: boolean | null;
 }
 
 export interface SettingsStorage {
@@ -367,7 +369,7 @@ export class SettingsManager {
 	private globalSettings: Settings;
 	private projectSettings: Settings;
 	private settings: Settings;
-	private projectTrusted: boolean;
+	private projectTrusted: boolean | null;
 	private modifiedFields = new Set<keyof Settings>(); // Track global fields modified during session
 	private modifiedNestedFields = new Map<keyof Settings, Set<string>>(); // Track global nested field modifications
 	private modifiedProjectFields = new Set<keyof Settings>(); // Track project fields modified during session
@@ -384,7 +386,7 @@ export class SettingsManager {
 		globalLoadError: Error | null = null,
 		projectLoadError: Error | null = null,
 		initialErrors: SettingsError[] = [],
-		projectTrusted = true,
+		projectTrusted: boolean | null = true,
 	) {
 		this.storage = storage;
 		this.globalSettings = initialGlobal;
@@ -408,9 +410,9 @@ export class SettingsManager {
 
 	/** Create a SettingsManager from an arbitrary storage backend */
 	static fromStorage(storage: SettingsStorage, options: SettingsManagerCreateOptions = {}): SettingsManager {
-		const projectTrusted = options.projectTrusted ?? true;
+		const { projectTrusted = true } = options;
 		const globalLoad = SettingsManager.tryLoadFromStorage(storage, "global");
-		const projectLoad = SettingsManager.tryLoadFromStorage(storage, "project", projectTrusted);
+		const projectLoad = SettingsManager.tryLoadFromStorage(storage, "project", projectTrusted === true);
 		const initialErrors: SettingsError[] = [];
 		if (globalLoad.error) {
 			initialErrors.push({ scope: "global", error: globalLoad.error });
@@ -927,11 +929,15 @@ export class SettingsManager {
 	}
 
 	isProjectTrusted(): boolean {
-		return this.projectTrusted;
+		return this.projectTrusted === true;
+	}
+
+	assertProjectTrustForSession(): void {
+		if (this.projectTrusted === false) throw new Error("Project is not trusted");
 	}
 
 	setProjectTrusted(trusted: boolean): void {
-		if (this.projectTrusted === trusted) {
+		if (this.projectTrusted === null || this.projectTrusted === trusted) {
 			return;
 		}
 
@@ -971,7 +977,7 @@ export class SettingsManager {
 		this.modifiedProjectFields.clear();
 		this.modifiedProjectNestedFields.clear();
 
-		const projectLoad = SettingsManager.tryLoadFromStorage(this.storage, "project", this.projectTrusted);
+		const projectLoad = SettingsManager.tryLoadFromStorage(this.storage, "project", this.isProjectTrusted());
 		if (!projectLoad.error) {
 			this.projectSettings = projectLoad.settings;
 			this.projectSettingsLoadError = null;
@@ -1528,6 +1534,29 @@ export class SettingsManager {
 
 	getSkillPaths(): string[] {
 		return [...(this.settings.skills ?? [])];
+	}
+
+	getDisabledSkills(): ReadonlySet<string> {
+		return new Set(this.globalSettings.disabledSkills);
+	}
+
+	setSkillEnabled(name: string, enabled: boolean): boolean {
+		let changed = false;
+		let disabled: string[] = [];
+		const withLock = this.storage.withWriteLock?.bind(this.storage) ?? this.storage.withLock.bind(this.storage);
+		withLock("global", (current) => {
+			const stored = current ? SettingsManager.migrateSettings(JSON.parse(current) as Record<string, unknown>) : {};
+			const names = new Set(stored.disabledSkills);
+			const wasEnabled = !names.has(name);
+			changed = wasEnabled !== enabled;
+			if (enabled) names.delete(name);
+			else names.add(name);
+			disabled = [...names];
+			return changed ? JSON.stringify({ ...stored, disabledSkills: disabled }, null, 2) : undefined;
+		});
+		this.globalSettings.disabledSkills = disabled;
+		this.settings = deepMergeSettings(this.globalSettings, this.projectSettings);
+		return changed;
 	}
 
 	setSkillPaths(paths: string[]): void {

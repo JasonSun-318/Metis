@@ -69,6 +69,15 @@ describe("declarative hooks config", () => {
 		expect(loaded.hooks).toEqual([hook]);
 	});
 
+	it("reports invalid environment values without discarding valid sibling hooks", () => {
+		const valid = makeHook({ name: "valid", env: { MODE: "local" } });
+		const invalid = { ...makeHook({ name: "invalid" }), env: { MODE: "local", COUNT: 3 } };
+		fs.writeFileSync(path.join(agentDir, HOOKS_CONFIG_FILENAME), JSON.stringify({ hooks: [invalid, valid] }));
+		const loaded = loadDeclarativeHooks(agentDir);
+		expect(loaded.hooks).toEqual([valid]);
+		expect(loaded.errors).toEqual([expect.stringMatching(/invalid: .*env.*string/i)]);
+	});
+
 	it("returns empty when the file is missing or malformed", () => {
 		expect(loadDeclarativeHooks(agentDir)).toEqual({ hooks: [], errors: [] });
 		fs.writeFileSync(path.join(agentDir, HOOKS_CONFIG_FILENAME), "{ not json");

@@ -44,6 +44,29 @@ describe("AgentSession model and extension characterization", () => {
 		).toEqual([`${nextModel.provider}/${nextModel.id}`]);
 	});
 
+	it("mirrors a Bot's model and thinking level without changing defaults for other sessions", async () => {
+		const harness = await createHarness({
+			models: [
+				{ id: "first", reasoning: true },
+				{ id: "second", reasoning: true },
+			],
+			settings: { defaultModel: "first", defaultThinkingLevel: "low" },
+		});
+		harnesses.push(harness);
+		await harness.session.setModel(harness.getModel("second")!, { persistDefault: false });
+		harness.session.setThinkingLevel("high", { persistDefault: false });
+		expect(harness.session.model?.id).toBe("second");
+		expect(harness.session.thinkingLevel).toBe("high");
+		expect(harness.settingsManager.getDefaultModel()).toBe("first");
+		expect(harness.settingsManager.getDefaultThinkingLevel()).toBe("low");
+		expect(harness.sessionManager.getBranch()).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ type: "model_change", modelId: "second" }),
+				expect.objectContaining({ type: "thinking_level_change", thinkingLevel: "high" }),
+			]),
+		);
+	});
+
 	it("cycles through scoped models and preserves the scoped thinking preference", async () => {
 		const harness = await createHarness({
 			models: [

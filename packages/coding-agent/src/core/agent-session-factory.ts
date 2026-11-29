@@ -191,10 +191,10 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		await initializeShellAnalysis();
 		if (!mcpDisabled) {
 			mcpManager ??= await McpManager.create({
-				settingsManager,
-				authStorage,
+				settingsManager: options.mcpConfig?.settingsManager ?? settingsManager,
+				authStorage: options.mcpConfig?.authStorage ?? authStorage,
+				agentDir: options.mcpConfig?.agentDir ?? agentDir,
 				cwd,
-				agentDir,
 				backgroundOptionalStartup: options.backgroundOptionalMcpStartup,
 				configurationCoordinator: options.mcpConfigurationCoordinator,
 			});

@@ -132,6 +132,23 @@ function matchingMcpCredential(
 	return undefined;
 }
 
+/** Snapshot a configured credential for an explicit copy into another MCP scope. */
+export function copyMcpCredential(
+	auth: AuthStorage,
+	cwd: string,
+	scope: McpConfigurationScope,
+	name: string,
+	server: McpServerSettings,
+): McpCredentialChange {
+	const stored = matchingMcpCredential(auth, cwd, scope, name, server, process.env)?.credential;
+	if (stored?.type !== "mcp_secret") return { action: "preserve" };
+	return {
+		action: "replace",
+		bearerToken: stored.bearerToken,
+		environment: typeof server.command === "string" ? { ...server.env, ...stored.env } : stored.env,
+	};
+}
+
 export interface McpCredentialStatus {
 	readonly revisionState: string;
 	readonly configured: boolean;

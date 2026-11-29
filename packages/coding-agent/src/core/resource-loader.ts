@@ -1019,7 +1019,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		const errors: Array<{ path: string; error: string }> = [];
 
 		const factories = [...this.extensionFactories];
-		if (!this.noExtensions && this.declarativeHooksBridgeProvider) {
+		if (this.declarativeHooksBridgeProvider) {
 			const bridge = this.declarativeHooksBridgeProvider(this.agentDir, {
 				snapshot: this.activePluginSnapshot,
 				cwd: this.cwd,

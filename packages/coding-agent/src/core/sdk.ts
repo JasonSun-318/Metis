@@ -41,6 +41,8 @@ export interface CreateAgentSessionOptions {
 	modelRegistry?: ModelRegistry;
 	/** Injectable MCP manager. Ownership transfers to AgentSession after successful construction. */
 	mcpManager?: McpManager;
+	/** A private MCP configuration scope can share the session's model and tool settings. */
+	mcpConfig?: { agentDir: string; settingsManager: SettingsManager; authStorage: AuthStorage };
 	/** @internal Host-owned switch for resource-isolated sessions. */
 	disableMcp?: boolean;
 	/** Process-owned MCP configuration coordinator shared by sibling sessions. */

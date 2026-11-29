@@ -39,7 +39,7 @@ export function readBotSessionBinding(record: Record<string, unknown>, filePath:
 	) {
 		corruptSession(filePath, 1, "Session header has an invalid bot marker");
 	}
-	if (bot.kind !== "main" && bot.kind !== "worker")
+	if (bot.kind !== "main" && bot.kind !== "worker" && bot.kind !== "group")
 		corruptSession(filePath, 1, "Session header has an invalid bot kind");
 	if (
 		typeof bot.botId !== "string" ||
@@ -56,6 +56,10 @@ export function readBotSessionBinding(record: Record<string, unknown>, filePath:
 	if (bot.sourceSessionId === record.id) corruptSession(filePath, 1, "Bot session cannot be its own source");
 	if (record.agent !== undefined || record.scheduled !== undefined) {
 		corruptSession(filePath, 1, "Bot session cannot also be an agent or scheduled session");
+	}
+	if (bot.kind === "group") {
+		if (bot.sourceSessionId === undefined) corruptSession(filePath, 1, "Bot group session must have a source");
+		return { kind: bot.kind, botId: bot.botId, sourceSessionId: bot.sourceSessionId };
 	}
 	return {
 		kind: bot.kind,

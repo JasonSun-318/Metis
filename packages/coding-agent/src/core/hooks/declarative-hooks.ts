@@ -196,9 +196,13 @@ export function validateDeclarativeHook(hook: DeclarativeHook): string | null {
 		}
 	}
 	if (hook.env !== undefined) {
-		if (typeof hook.env !== "object" || hook.env === null || Array.isArray(hook.env)) {
-			return "Hook env must be an object";
-		}
+		if (
+			typeof hook.env !== "object" ||
+			hook.env === null ||
+			Array.isArray(hook.env) ||
+			Object.values(hook.env).some((value) => typeof value !== "string")
+		)
+			return "Hook env must be an object with string values";
 	}
 	return null;
 }
@@ -214,6 +218,7 @@ function coerceHook(value: unknown): DeclarativeHook | null {
 		name: typeof raw.name === "string" ? raw.name : "",
 		enabled: raw.enabled !== false,
 		event,
+		...(raw.env !== undefined ? { env: raw.env as Record<string, string> } : {}),
 		...(typeof raw.matcher === "string" ? { matcher: raw.matcher } : {}),
 		runMode,
 		...(raw.protocol !== undefined ? { protocol: raw.protocol as HookProtocol } : {}),

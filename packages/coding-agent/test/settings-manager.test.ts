@@ -26,6 +26,16 @@ describe("SettingsManager", () => {
 	});
 
 	describe("preserves externally added settings", () => {
+		it("merges individual Skill toggles from stale views without losing other edits", () => {
+			const first = SettingsManager.create(projectDir, agentDir);
+			const second = SettingsManager.create(projectDir, agentDir);
+			expect(first.setSkillEnabled("first", false)).toBe(true);
+			expect(second.setSkillEnabled("second", false)).toBe(true);
+			expect(first.setSkillEnabled("first", true)).toBe(true);
+			expect(second.setSkillEnabled("second", false)).toBe(false);
+			expect([...SettingsManager.create(projectDir, agentDir).getDisabledSkills()]).toEqual(["second"]);
+		});
+
 		it("applies several MCP changes in one batch", async () => {
 			const memory = new InMemorySettingsStorage();
 			let writes = 0;
@@ -403,6 +413,18 @@ describe("SettingsManager", () => {
 	});
 
 	describe("project trust", () => {
+		it("admits sessions without a project and keeps directory settings out across reloads", async () => {
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ theme: "global" }));
+			writeFileSync(join(projectDir, ".metis", "settings.json"), JSON.stringify({ theme: "project" }));
+			const manager = SettingsManager.create(projectDir, agentDir, { projectTrusted: null });
+
+			manager.setProjectTrusted(true);
+			await manager.reload();
+			expect(() => manager.assertProjectTrustForSession()).not.toThrow();
+			expect(manager.getTheme()).toBe("global");
+			expect(() => manager.setProjectPackages(["npm:example"])).toThrow("refusing to write project settings");
+		});
+
 		it("should skip project settings when project is not trusted", () => {
 			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ theme: "global" }));
 			writeFileSync(join(projectDir, ".metis", "settings.json"), JSON.stringify({ theme: "project" }));
@@ -410,6 +432,7 @@ describe("SettingsManager", () => {
 			const manager = SettingsManager.create(projectDir, agentDir, { projectTrusted: false });
 
 			expect(manager.isProjectTrusted()).toBe(false);
+			expect(() => manager.assertProjectTrustForSession()).toThrow("Project is not trusted");
 			expect(manager.getTheme()).toBe("global");
 			expect(manager.getProjectSettings()).toEqual({});
 		});

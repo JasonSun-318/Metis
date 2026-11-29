@@ -3921,9 +3921,7 @@ export class AgentSession {
 		if (!this.sessionManager.isPersisted()) {
 			throw new Error("Durable prompt submission requires a persisted session");
 		}
-		if (!this.settingsManager.isProjectTrusted()) {
-			throw new Error("Project is not trusted");
-		}
+		this.settingsManager.assertProjectTrustForSession();
 		if (this._durableRecoveryRequired) {
 			throw new Error("The durable prompt queue must be recovered before accepting more work");
 		}
@@ -5109,7 +5107,7 @@ export class AgentSession {
 	 * Validates that auth is configured, saves to session and settings.
 	 * @throws Error if no auth is configured for the model
 	 */
-	async setModel(model: Model<any>): Promise<void> {
+	async setModel(model: Model<any>, options?: { persistDefault?: boolean }): Promise<void> {
 		if (!this._modelRegistry.hasConfiguredAuth(model)) {
 			throw new Error(`No API key for ${model.provider}/${model.id}`);
 		}
@@ -5119,10 +5117,12 @@ export class AgentSession {
 		if (!modelsAreEqual(previousModel, model)) this._permissionRuntime.invalidate("model");
 		this.agent.state.model = model;
 		this.sessionManager.appendModelChange(model.provider, model.id);
-		this.settingsManager.setDefaultModelAndProvider(model.provider, model.id);
-
-		// Re-clamp thinking level for new model's capabilities
-		this.setThinkingSelection(thinkingSelection);
+		if (options?.persistDefault === false) {
+			this.setThinkingLevel(thinkingSelection, options);
+		} else {
+			this.settingsManager.setDefaultModelAndProvider(model.provider, model.id);
+			this.setThinkingSelection(thinkingSelection);
+		}
 
 		await this._emitModelSelect(model, previousModel, "set");
 	}
@@ -5201,7 +5201,7 @@ export class AgentSession {
 	 * Clamps to model capabilities based on available thinking levels.
 	 * Saves to session and settings only if the level actually changes.
 	 */
-	setThinkingLevel(level: ThinkingLevel): void {
+	setThinkingLevel(level: ThinkingLevel, options?: { persistDefault?: boolean }): void {
 		const availableLevels = this.getAvailableThinkingLevels();
 		const effectiveLevel = availableLevels.includes(level) ? level : this._clampThinkingLevel(level, availableLevels);
 
@@ -5213,7 +5213,7 @@ export class AgentSession {
 
 		if (isChanging) {
 			this.sessionManager.appendThinkingLevelChange(effectiveLevel);
-			if (this.supportsThinking() || effectiveLevel !== "off") {
+			if (options?.persistDefault !== false && (this.supportsThinking() || effectiveLevel !== "off")) {
 				this.settingsManager.setDefaultThinkingLevel(effectiveLevel);
 			}
 			this._emit({ type: "thinking_level_changed", level: effectiveLevel });
@@ -6231,12 +6231,14 @@ export class AgentSession {
 	async reload(options?: {
 		beforeSessionStart?: () => void | Promise<void>;
 		pluginSnapshot?: PluginSnapshot;
+		/** Hosts that already synchronize MCP configuration can keep its live clients. */
+		reloadMcp?: boolean;
 	}): Promise<void> {
 		const previousFlagValues = this._extensionRunner.getFlagValues();
 		await emitSessionShutdownEvent(this._extensionRunner, { type: "session_shutdown", reason: "reload" });
 		await this.settingsManager.reload();
 		this._invalidateMemorySnapshot();
-		await this._mcpManager?.reload(options?.pluginSnapshot?.mcp);
+		if (options?.reloadMcp !== false) await this._mcpManager?.reload(options?.pluginSnapshot?.mcp);
 		this.syncQueueModesFromSettings();
 		this._modelRegistry.resetExtensionProviders();
 		this._refreshCurrentModelFromRegistry();

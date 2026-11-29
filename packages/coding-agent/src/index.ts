@@ -279,6 +279,7 @@ export {
 	type InteractiveBashContext,
 } from "./core/interactive-bash-boundary.ts";
 export {
+	copyMcpCredential,
 	type McpCatalogItemDetail,
 	type McpCatalogItemKind,
 	type McpCatalogSummary,
