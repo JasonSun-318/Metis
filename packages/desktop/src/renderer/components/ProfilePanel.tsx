@@ -252,12 +252,12 @@ export function ProfilePanel({
 	const thinking = profile.mostUsedThinkingLevel
 		? `${t(thinkingLabels[profile.mostUsedThinkingLevel])} · ${profile.mostUsedThinkingLevelPercent}%`
 		: "—";
+	const maxSkillCount = Math.max(1, ...profile.topSkills.map((item) => item.count));
 	return (
 		<section className="profile-panel">
 			<div className="profile-scroll">
 				<div className="profile-content">
 					<header className="profile-identity">
-						<span className="profile-eyebrow">{t("Personal profile")}</span>
 						<div className="profile-identity-main">
 							<div className="profile-avatar-actions">
 								<button
@@ -325,17 +325,13 @@ export function ProfilePanel({
 										<PencilSimple aria-hidden="true" size={iconSize.lg} />
 									</button>
 								</div>
-								<p>{t("Local profile")}</p>
 								{identityError ? (
 									<p className="profile-identity-error" role="alert">
 										{identityError}
 									</p>
 								) : null}
 							</div>
-							<fieldset
-								aria-label={t("Profile view")}
-								className="control-group settings-segmented profile-tab-switch"
-							>
+							<fieldset aria-label={t("Profile view")} className="control-group profile-tab-switch">
 								<button
 									aria-pressed={activeTab === "activity"}
 									onClick={() => handleTabChange("activity")}
@@ -369,7 +365,6 @@ export function ProfilePanel({
 										<span>{t("Token activity")}</span>
 										<small>{t("Last 53 weeks")}</small>
 									</div>
-									<span>{t("Daily")}</span>
 								</div>
 								<section aria-label={t("Daily Token activity")} className="profile-heatmap-scroll">
 									<div className="profile-heatmap">
@@ -397,6 +392,17 @@ export function ProfilePanel({
 										))}
 									</div>
 								</section>
+								<div className="profile-activity-footer">
+									<div aria-hidden="true" className="profile-heatmap-legend">
+										<span>{t("Less activity")}</span>
+										<i data-level="0" />
+										<i data-level="1" />
+										<i data-level="2" />
+										<i data-level="3" />
+										<i data-level="4" />
+										<span>{t("More activity")}</span>
+									</div>
+								</div>
 							</section>
 							<div className="profile-details">
 								<section>
@@ -428,17 +434,23 @@ export function ProfilePanel({
 										</p>
 									) : (
 										<ol className="profile-skill-list">
-											{profile.topSkills.map((skill) => (
-												<li key={skill.name}>
-													<Sparkle aria-hidden="true" size={iconSize.lg} />
-													<strong>{skill.name}</strong>
-													<span>
-														{t(skill.count === 1 ? "{{count}} use" : "{{count}} uses", {
-															count: fullNumber.format(skill.count),
-														})}
-													</span>
-												</li>
-											))}
+											{profile.topSkills.map((skill) => {
+												const sharePercent = Math.max(8, Math.round((skill.count / maxSkillCount) * 100));
+												return (
+													<li key={skill.name}>
+														<Sparkle aria-hidden="true" size={iconSize.lg} />
+														<strong>{skill.name}</strong>
+														<span>
+															{t(skill.count === 1 ? "{{count}} use" : "{{count}} uses", {
+																count: fullNumber.format(skill.count),
+															})}
+														</span>
+														<span aria-hidden="true" className="profile-skill-bar">
+															<i style={{ width: `${sharePercent}%` }} />
+														</span>
+													</li>
+												);
+											})}
 										</ol>
 									)}
 								</section>

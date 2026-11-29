@@ -4,12 +4,12 @@ import type { MetisDesktopApi } from "../../shared/desktop-api.ts";
 import { localeForIntl } from "../i18n.ts";
 import {
 	ArrowClockwise,
+	Check,
 	Code,
 	GlobeHemisphereWest,
 	Lightning,
 	MagnifyingGlass,
 	ShieldCheck,
-	Sparkle,
 	Trash,
 } from "../icons.tsx";
 import { cachedSettingsView, rememberSettingsView, useDelayedLoading } from "../settings-async.ts";
@@ -45,6 +45,17 @@ const PRESET_INSTRUCTIONS = [
 		text: "Follow the TypeScript type system strictly; do not use any or implicit type escapes.",
 	},
 ] as const;
+
+function togglePresetText(current: string, presetText: string): string {
+	if (current.includes(presetText)) {
+		return current
+			.replace(presetText, "")
+			.replace(/\n{3,}/gu, "\n\n")
+			.trim();
+	}
+	const trimmed = current.trim();
+	return trimmed ? `${trimmed}\n\n${presetText}` : presetText;
+}
 
 export function PersonalizationPanel({
 	api,
@@ -106,6 +117,7 @@ export function PersonalizationPanel({
 		setSaved(false);
 		try {
 			const result = await api.updatePersonalization({ instructions });
+			rememberSettingsView(api, PERSONALIZATION_VIEW_CACHE_KEY, result.instructions);
 			setInstructions(result.instructions);
 			setSavedInstructions(result.instructions);
 			setSaved(true);
@@ -116,14 +128,9 @@ export function PersonalizationPanel({
 		}
 	};
 
-	const applyPreset = (presetText: string) => {
+	const togglePreset = (presetText: string) => {
 		if (!serverReady || loading || saving) return;
-		setInstructions((prev) => {
-			const trimmed = prev.trim();
-			if (!trimmed) return presetText;
-			if (trimmed.includes(presetText)) return prev;
-			return `${trimmed}\n\n${presetText}`;
-		});
+		setInstructions((prev) => togglePresetText(prev, presetText));
 		setError(null);
 		setSaved(false);
 	};
@@ -134,7 +141,7 @@ export function PersonalizationPanel({
 	}
 	if (error === "load") {
 		return (
-			<div className="settings-page personalization-page">
+			<div className="settings-page personalization-page" data-settings-layout="form">
 				<div className="personalization-load-error settings-inline-error" role="alert">
 					<p>{t("Couldn’t load global instructions.")}</p>
 					<button
@@ -152,37 +159,39 @@ export function PersonalizationPanel({
 	}
 
 	return (
-		<div className="settings-page personalization-page">
-			<section className="settings-section personalization-section">
-				<div className="personalization-presets-block">
-					<span className="personalization-presets-label">
-						<Sparkle aria-hidden="true" size={iconSize.md} />
-						{t("Quick presets")}
-					</span>
-					<div className="personalization-presets-grid">
+		<div className="settings-page personalization-page" data-settings-layout="form">
+			<section className="settings-section personalization-section" data-section-id="personalization">
+				<div className="settings-card personalization-card personalization-editor-shell">
+					<fieldset aria-label={t("Quick presets")} className="control-group personalization-preset-bar">
 						{PRESET_INSTRUCTIONS.map((preset) => {
 							const Icon = preset.icon;
+							const presetText = t(preset.text);
+							const applied = instructions.includes(presetText);
 							return (
 								<button
+									aria-pressed={applied}
 									className="personalization-preset-chip"
+									data-applied={applied ? "true" : "false"}
 									disabled={!serverReady || loading || saving}
 									key={preset.label}
-									onClick={() => applyPreset(t(preset.text))}
+									onClick={() => togglePreset(presetText)}
 									type="button"
 								>
-									<Icon aria-hidden="true" size={iconSize.md} />
+									{applied ? (
+										<Check aria-hidden="true" size={iconSize.md} weight="bold" />
+									) : (
+										<Icon aria-hidden="true" size={iconSize.md} />
+									)}
 									{t(preset.label)}
 								</button>
 							);
 						})}
-					</div>
-				</div>
-
-				<div className="settings-card personalization-card">
+					</fieldset>
 					<label className="personalization-input-label">
 						<span className="sr-only">{t("Global instructions")}</span>
 						<textarea
 							aria-label={t("Global instructions")}
+							data-setting-id="global-instructions"
 							disabled={!serverReady || saving}
 							onChange={(event) => {
 								if (!serverReady || loading || saving) return;
@@ -190,19 +199,27 @@ export function PersonalizationPanel({
 								setError(null);
 								setSaved(false);
 							}}
+							onKeyDown={(event) => {
+								if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+									event.preventDefault();
+									void save();
+								}
+							}}
 							placeholder={t("For example: Keep explanations brief and focus on actionable changes.")}
-							rows={7}
+							rows={10}
 							value={instructions}
 						/>
 					</label>
 					<div className="personalization-footer">
 						<div className="personalization-meta">
-							<span className="personalization-bytes">
-								{t("{{used}} / {{max}} bytes", {
-									used: instructionBytes.toLocaleString(locale),
-									max: MAX_INSTRUCTION_BYTES.toLocaleString(locale),
-								})}
-							</span>
+							{instructionBytes > 0 ? (
+								<span className="personalization-bytes">
+									{t("{{used}} / {{max}} bytes", {
+										used: instructionBytes.toLocaleString(locale),
+										max: MAX_INSTRUCTION_BYTES.toLocaleString(locale),
+									})}
+								</span>
+							) : null}
 							{oversized ? (
 								<span className="personalization-error" role="alert">
 									{t("Global instructions are too large.")}
@@ -245,9 +262,6 @@ export function PersonalizationPanel({
 						</div>
 					</div>
 				</div>
-				<p className="personalization-helper-note">
-					{t("Changes apply to new or reloaded tasks. Running tasks are not interrupted.")}
-				</p>
 			</section>
 		</div>
 	);

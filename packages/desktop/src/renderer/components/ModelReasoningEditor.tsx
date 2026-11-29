@@ -53,6 +53,23 @@ export function reasoningError(model: ReasoningDraft): string | null {
 	return null;
 }
 
+function buildPresetRows(api: string, includeOff: boolean): ReasoningRow[] {
+	const offValue = api === "anthropic-messages" ? "disabled" : "none";
+	const entries: readonly [ThinkingSelectionView, string][] = includeOff
+		? [
+				["off", offValue],
+				["low", "low"],
+				["medium", "medium"],
+				["high", "high"],
+			]
+		: [
+				["low", "low"],
+				["medium", "medium"],
+				["high", "high"],
+			];
+	return entries.map(([level, value]) => ({ key: crypto.randomUUID(), level, value }));
+}
+
 export function ModelReasoningEditor({
 	id,
 	model,
@@ -72,28 +89,29 @@ export function ModelReasoningEditor({
 		? Boolean(model.thinkingLevels?.some((level) => level !== "off"))
 		: model.reasoningMode === "manual";
 	const available = MODEL_THINKING_LEVELS.filter((level) => !model.reasoningRows.some((row) => row.level === level));
+
 	return (
-		<section className="model-reasoning-editor" aria-label={t("Reasoning levels")}>
+		<section aria-label={t("Reasoning levels")} className="model-reasoning-editor">
 			<label className="model-reasoning-toggle">
 				<span>{t("Reasoning levels")}</span>
 				<input
-					type="checkbox"
-					role="switch"
 					aria-checked={enabled}
 					aria-label={t("Enable reasoning levels")}
 					checked={enabled}
 					disabled={disabled}
 					onChange={(event) => onChange({ ...model, reasoningMode: event.target.checked ? "manual" : "off" })}
+					role="switch"
+					type="checkbox"
 				/>
 			</label>
 			{legacy ? (
 				<div className="model-legacy-reasoning">
 					<p>{t("Existing reasoning settings are preserved until you edit the mapping.")}</p>
 					<button
-						type="button"
 						className="settings-secondary-button"
 						disabled={disabled}
 						onClick={() => onChange({ ...model, reasoningMode: "manual" })}
+						type="button"
 					>
 						{t("Edit reasoning mapping")}
 					</button>
@@ -101,19 +119,34 @@ export function ModelReasoningEditor({
 			) : null}
 			{model.reasoningMode === "manual" ? (
 				<>
-					<p>{t("Only added levels are offered. API values are sent using the selected API format.")}</p>
+					{model.reasoningRows.length === 0 ? (
+						<div className="model-reasoning-presets">
+							<button
+								className="model-reasoning-preset-chip"
+								disabled={disabled}
+								onClick={() => onChange({ ...model, reasoningRows: buildPresetRows(api, false) })}
+								type="button"
+							>
+								{t("Standard (low / medium / high)")}
+							</button>
+							<button
+								className="model-reasoning-preset-chip"
+								disabled={disabled}
+								onClick={() => onChange({ ...model, reasoningRows: buildPresetRows(api, true) })}
+								type="button"
+							>
+								{t("With off (off / low / medium / high)")}
+							</button>
+						</div>
+					) : null}
 					{model.reasoningRows.map((row, index) => (
 						<div className="model-reasoning-row" key={row.key}>
 							<label htmlFor={`${id}-${row.key}`}>
 								<span>{t("Level")}</span>
 								<MenuSelect
-									id={`${id}-${row.key}`}
 									ariaLabel={t("Reasoning level {{index}}", { index: index + 1 })}
-									value={row.level}
 									disabled={disabled}
-									options={MODEL_THINKING_LEVELS.filter(
-										(level) => level === row.level || available.includes(level),
-									).map((level) => ({ value: level, label: level }))}
+									id={`${id}-${row.key}`}
 									onChange={(level) =>
 										onChange({
 											...model,
@@ -122,22 +155,18 @@ export function ModelReasoningEditor({
 											),
 										})
 									}
+									options={MODEL_THINKING_LEVELS.filter(
+										(level) => level === row.level || available.includes(level),
+									).map((level) => ({ value: level, label: level }))}
+									value={row.level}
 								/>
 							</label>
 							<label>
 								<span>{t("API parameter value")}</span>
 								<input
 									aria-label={t("API value {{index}}", { index: index + 1 })}
-									value={row.value}
-									maxLength={128}
 									disabled={disabled}
-									placeholder={
-										row.level === "off"
-											? api === "anthropic-messages"
-												? "disabled"
-												: "none"
-											: t("Value from the API documentation")
-									}
+									maxLength={128}
 									onChange={(event) =>
 										onChange({
 											...model,
@@ -146,12 +175,15 @@ export function ModelReasoningEditor({
 											),
 										})
 									}
+									placeholder={
+										row.level === "off" ? (api === "anthropic-messages" ? "disabled" : "none") : row.level
+									}
+									value={row.value}
 								/>
 							</label>
 							<button
-								type="button"
-								className="model-mapping-remove"
 								aria-label={t("Remove reasoning level {{level}}", { level: row.level })}
+								className="model-mapping-remove"
 								disabled={disabled}
 								onClick={() =>
 									onChange({
@@ -159,13 +191,13 @@ export function ModelReasoningEditor({
 										reasoningRows: model.reasoningRows.filter((item) => item.key !== row.key),
 									})
 								}
+								type="button"
 							>
-								<Trash aria-hidden="true" size={iconSize.lg} />
+								<Trash aria-hidden="true" size={iconSize.md} />
 							</button>
 						</div>
 					))}
 					<button
-						type="button"
 						className="settings-secondary-button"
 						disabled={disabled || available.length === 0}
 						onClick={() => {
@@ -178,17 +210,11 @@ export function ModelReasoningEditor({
 									reasoningRows: [...model.reasoningRows, { key: crypto.randomUUID(), level, value: "" }],
 								});
 						}}
+						type="button"
 					>
 						<Plus aria-hidden="true" size={iconSize.md} />
 						{t("Add reasoning level")}
 					</button>
-					{model.reasoningRows.some((row) => row.level === "off") ? (
-						<p>
-							{api === "anthropic-messages"
-								? t("For off, enter disabled to explicitly disable Anthropic thinking.")
-								: t("For off, enter the explicit disable value accepted by your endpoint.")}
-						</p>
-					) : null}
 				</>
 			) : null}
 		</section>

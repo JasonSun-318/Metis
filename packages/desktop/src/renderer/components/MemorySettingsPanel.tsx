@@ -1,23 +1,35 @@
 import type { MemoryChangelogEntryView, MemorySettingsView, ModelSettingsView } from "@metis/app-protocol";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MetisDesktopApi } from "../../shared/desktop-api.ts";
 import { useMemoryNotes } from "../hooks/use-memory-notes.ts";
-import { ArrowCounterClockwise, CaretRight, Database, Info, Moon, XCircle } from "../icons.tsx";
+import { ArrowCounterClockwise, ChatCircle, Database, Info, Moon, XCircle } from "../icons.tsx";
 import { cachedSettingsView, rememberSettingsView, useDelayedLoading } from "../settings-async.ts";
 import { iconSize } from "../ui/icon-size.ts";
-import { MemoryDialog } from "./MemoryDialog.tsx";
 import { MemoryDreamSettings } from "./MemoryDreamSettings.tsx";
-import { MemoryHistoryDialog } from "./MemoryHistoryDialog.tsx";
-import { MemoryNotesDialogs } from "./MemoryNotesDialogs.tsx";
-import { MemorySessionSettings } from "./MemorySessionSettings.tsx";
+import { MemoryHistoryView } from "./MemoryHistoryView.tsx";
+import { MemoryNotesView } from "./MemoryNotesView.tsx";
+import { MemorySessionsView, useMemorySessions } from "./MemorySessionSettings.tsx";
 import { type DreamSettingsDraft, parseDreamDraft, toDreamDraft } from "./memory-dream-settings.ts";
+import {
+	SettingsCard,
+	SettingsDiscardDialog,
+	SettingsNavRow,
+	SettingsRow,
+	SettingsSection,
+	SettingsSubViewHeader,
+	SettingsSwitch,
+	useResetSettingsScroll,
+	useSubViewEscape,
+} from "./SettingsPrimitives.tsx";
 import { FloatingSystemNotice } from "./SystemNotice.tsx";
 
 interface MemorySettingsCache {
 	readonly view: MemorySettingsView;
 	readonly history: readonly MemoryChangelogEntryView[];
 }
+
+type MemorySubView = "overview" | "notes" | "sessions" | "history" | "advanced";
 
 function memorySettingsCacheKey(sessionId: string | undefined): string {
 	return `memory:${sessionId ?? "global"}`;
@@ -58,11 +70,12 @@ export function MemorySettingsPanel({
 	readonly theme?: "dark" | "light";
 }) {
 	const { t } = useTranslation();
-	const [activePanel, setActivePanel] = useState<"notes" | "advanced" | "history" | null>(null);
+	const rootRef = useRef<HTMLDivElement>(null);
+	const [activePanel, setActivePanel] = useState<MemorySubView>("overview");
 	const [advancedBaseline, setAdvancedBaseline] = useState<DreamSettingsDraft | null>(null);
+	const [confirmDiscardTarget, setConfirmDiscardTarget] = useState<"advanced" | "note" | null>(null);
 	const cachedSettings = cachedSettingsView<MemorySettingsCache>(api, memorySettingsCacheKey(sessionId));
 	const [settings, setSettings] = useState<MemorySettingsView | null>(cachedSettings?.view ?? null);
-	const [savedSettings, setSavedSettings] = useState<MemorySettingsView | null>(cachedSettings?.view ?? null);
 	const [history, setHistory] = useState<MemoryChangelogEntryView[] | null>(
 		cachedSettings ? [...cachedSettings.history] : null,
 	);
@@ -80,6 +93,8 @@ export function MemorySettingsPanel({
 	const [modelChoicesError, setModelChoicesError] = useState(false);
 	const [failedRunId, setFailedRunId] = useState<string | null>(null);
 	const [loadRequest, setLoadRequest] = useState(0);
+
+	const sessionsState = useMemorySessions(api, serverReady);
 
 	const reloadHistory = async () => {
 		const recent = await api.listMemoryHistory({ limit: HISTORY_LIMIT });
@@ -102,7 +117,6 @@ export function MemorySettingsPanel({
 					history: recent.entries,
 				});
 				setSettings(view);
-				setSavedSettings(view);
 				setHistory([...recent.entries]);
 				setDreamDraft((currentDraft) => currentDraft ?? toDreamDraft(view.dream));
 				setSavedDreamDraft((currentDraft) => currentDraft ?? toDreamDraft(view.dream));
@@ -144,13 +158,15 @@ export function MemorySettingsPanel({
 		onNotice: setNotice,
 		reloadHistory,
 	});
-	const { noteDirty, reloadNotes } = notesModel;
+	const { closeNote, draft: noteDraft, noteBusy, noteDirty, reloadNotes } = notesModel;
 
 	useEffect(() => {
 		if (notice === null) return;
 		const timer = setTimeout(() => setNotice(null), 2_500);
 		return () => clearTimeout(timer);
 	}, [notice]);
+
+	useResetSettingsScroll(rootRef, `${activePanel}:${noteDraft !== null}`);
 
 	const dreamDraftDirty = Boolean(
 		dreamDraft &&
@@ -161,18 +177,57 @@ export function MemorySettingsPanel({
 				dreamDraft.minSessions !== savedDreamDraft.minSessions ||
 				dreamDraft.maxUnusedDays !== savedDreamDraft.maxUnusedDays),
 	);
-	const dreamParse = dreamDraft ? parseDreamDraft(dreamDraft) : null;
-	const settingsDirty = Boolean(
-		(savedSettings &&
-			settings &&
-			(settings.enabled !== savedSettings.enabled || settings.activeContext !== savedSettings.activeContext)) ||
-			dreamDraftDirty,
+	const advancedDirty = Boolean(
+		activePanel === "advanced" &&
+			dreamDraft &&
+			advancedBaseline &&
+			JSON.stringify(dreamDraft) !== JSON.stringify(advancedBaseline),
 	);
-	const dirty = settingsDirty || noteDirty;
+	const dreamParse = dreamDraft ? parseDreamDraft(dreamDraft) : null;
+	const dirty = (activePanel === "advanced" && dreamDraftDirty) || noteDirty;
 	useEffect(() => {
 		onDirtyChange?.(dirty);
 	}, [dirty, onDirtyChange]);
 	useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
+
+	const requestCloseNote = useCallback(() => {
+		if (noteBusy !== null) return;
+		if (noteDirty) setConfirmDiscardTarget("note");
+		else {
+			setError(null);
+			closeNote();
+		}
+	}, [closeNote, noteBusy, noteDirty]);
+
+	const requestCloseAdvanced = useCallback(() => {
+		if (busy) return;
+		if (advancedDirty) setConfirmDiscardTarget("advanced");
+		else {
+			setError(null);
+			setActivePanel("overview");
+		}
+	}, [advancedDirty, busy]);
+
+	const handleSubViewEscape = useCallback(() => {
+		if (activePanel === "notes" && noteDraft !== null) {
+			requestCloseNote();
+			return;
+		}
+		if (activePanel === "advanced") {
+			requestCloseAdvanced();
+			return;
+		}
+		if (activePanel !== "overview") {
+			setError(null);
+			setActivePanel("overview");
+		}
+	}, [activePanel, noteDraft, requestCloseAdvanced, requestCloseNote]);
+
+	useSubViewEscape(
+		activePanel !== "overview",
+		handleSubViewEscape,
+		confirmDiscardTarget !== null || busy || noteBusy !== null,
+	);
 
 	/** Refresh run state/history/notes after a dream run; unsaved Dream drafts survive. */
 	const reloadAfterDream = async () => {
@@ -180,17 +235,12 @@ export function MemorySettingsPanel({
 			api.getMemorySettings(sessionId === undefined ? undefined : { sessionId }),
 			api.listMemoryHistory({ limit: HISTORY_LIMIT }),
 		]);
+		rememberSettingsView<MemorySettingsCache>(api, memorySettingsCacheKey(sessionId), {
+			view,
+			history: recent.entries,
+		});
 		setHistory([...recent.entries]);
-		setSavedSettings(view);
-		setSettings((current) =>
-			current === null
-				? view
-				: {
-						...view,
-						enabled: current.enabled,
-						activeContext: current.activeContext,
-					},
-		);
+		setSettings(view);
 		if (!dreamDraftDirty) {
 			const next = toDreamDraft(view.dream);
 			setDreamDraft(next);
@@ -207,7 +257,6 @@ export function MemorySettingsPanel({
 			const result = await api.runMemoryDream();
 			if (!result.ok) {
 				if (result.runId) {
-					// Partial writes are committed under this runId and can be reverted.
 					setFailedRunId(result.runId);
 					setError(t("Consolidation did not finish. Saved changes are still available to undo."));
 					await reloadAfterDream();
@@ -258,48 +307,66 @@ export function MemorySettingsPanel({
 		}
 	};
 
-	const update = (patch: Partial<Pick<MemorySettingsView, "enabled" | "activeContext">>) => {
-		setSettings((current) => (current ? { ...current, ...patch } : current));
-		setNotice(null);
-		setError(null);
-	};
-
-	const toggleDream = (enabled: boolean) => {
-		setDreamDraft((current) => (current ? { ...current, enabled } : current));
-		setNotice(null);
-		setError(null);
-	};
-
-	const save = async () => {
-		if (!settings) return;
-		const parsed = dreamDraft ? parseDreamDraft(dreamDraft) : null;
+	const persist = async (
+		nextEnabled: boolean,
+		nextActiveContext: boolean,
+		nextDreamDraft: DreamSettingsDraft | null,
+	): Promise<boolean> => {
+		if (!settings || !serverReady || busy) return false;
+		const parsed = nextDreamDraft ? parseDreamDraft(nextDreamDraft) : null;
 		if (parsed && !parsed.ok) {
 			setError(t(parsed.message));
-			return;
+			return false;
 		}
-		const submittedDream = dreamDraft;
+		const previousSettings = settings;
+		const previousDreamDraft = dreamDraft;
+		setSettings({
+			...settings,
+			enabled: nextEnabled,
+			activeContext: nextActiveContext,
+			dream: nextDreamDraft ? { ...settings.dream, enabled: nextDreamDraft.enabled } : settings.dream,
+		});
+		if (nextDreamDraft) setDreamDraft(nextDreamDraft);
 		setBusy(true);
 		setError(null);
 		setNotice(null);
 		try {
 			const next = await api.updateMemorySettings({
 				...(sessionId === undefined ? {} : { sessionId }),
-				enabled: settings.enabled,
-				activeContext: settings.activeContext,
+				enabled: nextEnabled,
+				activeContext: nextActiveContext,
 				...(parsed ? { dream: parsed.value } : {}),
 			});
 			setSettings(next);
-			setSavedSettings(next);
-			// Only the submitted draft version becomes the new baseline; edits made
-			// while the save was in flight stay dirty.
-			if (submittedDream) setSavedDreamDraft(submittedDream);
+			if (nextDreamDraft) setSavedDreamDraft(nextDreamDraft);
+			if (history) {
+				rememberSettingsView<MemorySettingsCache>(api, memorySettingsCacheKey(sessionId), {
+					view: next,
+					history,
+				});
+			}
 			setNotice(t("Saved"));
 			return true;
 		} catch (cause) {
+			setSettings(previousSettings);
+			setDreamDraft(previousDreamDraft);
 			setError(cause instanceof Error ? cause.message : t("Couldn’t save memory settings."));
+			return false;
 		} finally {
 			setBusy(false);
 		}
+	};
+
+	const toggleImmediate = (patch: {
+		readonly enabled?: boolean;
+		readonly activeContext?: boolean;
+		readonly dreamEnabled?: boolean;
+	}) => {
+		if (!settings || !serverReady || busy) return;
+		const baseDream = savedDreamDraft ?? dreamDraft;
+		const nextDream =
+			baseDream && patch.dreamEnabled !== undefined ? { ...baseDream, enabled: patch.dreamEnabled } : baseDream;
+		void persist(patch.enabled ?? settings.enabled, patch.activeContext ?? settings.activeContext, nextDream);
 	};
 
 	const showLoadingPlaceholder = useDelayedLoading(settings === null);
@@ -309,12 +376,13 @@ export function MemorySettingsPanel({
 			return <output aria-label={t("Memory settings")} className="status-block settings-loading" />;
 		}
 		return (
-			<div className="settings-page memory-page">
-				<section className="settings-section memory-settings-section">
-					<header className="settings-section-heading">
-						<h3>{t("Memory preferences")}</h3>
-					</header>
-					<div className="settings-card memory-settings-card">
+			<div className="settings-page memory-page" data-settings-layout="form">
+				<SettingsSection
+					className="memory-settings-section"
+					id="memory-preferences"
+					title={t("Memory preferences")}
+				>
+					<SettingsCard className="memory-settings-card">
 						<div className="memory-load-error settings-inline-error" role="alert">
 							<p>{error}</p>
 							<button
@@ -329,14 +397,15 @@ export function MemorySettingsPanel({
 								{t("Retry")}
 							</button>
 						</div>
-					</div>
-				</section>
+					</SettingsCard>
+				</SettingsSection>
 			</div>
 		);
 	}
 
-	const dreamLastRun = settings?.dream.lastRun;
-	const projectScopeAvailable = settings?.vault.projectDir !== undefined;
+	const dreamLastRun = settings.dream.lastRun;
+	const projectScopeAvailable = settings.vault.projectDir !== undefined;
+	const dreamEnabled = dreamDraft?.enabled ?? settings.dream.enabled;
 	const dreamModelOptions = (() => {
 		const options = (modelSettings?.providers ?? [])
 			.filter((provider) => provider.auth.configured)
@@ -354,320 +423,313 @@ export function MemorySettingsPanel({
 	})();
 	const dreamFieldError = dreamDraftDirty && dreamParse && !dreamParse.ok ? dreamParse.message : null;
 
-	const openPanel = (panel: "notes" | "advanced" | "history") => {
+	const openPanel = (panel: Exclude<MemorySubView, "overview">) => {
 		setError(null);
 		setNotice(null);
 		setActivePanel(panel);
 	};
-	const dialogFeedback = (
+
+	const subViewFeedback = (
 		<>
-			{error && (
+			{error ? (
 				<p className="settings-action-message error" role="alert">
+					<XCircle aria-hidden="true" size={iconSize.lg} />
 					{error}
 				</p>
-			)}
-			{notice && <output className="status-paragraph memory-dialog-notice">{notice}</output>}
+			) : null}
 		</>
 	);
 
 	return (
-		<div className="settings-page memory-page">
-			<section className="settings-section memory-settings-section">
-				<header className="settings-section-heading">
-					<h3>{t("Memory preferences")}</h3>
-					<span className="memory-section-caption">{t("Applies to all conversations")}</span>
-				</header>
-				<div className="settings-card memory-settings-card">
-					<div className="general-setting-row">
-						<div className="general-setting-copy">
-							<span>{t("Enable long-term memory")}</span>
-							<p>
-								{t(
-									"Let Metis remember your preferences and useful context across conversations. Turning this off keeps existing notes.",
-								)}
-							</p>
-						</div>
-						<div className="general-setting-control">
-							<label className="web-search-toggle">
-								<span className="sr-only">{t("Enable long-term memory")}</span>
-								<input
-									aria-label={t("Enable long-term memory")}
-									checked={settings?.enabled ?? false}
-									disabled={!serverReady || busy}
-									onChange={(event) => update({ enabled: event.target.checked })}
-									aria-checked={settings?.enabled ?? false}
-									role="switch"
-									type="checkbox"
-								/>
-								<span aria-hidden="true" className="web-search-toggle-track" />
-							</label>
-						</div>
-					</div>
-					<div className="general-setting-row">
-						<div className="general-setting-copy">
-							<span>{t("Remember project progress")}</span>
-							<p>
-								{t("Keep a short summary of each project’s progress and next steps for future conversations.")}
-							</p>
-						</div>
-						<div className="general-setting-control">
-							<label className="web-search-toggle">
-								<span className="sr-only">{t("Remember project progress")}</span>
-								<input
-									aria-label={t("Remember project progress")}
-									checked={settings?.activeContext ?? false}
-									disabled={!serverReady || busy}
-									onChange={(event) => update({ activeContext: event.target.checked })}
-									aria-checked={settings?.activeContext ?? false}
-									role="switch"
-									type="checkbox"
-								/>
-								<span aria-hidden="true" className="web-search-toggle-track" />
-							</label>
-						</div>
-					</div>
-				</div>
-			</section>
-
-			<section className="settings-section">
-				<header className="settings-section-heading">
-					<h3>{t("Manage memory")}</h3>
-				</header>
-				<div className="settings-card memory-management-card">
-					<button
-						aria-label={t("Manage saved memories")}
-						className="memory-manage-row"
-						onClick={() => openPanel("notes")}
-						type="button"
-					>
-						<Database aria-hidden="true" size={iconSize.xl} />
-						<span className="memory-manage-copy">
-							<strong>{t("Saved memories")}</strong>
-							<span>{t("Review what Metis remembers. You can edit or remove any note.")}</span>
-						</span>
-						<CaretRight aria-hidden="true" size={iconSize.md} />
-					</button>
-					<MemorySessionSettings api={api} currentSessionId={sessionId} serverReady={serverReady} />
-					<button
-						aria-label={t("Recent changes")}
-						className="memory-manage-row"
-						onClick={() => openPanel("history")}
-						type="button"
-					>
-						<ArrowCounterClockwise aria-hidden="true" size={iconSize.xl} />
-						<span className="memory-manage-copy">
-							<strong>{t("Recent changes")}</strong>
-							<span>{t("Review and undo")}</span>
-						</span>
-						<CaretRight aria-hidden="true" size={iconSize.md} />
-					</button>
-				</div>
-			</section>
-
-			<section className="settings-section">
-				<header className="settings-section-heading">
-					<h3>{t("Automatic consolidation")}</h3>
-				</header>
-				<div className="settings-card">
-					<div className="general-setting-row">
-						<div className="general-setting-copy">
-							<span>{t("Consolidate memory while idle")}</span>
-							<p>{t("Review past conversations to combine useful memories and remove outdated details.")}</p>
-						</div>
-						<div className="general-setting-control">
-							<label className="web-search-toggle">
-								<span className="sr-only">{t("Consolidate memory while idle")}</span>
-								<input
-									aria-label={t("Consolidate memory while idle")}
-									checked={dreamDraft?.enabled ?? settings?.dream.enabled ?? false}
-									disabled={!serverReady || busy}
-									onChange={(event) => toggleDream(event.target.checked)}
-									aria-checked={dreamDraft?.enabled ?? settings?.dream.enabled ?? false}
-									role="switch"
-									type="checkbox"
-								/>
-								<span aria-hidden="true" className="web-search-toggle-track" />
-							</label>
-						</div>
-					</div>
-					{modelChoicesError ? (
-						<div className="memory-info-banner" role="alert">
-							<XCircle aria-hidden="true" size={iconSize.lg} />
-							<span>{t("Couldn’t load memory model choices.")}</span>
-						</div>
-					) : null}
-					<button
-						aria-label={t("Advanced settings")}
-						className="memory-manage-row memory-advanced-entry"
-						onClick={() => {
-							setAdvancedBaseline(dreamDraft);
-							openPanel("advanced");
-						}}
-						type="button"
-					>
-						<span className="memory-manage-copy">
-							<strong>{t("Advanced settings")}</strong>
-							<span>{t("Model, frequency and cleanup")}</span>
-						</span>
-						<CaretRight aria-hidden="true" size={iconSize.md} />
-					</button>
-					{dreamLastRun ? (
-						<div className="memory-info-banner">
-							<Moon aria-hidden="true" size={iconSize.lg} />
-							<span>
-								{t("Last dream: {{added}} added, {{updated}} updated, {{deleted}} deleted", {
-									added: dreamLastRun.added,
-									updated: dreamLastRun.updated,
-									deleted: dreamLastRun.deleted,
-								})}
-								{` · ${dreamTimestamp(dreamLastRun.at)}`}
-							</span>
-						</div>
-					) : null}
-					{settings?.dream.modelAvailable === false ? (
-						<div className="memory-info-banner">
-							<Info aria-hidden="true" size={iconSize.lg} />
-							<span>{t("No credentialed model is available for dreaming.")}</span>
-						</div>
-					) : null}
-					<div className="memory-dream-actions">
-						<span className="memory-run-hint">{t("Uses your saved settings and model quota.")}</span>
-						<button
-							aria-label={t("Run memory consolidation now")}
-							className="settings-secondary-button"
-							disabled={!serverReady || dreamBusy !== null || settings?.dream.modelAvailable === false}
-							onClick={() => void runDreamNow()}
-							type="button"
-						>
-							<Moon aria-hidden="true" size={iconSize.md} />
-							{dreamBusy === "run" ? t("Running…") : t("Run now")}
-						</button>
-						{dreamDraftDirty ? (
-							<span className="memory-history-meta">{t("Save changes to use them for the next run.")}</span>
-						) : null}
-						{failedRunId !== null ? (
-							<button
-								aria-label={t("Undo changes from failed run")}
-								className="settings-secondary-button"
-								disabled={!serverReady || dreamBusy !== null}
-								onClick={() => void undoDreamRun(failedRunId)}
-								type="button"
-							>
-								<ArrowCounterClockwise aria-hidden="true" size={iconSize.md} />
-								{dreamBusy === "undo" ? t("Undoing…") : t("Undo changes from failed run")}
-							</button>
-						) : null}
-						{dreamLastRun ? (
-							<button
-								aria-label={t("Undo the last dream run")}
-								className="settings-secondary-button"
-								disabled={!serverReady || dreamBusy !== null}
-								onClick={() => void undoDreamRun(dreamLastRun.runId)}
-								type="button"
-							>
-								<ArrowCounterClockwise aria-hidden="true" size={iconSize.md} />
-								{dreamBusy === "undo" ? t("Undoing…") : t("Undo last run")}
-							</button>
-						) : null}
-					</div>
-				</div>
-			</section>
-
-			<MemoryNotesDialogs
-				notesModel={notesModel}
-				open={activePanel === "notes"}
-				onClose={() => setActivePanel(null)}
-				projectScopeAvailable={projectScopeAvailable}
-				projectRoot={settings.vault.projectRoot}
-				serverReady={serverReady}
-				feedback={dialogFeedback}
-			/>
-			{activePanel === "advanced" && dreamDraft && (
-				<MemoryDialog
-					title={t("Advanced settings")}
-					description={t("Model, frequency and cleanup")}
-					dirty={JSON.stringify(dreamDraft) !== JSON.stringify(advancedBaseline)}
-					busy={busy}
-					onClose={() => {
-						if (advancedBaseline) setDreamDraft(advancedBaseline);
-						setActivePanel(null);
+		<div className="memory-settings-root" ref={rootRef}>
+			{activePanel === "notes" ? (
+				<MemoryNotesView
+					feedback={subViewFeedback}
+					notesModel={notesModel}
+					onBack={() => {
+						setError(null);
+						setActivePanel("overview");
 					}}
-					footer={
-						<button
-							className="settings-primary-button"
-							disabled={!serverReady || busy || Boolean(dreamParse && !dreamParse.ok)}
-							onClick={() =>
-								void save().then((saved) => {
-									if (saved) setActivePanel(null);
-								})
-							}
-							type="button"
-						>
-							{t(busy ? "Saving…" : "Save settings")}
-						</button>
-					}
+					onRequestCloseNote={requestCloseNote}
+					projectRoot={settings.vault.projectRoot}
+					projectScopeAvailable={projectScopeAvailable}
+					serverReady={serverReady}
+				/>
+			) : activePanel === "sessions" ? (
+				<MemorySessionsView
+					currentSessionId={sessionId}
+					onBack={() => {
+						setError(null);
+						setActivePanel("overview");
+					}}
+					serverReady={serverReady}
+					state={sessionsState}
+				/>
+			) : activePanel === "history" ? (
+				<MemoryHistoryView
+					api={api}
+					dreamBusy={dreamBusy}
+					feedback={subViewFeedback}
+					history={history}
+					onBack={() => {
+						setError(null);
+						setActivePanel("overview");
+					}}
+					onError={setError}
+					reloadHistory={reloadHistory}
+					reloadNotes={reloadNotes}
+					serverReady={serverReady}
+					theme={theme}
+				/>
+			) : activePanel === "advanced" && dreamDraft ? (
+				<div
+					className="settings-page memory-page model-subview"
+					data-memory-view="advanced"
+					data-settings-layout="form"
 				>
-					<div className="memory-advanced-body memory-note-editor-grid">
-						<MemoryDreamSettings
-							disabled={!serverReady || busy}
-							draft={dreamDraft}
-							modelOptions={dreamModelOptions}
-							onChange={setDreamDraft}
-						/>
-					</div>
-					{dreamFieldError && (
-						<p role="alert" className="settings-action-message error">
-							{t(dreamFieldError)}
+					<SettingsSubViewHeader
+						backAriaLabel={t("Back to memory")}
+						backLabel={t("Memory")}
+						busy={busy}
+						onBack={requestCloseAdvanced}
+						title={t("Advanced settings")}
+					/>
+					<SettingsCard className="memory-advanced-card">
+						<form
+							className="memory-advanced-form"
+							onSubmit={(event) => {
+								event.preventDefault();
+								void persist(settings.enabled, settings.activeContext, dreamDraft).then((saved) => {
+									if (saved) setActivePanel("overview");
+								});
+							}}
+						>
+							<MemoryDreamSettings
+								disabled={!serverReady || busy}
+								draft={dreamDraft}
+								modelOptions={dreamModelOptions}
+								onChange={setDreamDraft}
+							/>
+							{dreamFieldError ? (
+								<p className="settings-action-message error" role="alert">
+									{t(dreamFieldError)}
+								</p>
+							) : null}
+							{subViewFeedback}
+							<footer className="model-subview-footer">
+								<div className="model-subview-footer-actions">
+									<button
+										className="settings-secondary-button"
+										disabled={busy}
+										onClick={requestCloseAdvanced}
+										type="button"
+									>
+										{advancedDirty ? t("Cancel") : t("Close")}
+									</button>
+									<button
+										className="settings-primary-button"
+										disabled={!serverReady || busy || Boolean(dreamParse && !dreamParse.ok)}
+										type="submit"
+									>
+										{t(busy ? "Saving…" : "Save settings")}
+									</button>
+								</div>
+							</footer>
+						</form>
+					</SettingsCard>
+				</div>
+			) : (
+				<div className="settings-page memory-page" data-memory-view="overview" data-settings-layout="form">
+					{error ? (
+						<p className="settings-action-message error" role="alert">
+							<XCircle aria-hidden="true" size={iconSize.lg} />
+							{error}
 						</p>
-					)}
-					{dialogFeedback}
-				</MemoryDialog>
+					) : null}
+
+					<SettingsSection
+						className="memory-settings-section"
+						id="memory-preferences"
+						title={t("Memory preferences")}
+					>
+						<SettingsCard className="memory-settings-card">
+							<SettingsRow
+								control={
+									<SettingsSwitch
+										checked={settings.enabled}
+										disabled={!serverReady || busy}
+										id="memory-enabled"
+										label={t("Enable long-term memory")}
+										onChange={(enabled) => toggleImmediate({ enabled })}
+									/>
+								}
+								id="memory-enabled"
+								label={t("Enable long-term memory")}
+							/>
+							<SettingsRow
+								control={
+									<SettingsSwitch
+										checked={settings.activeContext}
+										disabled={!serverReady || busy}
+										id="memory-active-context"
+										label={t("Remember project progress")}
+										onChange={(activeContext) => toggleImmediate({ activeContext })}
+									/>
+								}
+								id="memory-active-context"
+								label={t("Remember project progress")}
+								muted={!settings.enabled}
+							/>
+						</SettingsCard>
+					</SettingsSection>
+
+					<SettingsSection id="memory-management" title={t("Manage memory")}>
+						<SettingsCard className="memory-management-card">
+							<SettingsNavRow
+								ariaLabel={t("Manage saved memories")}
+								className="memory-manage-row"
+								icon={<Database size={iconSize.lg} />}
+								id="memory-notes"
+								onClick={() => openPanel("notes")}
+								title={t("Saved memories")}
+							/>
+							<SettingsNavRow
+								ariaLabel={t("Conversation memory")}
+								className="memory-manage-row"
+								icon={<ChatCircle size={iconSize.lg} />}
+								id="memory-sessions"
+								meta={
+									sessionsState.sessions
+										? t("{{count}} with exceptions", { count: sessionsState.excludedCount })
+										: t("Loading…")
+								}
+								onClick={() => openPanel("sessions")}
+								title={t("Conversation memory")}
+							/>
+							<SettingsNavRow
+								ariaLabel={t("Recent changes")}
+								className="memory-manage-row"
+								icon={<ArrowCounterClockwise size={iconSize.lg} />}
+								id="memory-history"
+								meta={history ? String(history.length) : undefined}
+								onClick={() => openPanel("history")}
+								title={t("Recent changes")}
+							/>
+						</SettingsCard>
+					</SettingsSection>
+
+					<SettingsSection id="memory-consolidation" title={t("Automatic consolidation")}>
+						<SettingsCard>
+							<SettingsRow
+								control={
+									<SettingsSwitch
+										checked={dreamEnabled}
+										disabled={!serverReady || busy}
+										id="memory-dream-enabled"
+										label={t("Consolidate memory while idle")}
+										onChange={(enabled) => toggleImmediate({ dreamEnabled: enabled })}
+									/>
+								}
+								id="memory-dream-enabled"
+								label={t("Consolidate memory while idle")}
+							/>
+							<SettingsNavRow
+								ariaLabel={t("Advanced settings")}
+								className="memory-manage-row"
+								id="memory-dream-advanced"
+								onClick={() => {
+									setAdvancedBaseline(dreamDraft);
+									openPanel("advanced");
+								}}
+								title={t("Advanced settings")}
+							/>
+							{modelChoicesError ? (
+								<div className="memory-info-banner" role="alert">
+									<XCircle aria-hidden="true" size={iconSize.lg} />
+									<span>{t("Couldn’t load memory model choices.")}</span>
+								</div>
+							) : null}
+							{dreamLastRun ? (
+								<div className="memory-info-banner">
+									<Moon aria-hidden="true" size={iconSize.lg} />
+									<span>
+										{t("Last dream: {{added}} added, {{updated}} updated, {{deleted}} deleted", {
+											added: dreamLastRun.added,
+											updated: dreamLastRun.updated,
+											deleted: dreamLastRun.deleted,
+										})}
+										{` · ${dreamTimestamp(dreamLastRun.at)}`}
+									</span>
+								</div>
+							) : null}
+							{settings.dream.modelAvailable === false ? (
+								<div className="memory-info-banner">
+									<Info aria-hidden="true" size={iconSize.lg} />
+									<span>{t("No credentialed model is available for dreaming.")}</span>
+								</div>
+							) : null}
+							<div className="memory-dream-actions">
+								<button
+									aria-label={t("Run memory consolidation now")}
+									className="settings-secondary-button"
+									disabled={!serverReady || dreamBusy !== null || settings.dream.modelAvailable === false}
+									onClick={() => void runDreamNow()}
+									type="button"
+								>
+									<Moon aria-hidden="true" size={iconSize.md} />
+									{dreamBusy === "run" ? t("Running…") : t("Run now")}
+								</button>
+								{failedRunId !== null ? (
+									<button
+										aria-label={t("Undo changes from failed run")}
+										className="settings-secondary-button"
+										disabled={!serverReady || dreamBusy !== null}
+										onClick={() => void undoDreamRun(failedRunId)}
+										type="button"
+									>
+										<ArrowCounterClockwise aria-hidden="true" size={iconSize.md} />
+										{dreamBusy === "undo" ? t("Undoing…") : t("Undo changes from failed run")}
+									</button>
+								) : null}
+								{dreamLastRun ? (
+									<button
+										aria-label={t("Undo the last dream run")}
+										className="settings-secondary-button"
+										disabled={!serverReady || dreamBusy !== null}
+										onClick={() => void undoDreamRun(dreamLastRun.runId)}
+										type="button"
+									>
+										<ArrowCounterClockwise aria-hidden="true" size={iconSize.md} />
+										{dreamBusy === "undo" ? t("Undoing…") : t("Undo last run")}
+									</button>
+								) : null}
+							</div>
+						</SettingsCard>
+					</SettingsSection>
+				</div>
 			)}
-			<MemoryHistoryDialog
-				api={api}
-				history={history}
-				reloadHistory={reloadHistory}
-				reloadNotes={reloadNotes}
-				open={activePanel === "history"}
-				onClose={() => setActivePanel(null)}
-				serverReady={serverReady}
-				dreamBusy={dreamBusy}
-				theme={theme}
-				onError={setError}
-				feedback={dialogFeedback}
+
+			<SettingsDiscardDialog
+				copy={t("Your changes have not been saved. Keep editing to save them, or discard them to leave.")}
+				discardLabel={t("Discard changes")}
+				keepLabel={t("Keep editing")}
+				onDiscard={() => {
+					const target = confirmDiscardTarget;
+					setConfirmDiscardTarget(null);
+					setError(null);
+					if (target === "advanced") {
+						if (advancedBaseline) setDreamDraft(advancedBaseline);
+						setActivePanel("overview");
+					} else if (target === "note") {
+						closeNote();
+					}
+				}}
+				onKeep={() => setConfirmDiscardTarget(null)}
+				open={confirmDiscardTarget !== null}
+				title={t("Discard unsaved changes?")}
 			/>
 
-			<div className="settings-form-actions memory-form-actions">
-				{settingsDirty ? (
-					<output className="settings-unsaved-label">{t("Unsaved changes")}</output>
-				) : (
-					<span className="memory-section-caption">
-						{t("Preferences and consolidation settings apply after saving.")}
-					</span>
-				)}
-				{error ? (
-					<p className="settings-action-message error web-search-message" role="alert">
-						<XCircle aria-hidden="true" size={iconSize.lg} />
-						{error}
-					</p>
-				) : null}
-				{dreamFieldError ? (
-					<p className="settings-action-message error web-search-message" role="alert">
-						<XCircle aria-hidden="true" size={iconSize.lg} />
-						{t(dreamFieldError)}
-					</p>
-				) : null}
-				<button
-					className="settings-primary-button"
-					disabled={!serverReady || busy || !settingsDirty || dreamFieldError !== null}
-					onClick={() => void save()}
-					type="button"
-				>
-					{busy ? t("Saving…") : t("Save")}
-				</button>
-			</div>
-
-			{notice ? <FloatingSystemNotice title={notice} tone="success" /> : null}
+			{notice ? <FloatingSystemNotice onDismiss={() => setNotice(null)} title={notice} tone="success" /> : null}
 		</div>
 	);
 }

@@ -186,7 +186,7 @@ describe("BrowserSettingsPanel", () => {
 		const { api } = fixture({ platform: "win32" });
 		const container = renderPanel(api);
 		await flush();
-		expect(container.textContent).toContain("Import browsing history from a supported Chromium profile.");
+		expect(container.textContent).toContain("History only");
 		expect(container.textContent).not.toContain("Import Cookies and browsing history");
 	});
 
@@ -579,5 +579,47 @@ describe("BrowserSettingsPanel", () => {
 		expect(container.textContent).not.toContain("Browser settings could not be loaded");
 		expect(container.textContent).toContain("Metis docs");
 		expect(api.listBrowserHistory).toHaveBeenCalledTimes(2);
+	});
+
+	it("persists the selected default browser profile", async () => {
+		localStorage.clear();
+		const { api } = fixture();
+		const container = renderPanel(api);
+		await flush();
+
+		await act(async () => button(container, "Default browser profile").click());
+		await act(async () => {
+			[...document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+				.find((option) => option.textContent?.includes("Personal"))!
+				.click();
+		});
+		expect(localStorage.getItem("metis.browser-profile.v1")).toBe(chromeProfileId);
+	});
+
+	it("returns to browser overview on Escape from history and downloads without bubbling", async () => {
+		const { api } = fixture();
+		const container = renderPanel(api);
+		await flush();
+
+		const outerEscape = vi.fn();
+		document.addEventListener("keydown", outerEscape);
+		await act(async () => button(container, "Manage browsing history").click());
+		await flush();
+		expect(container.querySelector('[data-browser-view="history"]')).not.toBeNull();
+
+		await act(async () => {
+			document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+		});
+		expect(outerEscape).not.toHaveBeenCalled();
+		expect(container.querySelector('[data-browser-view="overview"]')).not.toBeNull();
+
+		await act(async () => button(container, "Manage downloads").click());
+		expect(container.querySelector('[data-browser-view="downloads"]')).not.toBeNull();
+		await act(async () => {
+			document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+		});
+		expect(outerEscape).not.toHaveBeenCalled();
+		expect(container.querySelector('[data-browser-view="overview"]')).not.toBeNull();
+		document.removeEventListener("keydown", outerEscape);
 	});
 });

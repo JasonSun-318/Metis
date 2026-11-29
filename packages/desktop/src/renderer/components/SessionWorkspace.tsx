@@ -19,6 +19,7 @@ import {
 import type { AgentConversationTarget } from "../conversation-target.ts";
 import { useWorkspaceFileEditing } from "../hooks/use-workspace-file-editing.ts";
 import { Books, ClipboardText, ClockCounterClockwise, FileText, Globe, Plus, TerminalWindow, X } from "../icons.tsx";
+import { MODAL_SELECTOR } from "../modal-presence.ts";
 import { SESSION_INDICATOR_LABELS, sessionIndicator } from "../session-view-utils.ts";
 import type { AppStore } from "../store/app-store.ts";
 import { crossSpaceChatTabIds, useWorkspaceLayout } from "../use-workspace-layout.ts";
@@ -1416,15 +1417,24 @@ export function SessionWorkspaceView({
 	const addBrowser = useCallback(
 		(
 			target: { sessionId: string | null; cwd: string | null },
-			profile = browserProfiles.find((candidate) => candidate.profileId === preferredBrowserProfileId.current) ??
-				browserProfiles[0],
+			profile?: DesktopBrowserProfile,
 			onlyIfEmpty: "strip" | "browsers" | undefined = undefined,
 		) => {
-			const { sessionId: ownerSessionId } = target;
-			if (!ownerSessionId || !profile) return;
-			preferredBrowserProfileId.current = profile.profileId;
+			let storedProfileId: string | null = preferredBrowserProfileId.current;
 			try {
-				localStorage.setItem(BROWSER_PROFILE_STORAGE_KEY, profile.profileId);
+				storedProfileId = localStorage.getItem(BROWSER_PROFILE_STORAGE_KEY) ?? preferredBrowserProfileId.current;
+			} catch {
+				// Keep the last in-memory profile when storage is unavailable.
+			}
+			const resolvedProfile =
+				profile ??
+				browserProfiles.find((candidate) => candidate.profileId === storedProfileId) ??
+				browserProfiles[0];
+			const { sessionId: ownerSessionId } = target;
+			if (!ownerSessionId || !resolvedProfile) return;
+			preferredBrowserProfileId.current = resolvedProfile.profileId;
+			try {
+				localStorage.setItem(BROWSER_PROFILE_STORAGE_KEY, resolvedProfile.profileId);
 			} catch {
 				// Browsing still works when preference storage is unavailable.
 			}
@@ -1436,8 +1446,8 @@ export function SessionWorkspaceView({
 				...(onlyIfEmpty === "browsers" ? { startAtGoogle: true } : {}),
 				title: t("New tab"),
 				url: "",
-				profileId: profile.profileId,
-				profileName: profile.name,
+				profileId: resolvedProfile.profileId,
+				profileName: resolvedProfile.name,
 				controlState: "idle",
 			};
 			updateWorkspace((workspace) =>
@@ -1796,6 +1806,10 @@ export function SessionWorkspaceView({
 		if (closeTabRequest === undefined || closeTabRequest === handledCloseTabRequest.current) return;
 		handledCloseTabRequest.current = closeTabRequest;
 		if (!visible) return;
+		const hasExternalModal = Array.from(document.querySelectorAll(MODAL_SELECTOR)).some(
+			(modal) => !modal.classList.contains("bot-expanded-browser"),
+		);
+		if (hasExternalModal) return;
 		if (expandedBrowserIdRef.current !== null) {
 			setExpandedBrowserId(null);
 			return;
@@ -1820,6 +1834,7 @@ export function SessionWorkspaceView({
 		if (!visible) return;
 		const cycle = (event: KeyboardEvent) => {
 			if (event.key !== "Tab" || !event.ctrlKey || event.metaKey || event.altKey) return;
+			if (document.querySelector(MODAL_SELECTOR)) return;
 			const current = workspaceRef.current;
 			const pane = activePane(current);
 			const hidden = collapsedTabIds(pane, groupOf);

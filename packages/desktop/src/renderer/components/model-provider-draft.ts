@@ -1,12 +1,11 @@
-import type { ModelSettingsProviderView, ModelSettingsView, ThinkingSelectionView } from "@metis/app-protocol";
+import type { ModelSettingsProviderView, ThinkingSelectionView } from "@metis/app-protocol";
 import type { DiscoveredModel } from "./ModelDiscovery.tsx";
-import { type ReasoningRow, reasoningRows } from "./ModelReasoningEditor.tsx";
+import { type ReasoningRow, reasoningMutation, reasoningRows } from "./ModelReasoningEditor.tsx";
 
 export interface ProviderDraft {
 	readonly provider: string;
 	readonly name: string;
 	readonly apiKey: string;
-	readonly testModelId: string;
 }
 
 type CustomProviderApi = "openai-responses" | "openai-completions" | "anthropic-messages";
@@ -34,29 +33,12 @@ export interface CustomProviderDraft {
 	readonly baseUrl: string;
 	readonly api: CustomProviderApi;
 	readonly apiKey: string;
-	readonly testModelId: string;
 	readonly models: CustomModelDraft[];
-}
-
-export interface EditorBaseline {
-	readonly provider: ProviderDraft | null;
-	readonly custom: CustomProviderDraft | null;
-	readonly thinking: ThinkingSelectionView;
 }
 
 export const DEFAULT_CONTEXT_WINDOW = 128_000;
 
 export const DEFAULT_MAX_OUTPUT_TOKENS = 16_384;
-
-export const PROVIDER_CATALOG_PAGE_SIZE = 8;
-
-export const PROVIDER_SECTIONS = [
-	{ value: "connection", label: "Connection" },
-	{ value: "models", label: "Models" },
-	{ value: "defaults", label: "New task defaults" },
-] as const;
-
-export type ProviderSection = (typeof PROVIDER_SECTIONS)[number]["value"];
 
 export const API_FORMATS: readonly { readonly value: CustomProviderApi; readonly label: string }[] = [
 	{ value: "openai-responses", label: "OpenAI Responses" },
@@ -64,10 +46,30 @@ export const API_FORMATS: readonly { readonly value: CustomProviderApi; readonly
 	{ value: "anthropic-messages", label: "Anthropic Messages" },
 ];
 
-export function customProviderDraft(
-	provider: ModelSettingsProviderView | undefined,
-	defaultModel: ModelSettingsView["defaultModel"],
-): CustomProviderDraft {
+export const POPULAR_PROVIDER_IDS: ReadonlySet<string> = new Set([
+	"openai",
+	"anthropic",
+	"google",
+	"deepseek",
+	"openrouter",
+	"xai",
+	"moonshotai",
+	"moonshotai-cn",
+	"kimi-coding",
+	"qwen-token-plan",
+	"qwen-token-plan-cn",
+	"minimax",
+	"minimax-cn",
+	"zai",
+	"zai-coding-cn",
+	"github-copilot",
+	"openai-codex",
+	"groq",
+	"mistral",
+	"together",
+]);
+
+export function customProviderDraft(provider: ModelSettingsProviderView | undefined): CustomProviderDraft {
 	if (provider) {
 		return {
 			provider: provider.provider,
@@ -78,8 +80,6 @@ export function customProviderDraft(
 					? provider.api
 					: "openai-responses",
 			apiKey: "",
-			testModelId:
-				defaultModel?.provider === provider.provider ? defaultModel.modelId : (provider.models[0]?.modelId ?? ""),
 			models: provider.models.map((model) => ({
 				key: crypto.randomUUID(),
 				modelId: model.modelId,
@@ -100,8 +100,7 @@ export function customProviderDraft(
 		baseUrl: "",
 		api: "openai-responses",
 		apiKey: "",
-		testModelId: "",
-		models: [newCustomModelDraft()],
+		models: [],
 	};
 }
 
@@ -131,17 +130,85 @@ export function clampTokenCount(value: number, fallback: number): number {
 	return Math.min(10_000_000, Math.max(1, Math.trunc(value)));
 }
 
-export function providerDraft(
-	provider: ModelSettingsProviderView,
-	defaultModel: ModelSettingsView["defaultModel"],
-): ProviderDraft {
+export function formatCompactTokens(count: number): string {
+	if (!Number.isFinite(count) || count <= 0) return "0";
+	if (count >= 1_000_000) {
+		const m = count / 1_000_000;
+		return `${Number.isInteger(m) ? m : Number(m.toFixed(1))}M`;
+	}
+	if (count >= 1_000) {
+		const k = Math.round(count / 1_000);
+		return `${k}K`;
+	}
+	return String(Math.trunc(count));
+}
+
+export function providerDraft(provider: ModelSettingsProviderView): ProviderDraft {
 	return {
 		provider: provider.provider,
 		name: provider.name,
 		apiKey: "",
-		testModelId:
-			defaultModel?.provider === provider.provider ? defaultModel.modelId : (provider.models[0]?.modelId ?? ""),
 	};
+}
+
+export function isCustomProviderDirty(
+	customDraft: CustomProviderDraft | null,
+	savedCustom: ModelSettingsProviderView | undefined,
+	pendingQuickModelId = "",
+): boolean {
+	if (!customDraft) return false;
+	if (!savedCustom) {
+		return Boolean(
+			customDraft.name.trim() ||
+				customDraft.baseUrl.trim() ||
+				customDraft.apiKey.trim() ||
+				customDraft.api !== "openai-responses" ||
+				customDraft.models.length > 0 ||
+				pendingQuickModelId.trim(),
+		);
+	}
+	if (
+		Boolean(customDraft.apiKey.trim()) ||
+		Boolean(pendingQuickModelId.trim()) ||
+		customDraft.name !== savedCustom.name ||
+		customDraft.baseUrl !== (savedCustom.baseUrl ?? "") ||
+		customDraft.api !== savedCustom.api
+	) {
+		return true;
+	}
+	return (
+		JSON.stringify(
+			customDraft.models.map((model) => ({
+				modelId: model.modelId,
+				name: model.name,
+				contextWindow: model.contextWindow,
+				maxOutputTokens: model.maxOutputTokens,
+				imageInput: model.imageInput,
+				...reasoningMutation(model),
+			})),
+		) !==
+		JSON.stringify(
+			savedCustom.models.map((model) => ({
+				modelId: model.modelId,
+				name: model.name,
+				contextWindow: model.contextWindow,
+				maxOutputTokens: model.maxOutputTokens,
+				imageInput: model.imageInput,
+				reasoningMode: model.reasoningMode ?? "auto",
+				...(model.reasoningMode === "manual"
+					? {
+							thinkingLevelMap: Object.fromEntries(
+								THINKING_LEVELS.flatMap((level) =>
+									typeof model.thinkingLevelMap?.[level] === "string"
+										? [[level, model.thinkingLevelMap[level]]]
+										: [],
+								),
+							),
+						}
+					: {}),
+			})),
+		)
+	);
 }
 
 export const THINKING_LEVELS: readonly ThinkingSelectionView[] = [

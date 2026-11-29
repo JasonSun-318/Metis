@@ -251,7 +251,7 @@ async function selectWorkMode(container: HTMLElement, mode: "chat" | "code"): Pr
 	await act(async () => container.querySelector<HTMLButtonElement>('[data-settings-page="general"]')!.click());
 	const options = container.querySelectorAll<HTMLButtonElement>(".work-mode-segmented button");
 	await act(async () => options[mode === "chat" ? 0 : 1]!.click());
-	await act(async () => container.querySelector<HTMLButtonElement>(".settings-back-button")!.click());
+	await act(async () => container.querySelector<HTMLButtonElement>(".settings-close-button")!.click());
 	await flush();
 }
 
@@ -1902,7 +1902,8 @@ describe("Chat desktop shell", () => {
 		await act(async () => button(container, "Profile").click());
 		await flush();
 		expect(api.getProfile).toHaveBeenCalledTimes(1);
-		expect(container.textContent).toContain("Personal profile");
+		expect(container.querySelector(".profile-panel")).not.toBeNull();
+		expect(container.textContent).toContain("Token activity");
 		expect(container.textContent).toContain("Most used Skills");
 		expect(container.querySelector('[role="dialog"][aria-label="Settings"]')).not.toBeNull();
 		expect(container.querySelector(".app-shell")?.hasAttribute("inert")).toBe(true);
@@ -4494,7 +4495,7 @@ describe("Chat desktop shell", () => {
 			await act(async () => button(container, "Metis User").click());
 			await act(async () => button(container, "Settings").click());
 			await flush();
-			await act(async () => button(container, "Back to app").click());
+			await act(async () => button(container, "Close settings").click());
 			await flush();
 			await act(async () => release());
 			await flush();
@@ -8220,7 +8221,7 @@ describe("Chat desktop shell", () => {
 		await act(async () => button(container, "Settings").click());
 		await act(async () => button(container, "General").click());
 		await act(async () => button(container, "中文").click());
-		await act(async () => button(container, "返回应用").click());
+		await act(async () => button(container, "关闭设置").click());
 
 		expect(document.documentElement.lang).toBe("zh-CN");
 		expect(container.textContent).toContain("新建任务");

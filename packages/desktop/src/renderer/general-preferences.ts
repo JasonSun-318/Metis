@@ -44,6 +44,10 @@ const FONT_STACKS: Record<ProseFontPreference, string> = {
 	"system-sans": 'Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif',
 };
 
+export function proseFontStack(preference: ProseFontPreference): string {
+	return FONT_STACKS[preference];
+}
+
 function isMotionPreference(value: unknown): value is MotionPreference {
 	return value === "system" || value === "reduced";
 }

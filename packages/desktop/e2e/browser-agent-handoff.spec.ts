@@ -89,7 +89,7 @@ async function captureHandoffQa(app: RunningBrowserAgentApp, testInfo: TestInfo)
 		.getByRole("button", { name: "Light", exact: true })
 		.click();
 	await expect(app.page.locator("html")).toHaveAttribute("data-theme", "light");
-	await settings.getByRole("button", { name: "Back to app", exact: true }).click();
+	await settings.getByRole("button", { name: "Close settings", exact: true }).click();
 	await expect(app.page.getByRole("alert", { name: "Your action is needed", exact: true })).toBeVisible();
 	await app.page.emulateMedia({ reducedMotion: "reduce" });
 	await app.page.screenshot({ animations: "disabled", path: testInfo.outputPath("handoff-light-1280x840.png") });

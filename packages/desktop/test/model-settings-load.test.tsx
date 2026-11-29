@@ -54,6 +54,11 @@ function button(root: ParentNode, label: string): HTMLButtonElement {
 	return result;
 }
 
+function setValue(element: HTMLInputElement, value: string): void {
+	Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(element, value);
+	element.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 async function mount(api: PanelApi) {
 	const container = document.createElement("div");
 	document.body.append(container);
@@ -99,16 +104,11 @@ describe("model settings initial load", () => {
 			),
 		);
 		await act(async () => container.querySelector<HTMLButtonElement>(".model-provider-card")!.click());
-		await act(async () => button(container, "New task defaults").click());
-		await act(async () => button(container, "Default reasoning").click());
-		await act(async () =>
-			[...container.querySelectorAll<HTMLButtonElement>('[role="option"]')]
-				.find((option) => option.textContent?.trim() === "Low")!
-				.click(),
-		);
+		const apiKeyInput = container.querySelector<HTMLInputElement>('input[type="password"]')!;
+		await act(async () => setValue(apiKeyInput, "in-progress-key"));
 		expect(onDirtyChange).toHaveBeenLastCalledWith(true);
 		await act(async () => resolveRefresh(view()));
-		expect(button(container, "Default reasoning").textContent).toContain("Low");
+		expect(apiKeyInput.value).toBe("in-progress-key");
 		expect(onDirtyChange).toHaveBeenLastCalledWith(true);
 	});
 
@@ -126,9 +126,8 @@ describe("model settings initial load", () => {
 		expect(alert?.textContent).toContain("Retry");
 		expect(container.textContent).not.toContain("Choose default model");
 		expect(container.textContent).not.toContain("Add provider");
-		expect(container.textContent).not.toContain("Add custom provider");
 		expect(container.textContent).not.toContain("Configure");
-		expect(container.querySelector(".model-provider-catalog-dialog")).toBeNull();
+		expect(container.querySelector('[data-model-view="catalog"]')).toBeNull();
 		expect(container.querySelector(".model-specialized-section")).toBeNull();
 	});
 
@@ -152,8 +151,7 @@ describe("model settings initial load", () => {
 		expect(container.textContent).toContain("OpenAI");
 		expect(container.textContent).toContain("GPT-5");
 		expect(container.textContent).toContain("Add provider");
-		expect(container.textContent).toContain("Add custom provider");
-		expect(container.textContent).toContain("Change default model");
+		expect(container.querySelector('button[aria-label="New task default model"]')).not.toBeNull();
 	});
 
 	it("keeps catalog and repair controls for a valid view carrying loadError", async () => {
@@ -168,11 +166,11 @@ describe("model settings initial load", () => {
 		const alert = container.querySelector('[role="alert"]');
 		expect(alert?.textContent).toContain(loadError);
 		expect(container.textContent).toContain("OpenAI");
-		expect(container.textContent).toContain("Add custom provider");
 		expect(container.textContent).toContain("Add provider");
-		await act(async () => button(container, "Add provider").click());
-		expect(container.querySelector(".model-provider-catalog-dialog")?.hasAttribute("open")).toBe(true);
 		expect(button(container, "Configure approval model")).toBeTruthy();
+		await act(async () => button(container, "Add provider").click());
+		expect(container.querySelector('[data-model-view="catalog"]')).not.toBeNull();
+		expect(button(container, "Add custom provider")).toBeTruthy();
 	});
 
 	it("renders the saved approval model independently from the chat default", async () => {
@@ -203,5 +201,79 @@ describe("model settings initial load", () => {
 		expect(container.textContent).toContain("High");
 		expect(container.querySelector(".reviewer-model-card input[role='switch']")).toBeNull();
 		expect(container.textContent).not.toMatch(/enable auto/i);
+	});
+
+	it("updates default model and reasoning inline via New task defaults selectors", async () => {
+		const settings = {
+			...view(),
+			providers: [
+				{
+					...view().providers[0]!,
+					models: [
+						...view().providers[0]!.models,
+						{
+							provider: "openai",
+							modelId: "gpt-5-mini",
+							name: "GPT-5 Mini",
+							custom: false,
+							reasoning: true,
+							reasoningSource: "auto" as const,
+							thinkingLevels: ["low" as const, "medium" as const],
+						},
+					],
+				},
+			],
+		};
+		const updateModelSettings = vi.fn().mockResolvedValue({
+			...settings,
+			defaultModel: { provider: "openai", modelId: "gpt-5-mini" },
+			defaultThinkingSelection: "medium" as const,
+		});
+		const { container } = await mount({
+			getModelSettings: vi.fn().mockResolvedValue(settings),
+			updateModelSettings,
+			testModelConnection: vi.fn(),
+			discoverModels: vi.fn(),
+		} as unknown as PanelApi);
+
+		await act(async () => button(container, "New task default model").click());
+		await act(async () =>
+			[
+				...document.body.querySelectorAll<HTMLButtonElement>(
+					'[role="listbox"][data-menu-state="open"] [role="option"]',
+				),
+			]
+				.find((option) => option.textContent?.includes("GPT-5 Mini"))!
+				.click(),
+		);
+		expect(updateModelSettings).toHaveBeenCalledWith(
+			expect.objectContaining({
+				mutation: {
+					type: "set_defaults",
+					model: { provider: "openai", modelId: "gpt-5-mini" },
+					thinkingSelection: "medium",
+				},
+			}),
+		);
+
+		await act(async () => button(container, "New task default reasoning").click());
+		await act(async () =>
+			[
+				...document.body.querySelectorAll<HTMLButtonElement>(
+					'[role="listbox"][data-menu-state="open"] [role="option"]',
+				),
+			]
+				.find((option) => option.textContent?.trim() === "Low")!
+				.click(),
+		);
+		expect(updateModelSettings).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				mutation: {
+					type: "set_defaults",
+					model: { provider: "openai", modelId: "gpt-5-mini" },
+					thinkingSelection: "low",
+				},
+			}),
+		);
 	});
 });

@@ -48,13 +48,14 @@ async function fillNumber(container: HTMLElement, label: string, value: string) 
 	});
 }
 
-async function selectOption(container: HTMLElement, label: string, value: string) {
-	const select = container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
-	expect(select).not.toBeNull();
-	await act(async () => {
-		Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, value);
-		select.dispatchEvent(new Event("change", { bubbles: true }));
-	});
+async function selectOption(container: HTMLElement, label: string, optionLabel: string) {
+	const trigger = button(container, label);
+	await act(async () => trigger.click());
+	const option = [...document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((item) =>
+		item.textContent?.includes(optionLabel),
+	);
+	expect(option).toBeDefined();
+	await act(async () => option!.click());
 }
 
 function toggle(container: HTMLElement, label: string): HTMLInputElement {
@@ -128,7 +129,15 @@ function makeApi(overrides: Partial<MetisDesktopApi> = {}) {
 			nextAfterSessionId: null,
 		}),
 		getMemorySettings: vi.fn().mockResolvedValue(memorySettings),
-		updateMemorySettings: vi.fn().mockResolvedValue(memorySettings),
+		updateMemorySettings: vi.fn(async (params) => ({
+			...memorySettings,
+			enabled: params.enabled ?? memorySettings.enabled,
+			activeContext: params.activeContext ?? memorySettings.activeContext,
+			dream: {
+				...memorySettings.dream,
+				...(params.dream ?? {}),
+			},
+		})),
 		listMemoryNotes: vi.fn().mockResolvedValue({ notes: [noteSummary] }),
 		readMemoryNote: vi.fn().mockResolvedValue({ note: noteView }),
 		writeMemoryNote: vi.fn().mockResolvedValue({ ok: true, changeId: UUID }),
@@ -185,7 +194,7 @@ describe("MemorySettingsPanel", () => {
 		await act(async () => root.unmount());
 	});
 
-	it("saves enabled, activeContext, and dream toggles", async () => {
+	it("persists enabled, activeContext, and dream toggles immediately", async () => {
 		const api = makeApi();
 		const container = document.createElement("div");
 		document.body.append(container);
@@ -194,13 +203,18 @@ describe("MemorySettingsPanel", () => {
 		await flush();
 
 		await act(async () => toggle(container, "Enable long-term memory").click());
-		await act(async () => toggle(container, "Consolidate memory while idle").click());
-		expect(toggle(container, "Enable long-term memory").getAttribute("aria-checked")).toBe("false");
-		expect(toggle(container, "Consolidate memory while idle").getAttribute("aria-checked")).toBe("true");
-		await act(async () => button(container, "Save").click());
 		await flush();
+		expect(toggle(container, "Enable long-term memory").getAttribute("aria-checked")).toBe("false");
+		expect(api.updateMemorySettings).toHaveBeenLastCalledWith({
+			enabled: false,
+			activeContext: true,
+			dream: { enabled: false, model: null, minHours: 24, minSessions: 5, maxUnusedDays: 90 },
+		});
 
-		expect(api.updateMemorySettings).toHaveBeenCalledWith({
+		await act(async () => toggle(container, "Consolidate memory while idle").click());
+		await flush();
+		expect(toggle(container, "Consolidate memory while idle").getAttribute("aria-checked")).toBe("true");
+		expect(api.updateMemorySettings).toHaveBeenLastCalledWith({
 			enabled: false,
 			activeContext: true,
 			dream: { enabled: true, model: null, minHours: 24, minSessions: 5, maxUnusedDays: 90 },
@@ -227,14 +241,15 @@ describe("MemorySettingsPanel", () => {
 			await act(async () => root.render(<MemorySettingsPanel api={api} serverReady sessionId={sessionId} />));
 			await flush();
 			await act(async () => toggle(container, "Remember project progress").click());
-			await act(async () => button(container, "Save").click());
 			await flush();
 			expect(api.updateMemorySettings).toHaveBeenCalledWith(expect.objectContaining({ sessionId }));
 			await openPanel(container, "Conversation memory");
+			expect(container.querySelector('[data-memory-view="sessions"]')).not.toBeNull();
+			expect(container.querySelector("dialog")).toBeNull();
 			expect(
 				container.querySelector<HTMLInputElement>('input[aria-label="Use saved memories: Memory test"]')?.checked,
 			).toBe(true);
-			await openPanel(container, "Close Conversation memory");
+			await openPanel(container, "Back to memory");
 			await openPanel(container, "Manage saved memories");
 			expect(button(container, "Project")).toBeDefined();
 		} finally {
@@ -242,7 +257,7 @@ describe("MemorySettingsPanel", () => {
 		}
 	});
 
-	it("explains memory controls in Chinese and distinguishes an empty search", async () => {
+	it("renders localized inline drill-down views in Chinese and distinguishes an empty search", async () => {
 		await setLocale("zh-CN");
 		const api = makeApi({
 			getMemorySettings: vi
@@ -263,21 +278,20 @@ describe("MemorySettingsPanel", () => {
 			await flush();
 			for (const label of ["启用长期记忆", "记住项目进展"]) expect(toggle(container, label)).toBeDefined();
 			await openPanel(container, "会话记忆");
-			expect(container.textContent).toContain("开关立即生效");
-			await openPanel(container, "关闭会话记忆");
+			expect(container.querySelector('[data-memory-view="sessions"]')).not.toBeNull();
+			expect(container.querySelector("dialog")).toBeNull();
+			await openPanel(container, "返回记忆");
 			await openPanel(container, "管理已保存的记忆");
 			expect(container.textContent).toContain("还没有记忆");
 			expect(container.textContent).not.toMatch(/This session|Dream|New note|Search notes|migrate/);
-			await openPanel(container, "关闭已记住的内容");
+			await openPanel(container, "返回记忆");
 			await openPanel(container, "最近变更");
 			expect(container.textContent).toContain("导入 · 全局 · 导入");
-			await openPanel(container, "关闭最近变更");
+			await openPanel(container, "返回记忆");
 			await openPanel(container, "高级设置");
-			const model = container.querySelector<HTMLSelectElement>('select[aria-label="记忆模型"]')!;
-			expect(document.getElementById(model.getAttribute("aria-describedby")!)?.textContent).toContain(
-				"仅用于整理记忆",
-			);
-			await openPanel(container, "关闭高级设置");
+			expect(container.querySelector("select")).toBeNull();
+			expect(button(container, "记忆模型")).toBeDefined();
+			await openPanel(container, "返回记忆");
 			await openPanel(container, "管理已保存的记忆");
 			const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
 			await act(async () => {
@@ -292,7 +306,7 @@ describe("MemorySettingsPanel", () => {
 		}
 	});
 
-	it("reports dirty state through onDirtyChange", async () => {
+	it("reports dirty state through onDirtyChange for unsaved advanced edits", async () => {
 		const api = makeApi();
 		const onDirtyChange = vi.fn();
 		const container = document.createElement("div");
@@ -302,7 +316,7 @@ describe("MemorySettingsPanel", () => {
 		await flush();
 		expect(onDirtyChange).toHaveBeenLastCalledWith(false);
 
-		await act(async () => toggle(container, "Remember project progress").click());
+		await fillNumber(container, "Minimum interval (hours)", "48");
 		expect(onDirtyChange).toHaveBeenLastCalledWith(true);
 		await act(async () => root.unmount());
 	});
@@ -505,7 +519,7 @@ describe("MemorySettingsPanel", () => {
 		await act(async () => root.unmount());
 	});
 
-	it("expands a history entry into a rendered patch", async () => {
+	it("expands a history entry inline into a rendered patch without opening a nested dialog", async () => {
 		const api = makeApi();
 		const container = document.createElement("div");
 		document.body.append(container);
@@ -514,14 +528,21 @@ describe("MemorySettingsPanel", () => {
 		await flush();
 
 		await openPanel(container, "Recent changes");
-		const historyRow = [...container.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="dialog"]')].find(
-			(item) => item.textContent?.includes("prefers-concise-replies"),
+		const historyRow = [...container.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")].find((item) =>
+			item.textContent?.includes("prefers-concise-replies"),
 		)!;
+		expect(historyRow.getAttribute("aria-expanded")).toBe("false");
 		await act(async () => historyRow.click());
 		await flush();
 
 		expect(api.readMemoryHistory).toHaveBeenCalledWith({ changeId: UUID });
+		expect(historyRow.getAttribute("aria-expanded")).toBe("true");
+		expect(container.querySelector("dialog")).toBeNull();
 		expect(container.querySelector('[data-testid="patch"]')?.textContent).toContain("-old");
+
+		await act(async () => historyRow.click());
+		expect(historyRow.getAttribute("aria-expanded")).toBe("false");
+		expect(container.querySelector('[data-testid="patch"]')).toBeNull();
 		await act(async () => root.unmount());
 	});
 
@@ -637,9 +658,8 @@ describe("MemorySettingsPanel", () => {
 			await act(async () => root.render(<MemorySettingsPanel api={api} serverReady />));
 			await flush();
 			await openPanel(container, "Advanced settings");
-			const select = container.querySelector<HTMLSelectElement>('select[aria-label="Memory model"]')!;
-			expect(select.value).toBe(JSON.stringify(["openai", "gpt-5"]));
-			await selectOption(container, "Memory model", "");
+			expect(button(container, "Memory model").textContent).toContain("OpenAI / GPT-5");
+			await selectOption(container, "Memory model", "Automatic (lowest input cost)");
 			await act(async () => button(container, "Save settings").click());
 			await flush();
 			expect(api.updateMemorySettings).toHaveBeenCalledWith(
@@ -663,10 +683,7 @@ describe("MemorySettingsPanel", () => {
 			await act(async () => root.render(<MemorySettingsPanel api={api} serverReady />));
 			await flush();
 			await openPanel(container, "Advanced settings");
-			const select = container.querySelector<HTMLSelectElement>('select[aria-label="Memory model"]')!;
-			expect(select.value).toBe(JSON.stringify(["acme", "gone-model"]));
-			const savedOption = [...select.options].find((o) => o.value === select.value)!;
-			expect(savedOption.textContent).toContain("Saved model (currently unavailable)");
+			expect(button(container, "Memory model").textContent).toContain("Saved model (currently unavailable)");
 		} finally {
 			await act(async () => root.unmount());
 		}
@@ -723,14 +740,15 @@ describe("MemorySettingsPanel", () => {
 			await act(async () => root.render(<MemorySettingsPanel api={api} serverReady />));
 			await flush();
 			await fillNumber(container, "Minimum interval (hours)", "48");
-			await openPanel(container, "Close Advanced settings");
+			await openPanel(container, "Back to memory");
 			expect(container.textContent).toContain("Discard unsaved changes?");
 			await openPanel(container, "Keep editing");
 			expect(container.querySelector<HTMLInputElement>('input[aria-label="Minimum interval (hours)"]')!.value).toBe(
 				"48",
 			);
-			await openPanel(container, "Close Advanced settings");
+			await openPanel(container, "Back to memory");
 			await openPanel(container, "Discard changes");
+			expect(container.querySelector('[data-memory-view="overview"]')).not.toBeNull();
 			expect(container.querySelector("dialog")).toBeNull();
 			expect(api.updateMemorySettings).not.toHaveBeenCalled();
 			await openPanel(container, "Advanced settings");
@@ -808,12 +826,89 @@ describe("MemorySettingsPanel", () => {
 			await act(async () => root.render(<MemorySettingsPanel api={api} serverReady />));
 			await flush();
 			await openPanel(container, "Recent changes");
-			const historyRow = [...container.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="dialog"]')].find(
-				(item) => item.textContent?.includes("prefers-concise-replies"),
+			const historyRow = [...container.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")].find((item) =>
+				item.textContent?.includes("prefers-concise-replies"),
 			)!;
 			await act(async () => historyRow.click());
 			await flush();
 			expect(container.textContent).toContain("Before this change → current version");
+		} finally {
+			await act(async () => root.unmount());
+		}
+	});
+
+	it("auto-derives Note ID from Name and unwinds Escape one level at a time", async () => {
+		const api = makeApi();
+		const container = document.createElement("div");
+		document.body.append(container);
+		const root = createRoot(container);
+		const outerEscape = vi.fn();
+		document.addEventListener("keydown", outerEscape);
+		try {
+			await act(async () => root.render(<MemorySettingsPanel api={api} serverReady />));
+			await flush();
+
+			await openPanel(container, "Manage saved memories");
+			expect(container.querySelector('[data-memory-view="notes"]')).not.toBeNull();
+			await act(async () => button(container, "New note").click());
+			await flush();
+			expect(container.querySelector('[data-memory-view="note-editor"]')).not.toBeNull();
+
+			// Untouched new note closes straight back to notes list on Escape without discard prompt.
+			await act(async () => {
+				document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+			});
+			expect(outerEscape).not.toHaveBeenCalled();
+			expect(container.querySelector('[data-memory-view="notes"]')).not.toBeNull();
+			expect(container.querySelector("dialog")).toBeNull();
+
+			// Re-open new note and type Name -> auto-derives Note ID.
+			await act(async () => button(container, "New note").click());
+			await flush();
+			const nameInput = container.querySelector<HTMLInputElement>('input[aria-label="Note name"]')!;
+			const slugInput = container.querySelector<HTMLInputElement>('input[aria-label="Note ID"]')!;
+			await act(async () => {
+				Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(nameInput, "Deploy Freeze");
+				nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+			});
+			expect(slugInput.value).toBe("deploy-freeze");
+
+			// Dirty note editor opens discard confirmation on Escape, then returns to notes list.
+			await act(async () => {
+				document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+			});
+			expect(outerEscape).not.toHaveBeenCalled();
+			expect(container.textContent).toContain("Discard unsaved changes?");
+			await act(async () => button(container, "Discard changes").click());
+			expect(container.querySelector('[data-memory-view="notes"]')).not.toBeNull();
+
+			// Second Escape returns from notes list to overview without bubbling.
+			await act(async () => {
+				document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+			});
+			expect(outerEscape).not.toHaveBeenCalled();
+			expect(container.querySelector('[data-memory-view="overview"]')).not.toBeNull();
+		} finally {
+			document.removeEventListener("keydown", outerEscape);
+			await act(async () => root.unmount());
+		}
+	});
+
+	it("reverts a toggle and shows an alert when immediate persistence fails", async () => {
+		const api = makeApi({
+			updateMemorySettings: vi.fn().mockRejectedValue(new Error("memory write failed")),
+		});
+		const container = document.createElement("div");
+		document.body.append(container);
+		const root = createRoot(container);
+		try {
+			await act(async () => root.render(<MemorySettingsPanel api={api} serverReady />));
+			await flush();
+			expect(toggle(container, "Consolidate memory while idle").checked).toBe(false);
+			await act(async () => toggle(container, "Consolidate memory while idle").click());
+			await flush();
+			expect(toggle(container, "Consolidate memory while idle").checked).toBe(false);
+			expect(container.querySelector('[role="alert"]')?.textContent).toContain("memory write failed");
 		} finally {
 			await act(async () => root.unmount());
 		}

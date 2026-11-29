@@ -6,6 +6,7 @@ import { CheckCircle, Key, X, XCircle } from "../icons.tsx";
 import { trapDialogTab } from "./dialog-focus.ts";
 import { MenuSelect } from "./MenuSelect.tsx";
 import { ModelSettingsCard } from "./ModelSettingsCard.tsx";
+import { SettingsSecretInput } from "./SettingsPrimitives.tsx";
 import "./image-generation-settings.css";
 import { iconSize } from "../ui/icon-size.ts";
 
@@ -213,6 +214,7 @@ export function ImageGenerationSettingsPanel({
 	return (
 		<>
 			<ModelSettingsCard
+				ariaHasPopup="dialog"
 				ariaLabel={t("Image generation model")}
 				className="model-specialized-card image-generation-settings-card"
 				title={t("Image generation model")}
@@ -265,7 +267,6 @@ export function ImageGenerationSettingsPanel({
 							<header className="model-provider-editor-header">
 								<div>
 									<h2>{t("Image generation model")}</h2>
-									<p>{t("Connect an image model to create and edit images in chat.")}</p>
 								</div>
 								<button
 									aria-label={t("Close")}
@@ -323,14 +324,10 @@ export function ImageGenerationSettingsPanel({
 											disabled={disabled}
 											maxLength={300}
 											aria-labelledby={`${fieldId}-model-label`}
-											aria-describedby={`${fieldId}-model-hint`}
 											value={draft.modelId}
 											placeholder={API_DEFAULTS[draft.api].example}
 											onChange={(event) => setDraft({ ...draft, modelId: event.target.value })}
 										/>
-										<small id={`${fieldId}-model-hint`}>
-											{t("Use the image model ID provided by your service.")}
-										</small>
 									</label>
 								</div>
 								<div className="image-generation-settings-credentials">
@@ -369,26 +366,22 @@ export function ImageGenerationSettingsPanel({
 											{t("Uses this provider's saved API key with the base URL above.")}
 										</p>
 									) : (
-										<label>
+										<label htmlFor={`${fieldId}-key-input`}>
 											<span id={`${fieldId}-key-label`}>{t("API key")}</span>
-											<input
+											<SettingsSecretInput
+												ariaLabelledBy={`${fieldId}-key-label`}
 												autoComplete="new-password"
 												disabled={disabled}
-												type="password"
+												hideLabel={t("Hide API key")}
+												id={`${fieldId}-key-input`}
 												maxLength={32768}
-												aria-labelledby={`${fieldId}-key-label`}
-												aria-describedby={storedKey ? `${fieldId}-key-hint` : undefined}
-												value={draft.apiKey}
+												onChange={(apiKey) => setDraft({ ...draft, apiKey })}
 												placeholder={
 													storedKey ? t("Leave blank to keep the saved key") : t("Enter API key")
 												}
-												onChange={(event) => setDraft({ ...draft, apiKey: event.target.value })}
+												showLabel={t("Show API key")}
+												value={draft.apiKey}
 											/>
-											{storedKey ? (
-												<small id={`${fieldId}-key-hint`}>
-													{t("An API key is saved. Leave this field blank to keep it.")}
-												</small>
-											) : null}
 										</label>
 									)}
 								</div>

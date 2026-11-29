@@ -9,10 +9,12 @@ import {
 	CaretLeft,
 	CaretRight,
 	ChatCircle,
+	MagnifyingGlass,
 	Robot,
 	Trash,
 } from "../icons.tsx";
 import { MemoryDialog } from "./MemoryDialog.tsx";
+import { SettingsSearchField } from "./SettingsPrimitives.tsx";
 import "./archived-conversations.css";
 import { iconSize } from "../ui/icon-size.ts";
 
@@ -43,6 +45,8 @@ export function ArchivedConversationsPanel({
 	const [deleteError, setDeleteError] = useState<string | null>(null);
 	const [restoring, setRestoring] = useState<ArchivedConversation | null>(null);
 	const [restoreError, setRestoreError] = useState<string | null>(null);
+	const [query, setQuery] = useState("");
+	const [kindFilter, setKindFilter] = useState<"all" | "session" | "agent">("all");
 	const busy = deleting || restoring !== null;
 	const cursor = cursors.at(-1);
 
@@ -77,6 +81,14 @@ export function ArchivedConversationsPanel({
 	};
 	const nameOf = (entry: ArchivedConversation) =>
 		(entry.kind === "session" ? entry.session.name : entry.name)?.trim() || t("Untitled conversation");
+	const searchNeedle = query.trim().toLocaleLowerCase();
+	const filteredConversations = (page?.conversations ?? []).filter((entry) => {
+		if (kindFilter !== "all" && entry.kind !== kindFilter) return false;
+		if (!searchNeedle) return true;
+		const name = nameOf(entry).toLocaleLowerCase();
+		if (name.includes(searchNeedle)) return true;
+		return entry.kind === "agent" && (entry.session.name ?? "").toLocaleLowerCase().includes(searchNeedle);
+	});
 	const remove = async () => {
 		if (!pendingDelete || busy || !serverReady) return;
 		const operation =
@@ -115,22 +127,52 @@ export function ArchivedConversationsPanel({
 	};
 
 	return (
-		<section className="settings-page archived-conversations-panel" aria-label={t("Archived conversations")}>
+		<section
+			className="settings-page archived-conversations-panel"
+			data-settings-layout="wide"
+			aria-label={t("Archived conversations")}
+		>
 			<div className="archived-conversations-toolbar">
-				<p>
-					{t(
-						"Archived conversations are hidden from the sidebar. Restore them to their original list or delete them permanently.",
-					)}
-				</p>
-				<button
-					className="settings-secondary-button"
-					type="button"
-					disabled={!serverReady || loading || busy}
-					onClick={refresh}
-				>
-					<ArrowClockwise aria-hidden="true" size={iconSize.md} />
-					{t("Refresh")}
-				</button>
+				<SettingsSearchField
+					ariaLabel={t("Search archived conversations")}
+					clearLabel={t("Clear search")}
+					onChange={setQuery}
+					placeholder={t("Search archived conversations…")}
+					value={query}
+				/>
+				<div className="archived-conversations-toolbar-end">
+					<fieldset
+						aria-label={t("Filter archived conversations")}
+						className="control-group settings-segmented archived-conversations-filter"
+					>
+						{(
+							[
+								{ value: "all", label: "All" },
+								{ value: "session", label: "Main" },
+								{ value: "agent", label: "Subagent" },
+							] as const
+						).map((option) => (
+							<button
+								aria-pressed={kindFilter === option.value}
+								key={option.value}
+								onClick={() => setKindFilter(option.value)}
+								type="button"
+							>
+								{t(option.label)}
+							</button>
+						))}
+					</fieldset>
+					<button
+						aria-label={t("Refresh")}
+						className="settings-secondary-button archived-conversations-refresh"
+						type="button"
+						disabled={!serverReady || loading || busy}
+						onClick={refresh}
+						title={t("Refresh")}
+					>
+						<ArrowClockwise aria-hidden="true" size={iconSize.md} />
+					</button>
+				</div>
 			</div>
 			{restoreError ? (
 				<p className="settings-inline-error" role="alert">
@@ -149,15 +191,36 @@ export function ArchivedConversationsPanel({
 					<Archive aria-hidden="true" size={iconSize.xl} />
 					<span>{t(serverReady ? "Loading archived conversations…" : "Waiting for connection…")}</span>
 				</output>
-			) : page?.conversations.length ? (
-				<ul className="archived-conversations-list">
-					{page.conversations.map((entry) => {
+			) : !page?.conversations.length ? (
+				<div className="archived-conversations-empty">
+					<Archive aria-hidden="true" size={iconSize.xl} />
+					<h3>{t("No archived conversations")}</h3>
+				</div>
+			) : filteredConversations.length === 0 ? (
+				<div className="archived-conversations-empty">
+					<MagnifyingGlass aria-hidden="true" size={iconSize.xl} />
+					<h3>{t("No matching archived conversations")}</h3>
+					<button
+						className="settings-secondary-button"
+						onClick={() => {
+							setQuery("");
+							setKindFilter("all");
+						}}
+						type="button"
+					>
+						{t("Clear filters")}
+					</button>
+				</div>
+			) : (
+				<ul className="settings-card archived-conversations-list">
+					{filteredConversations.map((entry) => {
 						const name = nameOf(entry);
 						const stamp = entry.kind === "session" ? entry.session.updatedAt : entry.updatedAt;
 						const Icon = entry.kind === "session" ? ChatCircle : Robot;
 						return (
 							<li
-								className="settings-card archived-conversation-row"
+								className="archived-conversation-row"
+								data-conversation-kind={entry.kind}
 								key={entry.kind === "session" ? entry.session.sessionId : entry.agentId}
 							>
 								<span className="archived-conversation-icon">
@@ -166,9 +229,9 @@ export function ArchivedConversationsPanel({
 								<div className="archived-conversation-copy">
 									<div className="archived-conversation-heading">
 										<strong title={name}>{name}</strong>
-										<span className="archived-conversation-kind">
-											{t(entry.kind === "session" ? "Main conversation" : "Subagent conversation")}
-										</span>
+										{entry.kind === "agent" ? (
+											<span className="archived-conversation-kind">{t("Subagent")}</span>
+										) : null}
 									</div>
 									<div className="archived-conversation-detail">
 										{entry.kind === "agent" ? (
@@ -219,12 +282,6 @@ export function ArchivedConversationsPanel({
 						);
 					})}
 				</ul>
-			) : (
-				<div className="archived-conversations-empty">
-					<Archive aria-hidden="true" size={iconSize.xl} />
-					<h3>{t("No archived conversations")}</h3>
-					<p>{t("Conversations you archive will appear here.")}</p>
-				</div>
 			)}
 			{cursors.length > 1 || page?.nextCursor ? (
 				<nav className="archived-conversations-pagination" aria-label={t("Archived conversation pages")}>

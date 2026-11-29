@@ -323,11 +323,6 @@ export function PermissionRuleDialog({
 					<header className="model-provider-editor-header">
 						<div>
 							<h2>{title}</h2>
-							<p>
-								{t(
-									"Rules decide which commands can run without asking. Full mode always runs with full access.",
-								)}
-							</p>
 						</div>
 						<button
 							aria-label={t("Close")}
@@ -352,9 +347,6 @@ export function PermissionRuleDialog({
 										type="text"
 										value={draft.command}
 									/>
-									<small>
-										{t("Matched by argv prefix; for example, git status does not allow git push.")}
-									</small>
 								</label>
 							) : (
 								<div className="permission-rule-field">
@@ -362,7 +354,6 @@ export function PermissionRuleDialog({
 									<p className="permission-rule-static">
 										<code>{draft.command}</code>
 									</p>
-									<small>{t("Default commands keep their exact matching prefix.")}</small>
 								</div>
 							)
 						) : null}
@@ -402,9 +393,6 @@ export function PermissionRuleDialog({
 										/>
 										<span>Auto</span>
 									</label>
-									<span className="permission-rule-field-note">
-										{t("Full always runs with full access and is not a rule mode.")}
-									</span>
 								</fieldset>
 								{kind === "compatibility" ? (
 									<div className="permission-rule-field">

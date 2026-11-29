@@ -13,7 +13,7 @@ export const RELEASE_NOTES_READ_VERSION_STORAGE_KEY = "metis.release-notes-read-
 interface ReleaseNotesDialogProps {
 	readonly loadChangelog: () => Promise<DesktopChangelog>;
 	readonly availableVersion?: string | null;
-	readonly variant?: "icon" | "menu";
+	readonly variant?: "icon" | "menu" | "button";
 	readonly returnFocusRef?: RefObject<HTMLElement | null>;
 	readonly onOpen?: () => void;
 	readonly onUnreadChange?: (unread: boolean) => void;
@@ -162,33 +162,54 @@ export function ReleaseNotesDialog({
 
 	return (
 		<div
-			className={variant === "menu" ? "release-notes-control release-notes-menu-control" : "release-notes-control"}
+			className={
+				variant === "menu"
+					? "release-notes-control release-notes-menu-control"
+					: variant === "button"
+						? "release-notes-control release-notes-button-control"
+						: "release-notes-control"
+			}
 		>
-			<button
-				aria-description={variant === "menu" && unread ? t("Unread notifications") : undefined}
-				aria-expanded={open}
-				aria-haspopup="dialog"
-				aria-label={t(
-					variant === "menu" ? "Notifications" : unread ? "Open unread release notes" : "Open release notes",
-				)}
-				className={variant === "menu" ? "account-menu-item account-menu-notifications" : "release-notes-trigger"}
-				onClick={toggle}
-				ref={triggerRef}
-				role={variant === "menu" ? "menuitem" : undefined}
-				title={t(
-					variant === "menu" ? "Notifications" : unread ? "Open unread release notes" : "Open release notes",
-				)}
-				type="button"
-			>
-				<BellRing aria-hidden="true" size={iconSize.xl} />
-				{variant === "menu" && <span>{t("Notifications")}</span>}
-				{unread && (
-					<span
-						aria-hidden="true"
-						className={variant === "menu" ? "account-menu-item-dot" : "release-notes-unread-dot"}
-					/>
-				)}
-			</button>
+			{variant === "button" ? (
+				<button
+					aria-expanded={open}
+					aria-haspopup="dialog"
+					aria-label={t("View release notes")}
+					className="settings-secondary-button"
+					onClick={toggle}
+					ref={triggerRef}
+					type="button"
+				>
+					<span>{t("View release notes")}</span>
+					{unread && <span aria-hidden="true" className="release-notes-button-dot" />}
+				</button>
+			) : (
+				<button
+					aria-description={variant === "menu" && unread ? t("Unread notifications") : undefined}
+					aria-expanded={open}
+					aria-haspopup="dialog"
+					aria-label={t(
+						variant === "menu" ? "Notifications" : unread ? "Open unread release notes" : "Open release notes",
+					)}
+					className={variant === "menu" ? "account-menu-item account-menu-notifications" : "release-notes-trigger"}
+					onClick={toggle}
+					ref={triggerRef}
+					role={variant === "menu" ? "menuitem" : undefined}
+					title={t(
+						variant === "menu" ? "Notifications" : unread ? "Open unread release notes" : "Open release notes",
+					)}
+					type="button"
+				>
+					<BellRing aria-hidden="true" size={iconSize.xl} />
+					{variant === "menu" && <span>{t("Notifications")}</span>}
+					{unread && (
+						<span
+							aria-hidden="true"
+							className={variant === "menu" ? "account-menu-item-dot" : "release-notes-unread-dot"}
+						/>
+					)}
+				</button>
+			)}
 			{open &&
 				createPortal(
 					<DialogFrame

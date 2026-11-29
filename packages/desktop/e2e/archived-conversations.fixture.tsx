@@ -65,6 +65,7 @@ let conversations: Entry[] =
 let reads = 0;
 const api = {
 	platform: "darwin",
+	getWebSearchSettings: async () => ({ enabled: false, provider: "brave", authConfigured: false }),
 	getProfile: async () => ({
 		generatedAt: research.updatedAt,
 		totalTokens: 0,

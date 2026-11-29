@@ -57,18 +57,16 @@ export function UsagePanel({
 		activeSelectedRef.current = null;
 		activeLeftRef.current = 50;
 	};
-	const rangeToolbar = (
-		<div className="usage-toolbar">
-			<p>{t("Local token usage on this device.")}</p>
-			<fieldset aria-label={t("Usage range")} className="control-group settings-segmented">
-				{RANGE_DAYS.map((days) => (
-					<button aria-pressed={rangeDays === days} key={days} onClick={() => selectRange(days)} type="button">
-						{t("{{count}}d", { count: days })}
-					</button>
-				))}
-			</fieldset>
-		</div>
+	const rangeControl = (
+		<fieldset aria-label={t("Usage range")} className="control-group settings-segmented">
+			{RANGE_DAYS.map((days) => (
+				<button aria-pressed={rangeDays === days} key={days} onClick={() => selectRange(days)} type="button">
+					{t("{{count}}d", { count: days })}
+				</button>
+			))}
+		</fieldset>
 	);
+	const rangeToolbar = <div className="usage-toolbar">{rangeControl}</div>;
 
 	useEffect(() => {
 		if (!serverReady) return;
@@ -122,6 +120,7 @@ export function UsagePanel({
 			</>
 		);
 	const peak = Math.max(1, ...usage.daily.map(dayTotal));
+	const avgDailyTokens = usage.daily.length > 0 ? Math.round(usage.totalTokens / usage.daily.length) : 0;
 	const selected = hovered === null ? null : (usage.daily[hovered] ?? null);
 	if (selected && usage.daily.length > 0) {
 		activeSelectedRef.current = selected;
@@ -132,34 +131,57 @@ export function UsagePanel({
 		selected && usage.daily.length > 0
 			? Math.min(88, Math.max(12, ((hovered! + 0.5) / usage.daily.length) * 100))
 			: activeLeftRef.current;
+	const compositionTotal = Math.max(
+		1,
+		usage.inputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheWriteTokens,
+	);
+	const compositionSegments = [
+		{ kind: "input", value: usage.inputTokens },
+		{ kind: "output", value: usage.outputTokens },
+		{ kind: "cacheRead", value: usage.cacheReadTokens },
+		{ kind: "cacheWrite", value: usage.cacheWriteTokens },
+	].filter((segment) => segment.value > 0);
 	return (
-		<section className="settings-page usage-page">
-			{rangeToolbar}
+		<section className="settings-page usage-page" data-settings-layout="wide">
+			<section className="usage-kpi-strip" aria-label={t("Usage summary")}>
+				<div>
+					<span>{t("Total Tokens")}</span>
+					<strong>{compact.format(usage.totalTokens)}</strong>
+				</div>
+				<div>
+					<span>{t("Sessions")}</span>
+					<strong>{full.format(usage.sessionCount)}</strong>
+				</div>
+				<div>
+					<span>{t("Daily average")}</span>
+					<strong>{compact.format(avgDailyTokens)}</strong>
+				</div>
+			</section>
 
 			<section className="settings-card usage-chart-card">
 				<header className="usage-chart-header">
-					<div>
-						<h2>{t("Tokens per day")}</h2>
-						<p>{t("Total tokens per day, last {{count}} days", { count: rangeDays })}</p>
+					<h2>{t("Tokens per day")}</h2>
+					<div className="usage-chart-header-controls">
+						{rangeControl}
+						<fieldset aria-label={t("Usage view")} className="control-group usage-view-toggle">
+							<button
+								aria-label={t("Chart view")}
+								aria-pressed={display === "chart"}
+								onClick={() => setDisplay("chart")}
+								type="button"
+							>
+								<ChartBar aria-hidden="true" size={iconSize.xl} />
+							</button>
+							<button
+								aria-label={t("Table view")}
+								aria-pressed={display === "table"}
+								onClick={() => setDisplay("table")}
+								type="button"
+							>
+								<Rows aria-hidden="true" size={iconSize.xl} />
+							</button>
+						</fieldset>
 					</div>
-					<fieldset aria-label={t("Usage view")} className="control-group usage-view-toggle">
-						<button
-							aria-label={t("Chart view")}
-							aria-pressed={display === "chart"}
-							onClick={() => setDisplay("chart")}
-							type="button"
-						>
-							<ChartBar aria-hidden="true" size={iconSize.xl} />
-						</button>
-						<button
-							aria-label={t("Table view")}
-							aria-pressed={display === "table"}
-							onClick={() => setDisplay("table")}
-							type="button"
-						>
-							<Rows aria-hidden="true" size={iconSize.xl} />
-						</button>
-					</fieldset>
 				</header>
 				{display === "chart" ? (
 					<div className="usage-chart-wrap">
@@ -233,6 +255,17 @@ export function UsagePanel({
 			<div className="usage-details-grid">
 				<section className="settings-card usage-detail-card">
 					<h2>{t("Token composition")}</h2>
+					{compositionSegments.length > 0 ? (
+						<div aria-hidden="true" className="usage-composition-bar">
+							{compositionSegments.map((segment) => (
+								<span
+									data-kind={segment.kind}
+									key={segment.kind}
+									style={{ width: `${(segment.value / compositionTotal) * 100}%` }}
+								/>
+							))}
+						</div>
+					) : null}
 					<dl>
 						<div>
 							<dt>{t("Input")}</dt>
@@ -249,19 +282,6 @@ export function UsagePanel({
 						<div>
 							<dt>{t("Cache write")}</dt>
 							<dd>{compact.format(usage.cacheWriteTokens)}</dd>
-						</div>
-					</dl>
-				</section>
-				<section className="settings-card usage-detail-card">
-					<h2>{t("Usage insights")}</h2>
-					<dl>
-						<div>
-							<dt>{t("Total Tokens")}</dt>
-							<dd>{compact.format(usage.totalTokens)}</dd>
-						</div>
-						<div>
-							<dt>{t("Sessions")}</dt>
-							<dd>{full.format(usage.sessionCount)}</dd>
 						</div>
 					</dl>
 				</section>

@@ -331,7 +331,8 @@ describe("SettingsDialog", () => {
 			),
 		);
 		await flush();
-		expect(api.getProfile).toHaveBeenCalledTimes(1);
+		expect(api.getProfile).not.toHaveBeenCalled();
+		expect(api.getWebSearchSettings).toHaveBeenCalledTimes(1);
 		const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
 		const lastControl = [
 			...dialog.querySelectorAll<HTMLElement>(
@@ -342,11 +343,14 @@ describe("SettingsDialog", () => {
 		const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
 		act(() => document.dispatchEvent(tab));
 		expect(tab.defaultPrevented).toBe(true);
-		expect(document.activeElement).toBe(button(container, "Back to app"));
+		expect(document.activeElement).toBe(button(container, "General"));
 		expect(api.getUsage).not.toHaveBeenCalled();
 		expect(api.getMemorySettings).not.toHaveBeenCalled();
 		expect(listBrowserProfiles).not.toHaveBeenCalled();
 		const pageScroll = container.querySelector<HTMLElement>(".settings-page-scroll")!;
+		await act(async () => button(container, "Profile").click());
+		await flush();
+		expect(api.getProfile).toHaveBeenCalledTimes(1);
 		pageScroll.scrollTop = 120;
 		await act(async () => button(container, "Usage").click());
 		await flush();
@@ -366,17 +370,18 @@ describe("SettingsDialog", () => {
 		expect(container.querySelector(".browser-settings-page")).not.toBeNull();
 		await act(async () => button(container, "Model").click());
 		await flush();
-		await act(async () => container.querySelector<HTMLButtonElement>(".model-provider-card")!.click());
-		await act(async () => button(container, "Default reasoning").click());
+		await act(async () => button(container, "New task default reasoning").click());
 		const settingsDialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
 		expect(settingsDialog.querySelector(".menu-select-popover")).not.toBeNull();
 		await act(async () =>
 			settingsDialog.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]')!.click(),
 		);
-		await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+		await act(async () => container.querySelector<HTMLButtonElement>(".model-provider-card")!.click());
+		expect(container.querySelector('[data-model-view="builtin"]')).not.toBeNull();
+		await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })));
 		expect(onClose).not.toHaveBeenCalled();
-		expect(container.querySelector(".model-provider-dialog")).toBeNull();
-		await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+		expect(container.querySelector('[data-model-view="overview"]')).not.toBeNull();
+		await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })));
 		expect(onClose).toHaveBeenCalledTimes(1);
 		await act(async () => root.unmount());
 	});
@@ -528,6 +533,46 @@ describe("SettingsDialog", () => {
 		await act(async () => root.unmount());
 	});
 
+	it("renders visual Appearance preview cards and live Typography preview in General", async () => {
+		const api = {
+			getProfile: vi.fn().mockResolvedValue(profileSummary),
+			getWebSearchSettings: vi.fn().mockResolvedValue({ enabled: false, provider: "brave", authConfigured: false }),
+		} as unknown as MetisDesktopApi;
+		const container = document.createElement("div");
+		document.body.append(container);
+		const root = createRoot(container);
+		await act(async () =>
+			root.render(
+				<SettingsDialog
+					api={api}
+					generalPreferences={{
+						...generalPreferences,
+						chatFont: "system-serif",
+						codeFont: "system-sans",
+						contentFontSize: "18px",
+					}}
+					onClose={vi.fn()}
+					onGeneralPreferencesChange={vi.fn()}
+					onThemeChange={vi.fn()}
+					serverReady
+					theme="light"
+				/>,
+			),
+		);
+		await flush();
+		expect(container.querySelectorAll(".appearance-theme-card .appearance-theme-preview")).toHaveLength(3);
+		expect(button(container, "Light").getAttribute("aria-pressed")).toBe("true");
+		const sample = container.querySelector<HTMLElement>(".general-typography-preview-sample")!;
+		expect(sample.style.fontSize).toBe("18px");
+		expect(sample.style.fontFamily).toContain("serif");
+		await act(async () =>
+			container.querySelector<HTMLButtonElement>(".general-typography-preview-header button:last-of-type")!.click(),
+		);
+		expect(sample.getAttribute("data-preview-mode")).toBe("code");
+		expect(sample.style.fontFamily).toContain("Inter");
+		await act(async () => root.unmount());
+	});
+
 	it("loads and explicitly saves bounded global instructions from Personalization", async () => {
 		const getPersonalization = vi.fn().mockResolvedValue({ instructions: "Initial" });
 		const updatePersonalization = vi
@@ -574,7 +619,7 @@ describe("SettingsDialog", () => {
 
 		await act(async () => setLocale("zh-CN"));
 		await flush();
-		expect(container.textContent).toContain("快速预设");
+		expect(container.querySelector('fieldset[aria-label="快速预设"]')).not.toBeNull();
 		expect(container.textContent).not.toContain("Quick presets");
 		const presetText = [...container.querySelectorAll(".personalization-preset-chip")]
 			.map((node) => node.textContent ?? "")
@@ -639,6 +684,7 @@ describe("Model settings workflows", () => {
 		return { container, api, root };
 	}
 	async function newProvider(container: HTMLElement) {
+		await act(async () => button(container, "Add provider").click());
 		await act(async () => button(container, "Add custom provider").click());
 		await act(async () => {
 			setValue(container.querySelector('input[placeholder="my-provider"]')!, "custom-example");
@@ -647,6 +693,13 @@ describe("Model settings workflows", () => {
 				"https://models.example.invalid/v1",
 			);
 			setValue(container.querySelector('input[type="password"]')!, "test-only-key");
+		});
+	}
+	async function quickAdd(container: HTMLElement, modelId: string) {
+		const input = container.querySelector<HTMLInputElement>('input[aria-label="Quick add model ID"]')!;
+		await act(async () => setValue(input, modelId));
+		await act(async () => {
+			input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
 		});
 	}
 	it("shows the built-in catalog before credentials without making a network or save call", async () => {
@@ -658,14 +711,14 @@ describe("Model settings workflows", () => {
 		expect(container.querySelector(".model-default-summary")?.textContent).toContain("GPT-5");
 		expect(container.querySelectorAll(".model-provider-card")).toHaveLength(0);
 		await act(async () => button(container, "Add provider").click());
-		const catalog = container.querySelector(".model-provider-catalog-dialog")!;
+		const catalog = container.querySelector('[data-model-view="catalog"]')!;
 		await act(async () => catalog.querySelector<HTMLButtonElement>(".model-provider-card")!.click());
-		const dialog = container.querySelector(".model-built-in-provider-dialog")!;
-		expect(dialog.querySelector(".model-catalog-section")?.textContent).toContain("gpt-5");
-		expect(dialog.textContent).toContain("400000");
-		expect(dialog.textContent).toContain("Text and image input");
-		expect(dialog.querySelectorAll('input[type="password"]')).toHaveLength(1);
-		expect(dialog.textContent).not.toContain("Base URL");
+		const view = container.querySelector('[data-model-view="builtin"]')!;
+		expect(view.querySelector(".model-catalog-section")?.textContent).toContain("gpt-5");
+		expect(view.textContent).toContain("400K");
+		expect(view.textContent).toContain("Image");
+		expect(view.querySelectorAll('input[type="password"]')).toHaveLength(1);
+		expect(view.textContent).not.toContain("Base URL");
 		expect(api.discoverModels).not.toHaveBeenCalled();
 		expect(api.updateModelSettings).not.toHaveBeenCalled();
 	});
@@ -692,7 +745,7 @@ describe("Model settings workflows", () => {
 		});
 		const { container, api } = await mount(modelSettings, { discoverModels });
 		await newProvider(container);
-		await act(async () => setValue(container.querySelector('input[placeholder="gpt-5"]')!, "manual-model"));
+		await quickAdd(container, "manual-model");
 		await act(async () => button(container, "Fetch model list").click());
 		expect(discoverModels).toHaveBeenCalledWith({
 			baseUrl: "https://models.example.invalid/v1",
@@ -701,13 +754,12 @@ describe("Model settings workflows", () => {
 		});
 		expect(api.updateModelSettings).not.toHaveBeenCalled();
 		expect(container.querySelectorAll(".model-discovery-option")).toHaveLength(2);
-		expect(container.querySelector(".model-discovery")?.textContent).toContain("Not tested");
 		await act(async () =>
 			container.querySelector<HTMLInputElement>('input[aria-label="Select model remote-a"]')!.click(),
 		);
 		await act(async () => button(container, "Add selected models (1)").click());
-		const ids = [...container.querySelectorAll<HTMLInputElement>('input[placeholder="gpt-5"]')].map(
-			(input) => input.value,
+		const ids = [...container.querySelectorAll<HTMLElement>(".model-custom-model-row")].map((row) =>
+			row.getAttribute("data-model-id"),
 		);
 		expect(ids).toEqual(["manual-model", "remote-a"]);
 		await act(async () => button(container, "Show fetched models").click());
@@ -752,7 +804,10 @@ describe("Model settings workflows", () => {
 		await newProvider(container);
 		await act(async () => button(container, "Fetch model list").click());
 		expect(container.querySelector('[role="alert"]')?.textContent).toContain("Listing is unsupported");
-		await act(async () => setValue(container.querySelector('input[placeholder="gpt-5"]')!, "manually-specified"));
+		// Also verifies auto-commit when user types in Quick Add and clicks Save directly
+		await act(async () =>
+			setValue(container.querySelector('input[aria-label="Quick add model ID"]')!, "manually-specified"),
+		);
 		await act(async () => button(container, "Save provider").click());
 		expect(api.updateModelSettings).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -763,8 +818,11 @@ describe("Model settings workflows", () => {
 	it("requires explicit API values and saves the exact per-model mapping", async () => {
 		const { container, api } = await mount();
 		await newProvider(container);
+		await act(async () => button(container, "Add model").click());
 		await act(async () => setValue(container.querySelector('input[placeholder="gpt-5"]')!, "custom-model"));
-		await act(async () => container.querySelector<HTMLInputElement>('input[role="switch"]')!.click());
+		await act(async () =>
+			container.querySelector<HTMLInputElement>('input[aria-label="Enable reasoning levels"]')!.click(),
+		);
 		await act(async () => button(container, "Add reasoning level").click());
 		await act(async () => button(container, "Save provider").click());
 		expect(container.textContent).toContain("Enter the API value for every reasoning level.");
@@ -830,12 +888,15 @@ describe("Model settings workflows", () => {
 			],
 		};
 		const { container } = await mount(settings);
+		await act(async () => button(container, "New task default reasoning").click());
+		expect(
+			[...document.body.querySelectorAll('[role="listbox"][data-menu-state="open"] [role="option"]')].map((item) =>
+				item.textContent?.trim(),
+			),
+		).toEqual(["High"]);
 		await act(async () => container.querySelector<HTMLButtonElement>(".model-provider-card")!.click());
 		expect(button(container, "Test connection").disabled).toBe(false);
-		await act(async () => button(container, "Default reasoning").click());
-		expect([...container.querySelectorAll('[role="option"]')].map((item) => item.textContent?.trim())).toEqual([
-			"High",
-		]);
+		expect(button(container, "Save provider").disabled).toBe(true);
 	});
 	it("opens a compact approval model dialog without editing shared providers", async () => {
 		const { container, api } = await mount();
@@ -885,7 +946,7 @@ describe("Model settings workflows", () => {
 });
 
 describe("ModelSettingsPanel", () => {
-	it("keeps configured providers visible and searches the paginated provider catalog", async () => {
+	it("keeps configured providers visible and searches the inline provider catalog", async () => {
 		const unconfigured = {
 			...modelSettings.providers[0]!,
 			provider: "anthropic",
@@ -904,7 +965,7 @@ describe("ModelSettingsPanel", () => {
 		expect(container.querySelectorAll(".model-provider-card")).toHaveLength(1);
 		expect(container.textContent).toContain("Approval model");
 		await act(async () => button(container, "Add provider").click());
-		const catalog = container.querySelector(".model-provider-catalog-dialog")!;
+		const catalog = container.querySelector('[data-model-view="catalog"]')!;
 		expect(catalog.querySelectorAll(".model-provider-card")).toHaveLength(1);
 		expect(catalog.textContent).toContain("Anthropic");
 		act(() => setValue(catalog.querySelector('input[type="search"]')!, "no match"));
@@ -916,15 +977,31 @@ describe("ModelSettingsPanel", () => {
 		await act(async () => root.unmount());
 	});
 
-	it("opens a built-in provider as a credential-first form", async () => {
+	it("opens a built-in provider inline with credentials and per-model test/default controls", async () => {
 		const updateModelSettings = vi
 			.fn()
 			.mockImplementation((request) => Promise.resolve(savedProviderResponse(modelSettings, request)));
 		const testModelConnection = vi
 			.fn()
 			.mockResolvedValue({ ok: true, message: "Connection succeeded", latencyMs: 42 });
+		const settingsWithTwo = {
+			...modelSettings,
+			providers: [
+				{
+					...modelSettings.providers[0]!,
+					models: [
+						...modelSettings.providers[0]!.models,
+						{
+							...modelSettings.providers[0]!.models[0]!,
+							modelId: "gpt-5-mini",
+							name: "GPT-5 Mini",
+						},
+					],
+				},
+			],
+		};
 		const api = {
-			getModelSettings: vi.fn().mockResolvedValue(modelSettings),
+			getModelSettings: vi.fn().mockResolvedValue(settingsWithTwo),
 			updateModelSettings,
 			testModelConnection,
 		} as unknown as MetisDesktopApi;
@@ -933,37 +1010,32 @@ describe("ModelSettingsPanel", () => {
 		const root = createRoot(container);
 		await act(async () => root.render(<ModelSettingsPanel api={api} serverReady />));
 		await flush();
-		expect(
-			[...container.querySelectorAll(".model-provider-intro")].some((intro) =>
-				intro.textContent?.includes("Manage your connected providers"),
-			),
-		).toBe(true);
 		expect(container.querySelector(".model-settings-page h2")?.textContent).not.toBe("Providers");
 		expect(container.querySelectorAll(".model-provider-card")).toHaveLength(1);
 		await act(async () => container.querySelector<HTMLButtonElement>(".model-provider-card")!.click());
 		await flush();
-		expect(container.querySelector(".model-provider-dialog")?.hasAttribute("open")).toBe(true);
-		const editor = container.querySelector<HTMLElement>(".model-provider-editor")!;
-		expect(editor.textContent).toContain("••••••••••••");
-		expect(editor.textContent).not.toContain("Add custom provider");
-		expect(editor.textContent).not.toContain("Base URL");
-		expect(editor.textContent).not.toContain("Protocol");
-		expect(editor.textContent).not.toContain("Custom models");
-		await act(async () => button(editor, "Set as default for new tasks").click());
+		const view = container.querySelector<HTMLElement>('[data-model-view="builtin"]')!;
+		expect(view).not.toBeNull();
+		expect(view.textContent).toContain("••••••••••••");
+		expect(view.textContent).not.toContain("Add custom provider");
+		expect(view.textContent).not.toContain("Base URL");
+		expect(view.textContent).not.toContain("Protocol");
+		expect(view.textContent).not.toContain("Custom models");
+		await act(async () => button(view, "Set GPT-5 Mini as default").click());
 		expect(updateModelSettings).toHaveBeenCalledWith(
 			expect.objectContaining({
 				mutation: {
 					type: "set_defaults",
-					model: { provider: "openai", modelId: "gpt-5" },
+					model: { provider: "openai", modelId: "gpt-5-mini" },
 					thinkingSelection: "high",
 				},
 			}),
 		);
-		const credential = editor.querySelector<HTMLInputElement>('input[type="password"]')!;
+		const credential = view.querySelector<HTMLInputElement>('input[type="password"]')!;
 		await act(async () => {
 			setValue(credential, "updated-key");
 		});
-		await act(async () => button(editor, "Save API key").click());
+		await act(async () => button(view, "Save API key").click());
 		await flush();
 		expect(updateModelSettings).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -978,7 +1050,7 @@ describe("ModelSettingsPanel", () => {
 				},
 			}),
 		);
-		await act(async () => button(container, "Test connection").click());
+		await act(async () => button(view, "Test GPT-5").click());
 		await flush();
 		expect(testModelConnection).toHaveBeenCalledWith(
 			expect.objectContaining({ provider: "openai", modelId: "gpt-5" }),
@@ -1026,7 +1098,7 @@ describe("ModelSettingsPanel", () => {
 		await act(async () => root.unmount());
 	});
 
-	it("adds a custom provider with base URL, API format, key, and multiple models", async () => {
+	it("adds a custom provider with base URL, API format, key, and multiple models in a single flow", async () => {
 		const updateModelSettings = vi
 			.fn()
 			.mockImplementation((request) => Promise.resolve(savedProviderResponse(modelSettings, request)));
@@ -1041,34 +1113,35 @@ describe("ModelSettingsPanel", () => {
 		await act(async () => root.render(<ModelSettingsPanel api={api} serverReady />));
 		await flush();
 
+		await act(async () => button(container, "Add provider").click());
 		await act(async () => button(container, "Add custom provider").click());
 		await flush();
-		expect(container.querySelector(".model-custom-provider-dialog")?.hasAttribute("open")).toBe(true);
+		expect(container.querySelector('[data-model-view="custom"]')).not.toBeNull();
 
 		await act(async () => {
 			setValue(container.querySelector<HTMLInputElement>('input[placeholder="my-provider"]')!, "my-custom");
-		});
-		await act(async () => {
 			setValue(
 				container.querySelector<HTMLInputElement>('input[placeholder="https://api.example.com/v1"]')!,
 				"https://api.mycorp.dev/v1",
 			);
-		});
-		await act(async () => {
 			setValue(container.querySelector<HTMLInputElement>('input[placeholder="sk-…"]')!, "sk-custom-key");
 		});
-		// 第一行模型（默认已有）
+		// 添加第一行模型（空快速添加栏点 Add model 自动展开单层编辑器）
+		await act(async () => button(container, "Add model").click());
+		await flush();
 		const firstRow = container.querySelectorAll<HTMLElement>(".model-custom-model-row")[0]!;
 		expect(firstRow.querySelectorAll(".model-custom-model-fields")).toHaveLength(2);
 		expect(firstRow.querySelector(".model-custom-model-identity")?.textContent).toContain("Display name");
-		expect(firstRow.querySelector(".model-custom-model-options")).not.toBeNull();
+		expect(firstRow.querySelector(".model-custom-model-detail details")).toBeNull();
 		await act(async () => {
 			setValue(firstRow.querySelector<HTMLInputElement>('input[placeholder="gpt-5"]')!, "my-model-a");
-			setValue(firstRow.querySelectorAll<HTMLInputElement>("input")[1]!, "My Model A");
-			setValue(firstRow.querySelectorAll<HTMLInputElement>("input")[2]!, "200000");
-			setValue(firstRow.querySelectorAll<HTMLInputElement>("input")[3]!, "32000");
+			setValue(firstRow.querySelectorAll<HTMLInputElement>('input:not([type="checkbox"])')[1]!, "My Model A");
+			setValue(firstRow.querySelectorAll<HTMLInputElement>('input:not([type="checkbox"])')[2]!, "200000");
+			setValue(firstRow.querySelectorAll<HTMLInputElement>('input:not([type="checkbox"])')[3]!, "32000");
 		});
-		await act(async () => firstRow.querySelector<HTMLInputElement>('input[role="switch"]')!.click());
+		await act(async () =>
+			firstRow.querySelector<HTMLInputElement>('input[aria-label="Enable reasoning levels"]')!.click(),
+		);
 		await act(async () => button(firstRow, "Add reasoning level").click());
 		await act(async () =>
 			setValue(firstRow.querySelector<HTMLInputElement>('input[aria-label="API value 1"]')!, "high"),
@@ -1079,14 +1152,18 @@ describe("ModelSettingsPanel", () => {
 		const secondRow = container.querySelectorAll<HTMLElement>(".model-custom-model-row")[1]!;
 		await act(async () => {
 			setValue(secondRow.querySelector<HTMLInputElement>('input[placeholder="gpt-5"]')!, "my-model-b");
-			setValue(secondRow.querySelectorAll<HTMLInputElement>("input")[1]!, "My Model B");
+			setValue(secondRow.querySelectorAll<HTMLInputElement>('input:not([type="checkbox"])')[1]!, "My Model B");
 		});
 
-		// 切换 API 格式为 Anthropic Messages（MenuSelect 选项是 role=option，portal 到 dialog 内）
+		// 切换 API 格式为 Anthropic Messages
 		await act(async () => button(container, "OpenAI Responses").click());
 		await flush();
 		await act(async () => {
-			[...container.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+			[
+				...document.body.querySelectorAll<HTMLButtonElement>(
+					'[role="listbox"][data-menu-state="open"] [role="option"]',
+				),
+			]
 				.find((item) => item.textContent?.includes("Anthropic Messages"))
 				?.click();
 		});
@@ -1138,7 +1215,9 @@ describe("ModelSettingsPanel", () => {
 		try {
 			await act(async () => root.render(<ModelSettingsPanel api={api} serverReady />));
 			await flush();
+			await act(async () => button(container, "Add provider").click());
 			await act(async () => button(container, "Add custom provider").click());
+			await act(async () => button(container, "Add model").click());
 			await act(async () => button(container, "Add model").click());
 			const [first, second] = container.querySelectorAll<HTMLElement>(".model-custom-model-row");
 			const input = second!.querySelector<HTMLInputElement>('input[placeholder="gpt-5"]')!;
@@ -1153,7 +1232,7 @@ describe("ModelSettingsPanel", () => {
 			const labels = [...container.querySelectorAll<HTMLLabelElement>("label[for]")];
 			expect(labels.length).toBeGreaterThan(0);
 			for (const label of labels) {
-				expect(label.control).toBeInstanceOf(HTMLButtonElement);
+				expect(label.control).not.toBeNull();
 				expect(label.control?.id).toBe(label.htmlFor);
 				expect(document.getElementById(label.htmlFor)).toBe(label.control);
 			}
@@ -1223,37 +1302,29 @@ describe("ModelSettingsPanel", () => {
 
 		await act(async () => container.querySelector<HTMLButtonElement>(".model-provider-card")!.click());
 		await flush();
-		const editor = container.querySelector<HTMLElement>(".model-custom-provider-dialog")!;
+		const editor = container.querySelector<HTMLElement>('[data-model-view="custom"]')!;
 		expect(editor.querySelector<HTMLInputElement>('input[placeholder="https://api.example.com/v1"]')!.value).toBe(
 			"https://api.mycorp.dev/v1",
 		);
 		expect(editor.textContent).toContain("My Model A");
 		expect(editor.querySelector<HTMLInputElement>('input[placeholder="my-provider"]')!.value).toBe("My Custom");
-		// 默认模型应预选为 my-model-a（而不是无脑选第一个）
-		expect(editor.querySelector(".model-use-row .menu-select-value")?.textContent).toBe("My Model A");
+		// Expand first model to inspect preserved legacy reasoning toggle
+		await act(async () => editor.querySelectorAll<HTMLButtonElement>(".model-custom-item-toggle")[0]!.click());
 		expect(editor.textContent).toContain("Existing reasoning settings are preserved until you edit the mapping.");
-		expect(
-			[...editor.querySelectorAll<HTMLInputElement>('input[role="switch"]')].map((input) => input.checked),
-		).toEqual([true, false]);
-		expect(editor.querySelector('button[aria-label="Reasoning support"]')).toBeNull();
-		expect(editor.querySelectorAll(".model-use-row .menu-select-value")[1]?.textContent).toBe("High");
-		await act(async () => button(editor, "Default reasoning").click());
-		expect(
-			[...editor.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => option.textContent?.trim()),
-		).toEqual(["Off", "Low", "Medium", "High"]);
-		await act(async () => editor.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]')!.click());
-		await act(async () => button(editor, "Set as default for new tasks").click());
+		expect(editor.querySelector<HTMLInputElement>('input[aria-label="Enable reasoning levels"]')!.checked).toBe(true);
+		// Set second model as default in one click
+		await act(async () => button(editor, "Set My Model B as default").click());
 		expect(updateModelSettings).toHaveBeenCalledWith(
 			expect.objectContaining({
 				mutation: {
 					type: "set_defaults",
-					model: { provider: "my-custom", modelId: "my-model-a" },
-					thinkingSelection: "high",
+					model: { provider: "my-custom", modelId: "my-model-b" },
+					thinkingSelection: "off",
 				},
 			}),
 		);
 
-		// 保存后保持编辑器打开，方便继续测试；provider id 与凭据不变。
+		// 保存后保持在详情视图，provider id 与凭据不变。
 		const nameInput = editor.querySelector<HTMLInputElement>('input[placeholder="my-provider"]')!;
 		await act(async () => {
 			setValue(nameInput, "My Custom Renamed");
@@ -1269,8 +1340,8 @@ describe("ModelSettingsPanel", () => {
 				}),
 			}),
 		);
-		expect(container.querySelector(".model-custom-provider-dialog")).not.toBeNull();
-		await act(async () => button(container, "Close provider settings").click());
+		expect(container.querySelector('[data-model-view="custom"]')).not.toBeNull();
+		await act(async () => button(container, "Back to models").click());
 
 		// 重新打开并移除
 		await act(async () => container.querySelector<HTMLButtonElement>(".model-provider-card")!.click());
@@ -1283,10 +1354,11 @@ describe("ModelSettingsPanel", () => {
 				mutation: { type: "remove_provider", provider: "my-custom" },
 			}),
 		);
+		expect(container.querySelector('[data-model-view="overview"]')).not.toBeNull();
 		await act(async () => root.unmount());
 	});
 
-	it("marks a custom model as image-capable when the Image input toggle is checked", async () => {
+	it("marks a custom model as image-capable when the Image input switch is toggled", async () => {
 		const updateModelSettings = vi
 			.fn()
 			.mockImplementation((request) => Promise.resolve(savedProviderResponse(modelSettings, request)));
@@ -1301,29 +1373,25 @@ describe("ModelSettingsPanel", () => {
 		await act(async () => root.render(<ModelSettingsPanel api={api} serverReady />));
 		await flush();
 
+		await act(async () => button(container, "Add provider").click());
 		await act(async () => button(container, "Add custom provider").click());
 		await flush();
-		await act(async () =>
-			setValue(container.querySelector<HTMLInputElement>('input[placeholder="my-provider"]')!, "vision-provider"),
-		);
-		await act(async () =>
+		await act(async () => {
+			setValue(container.querySelector<HTMLInputElement>('input[placeholder="my-provider"]')!, "vision-provider");
 			setValue(
 				container.querySelector<HTMLInputElement>('input[placeholder="https://api.example.com/v1"]')!,
 				"https://api.vision.dev/v1",
-			),
-		);
-		await act(async () =>
-			setValue(container.querySelector<HTMLInputElement>('input[placeholder="sk-…"]')!, "sk-vision-key"),
-		);
+			);
+			setValue(container.querySelector<HTMLInputElement>('input[placeholder="sk-…"]')!, "sk-vision-key");
+		});
+		await act(async () => button(container, "Add model").click());
 		const firstRow = container.querySelectorAll<HTMLElement>(".model-custom-model-row")[0]!;
 		await act(async () =>
 			setValue(firstRow.querySelector<HTMLInputElement>('input[placeholder="gpt-5"]')!, "vision-model"),
 		);
-		// 默认未勾选
-		expect((firstRow.querySelector<HTMLInputElement>('input[type="checkbox"]') as HTMLInputElement).checked).toBe(
-			false,
-		);
-		await act(async () => firstRow.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+		const imageToggle = firstRow.querySelector<HTMLInputElement>('input[aria-label="Image input"]')!;
+		expect(imageToggle.checked).toBe(false);
+		await act(async () => imageToggle.click());
 		await act(async () => button(container, "Save provider").click());
 		await flush();
 
@@ -1385,9 +1453,9 @@ describe("ModelSettingsPanel", () => {
 		await act(async () => container.querySelector<HTMLButtonElement>(".model-provider-card")!.click());
 		await flush();
 		const firstRow = container.querySelectorAll<HTMLElement>(".model-custom-model-row")[0]!;
-		expect((firstRow.querySelector<HTMLInputElement>('input[type="checkbox"]') as HTMLInputElement).checked).toBe(
-			true,
-		);
+		expect(firstRow.textContent).toContain("Image");
+		await act(async () => firstRow.querySelector<HTMLButtonElement>(".model-custom-item-toggle")!.click());
+		expect(firstRow.querySelector<HTMLInputElement>('input[aria-label="Image input"]')!.checked).toBe(true);
 		await act(async () => root.unmount());
 	});
 
@@ -1406,18 +1474,15 @@ describe("ModelSettingsPanel", () => {
 		await act(async () => root.render(<ModelSettingsPanel api={api} serverReady />));
 		await flush();
 
+		await act(async () => button(container, "Add provider").click());
 		await act(async () => button(container, "Add custom provider").click());
 		await flush();
 		await act(async () => {
 			setValue(container.querySelector<HTMLInputElement>('input[placeholder="my-provider"]')!, "openai");
-		});
-		await act(async () => {
 			setValue(
 				container.querySelector<HTMLInputElement>('input[placeholder="https://api.example.com/v1"]')!,
 				"https://api.example.com/v1",
 			);
-		});
-		await act(async () => {
 			setValue(container.querySelector<HTMLInputElement>('input[placeholder="sk-…"]')!, "sk-key");
 		});
 		await act(async () => button(container, "Save provider").click());
@@ -1442,6 +1507,7 @@ describe("ModelSettingsPanel", () => {
 		await act(async () => root.render(<ModelSettingsPanel api={api} serverReady />));
 		await flush();
 
+		await act(async () => button(container, "Add provider").click());
 		await act(async () => button(container, "Add custom provider").click());
 		await flush();
 		await act(async () => {
@@ -1453,10 +1519,19 @@ describe("ModelSettingsPanel", () => {
 			setValue(container.querySelector<HTMLInputElement>('input[placeholder="sk-…"]')!, "sk-key");
 		});
 		await act(async () => button(container, "Add model").click());
+		await act(async () => button(container, "Add model").click());
 		await flush();
 		const rows = container.querySelectorAll<HTMLElement>(".model-custom-model-row");
 		await act(async () => {
+			rows[0]!.querySelector<HTMLButtonElement>(".model-custom-item-toggle")!.click();
+		});
+		await act(async () => {
 			setValue(rows[0]!.querySelector('input[placeholder="gpt-5"]')!, "same-id");
+		});
+		await act(async () => {
+			rows[1]!.querySelector<HTMLButtonElement>(".model-custom-item-toggle")!.click();
+		});
+		await act(async () => {
 			setValue(rows[1]!.querySelector('input[placeholder="gpt-5"]')!, "same-id");
 		});
 		await act(async () => button(container, "Save provider").click());
@@ -1466,7 +1541,7 @@ describe("ModelSettingsPanel", () => {
 		await act(async () => root.unmount());
 	});
 
-	it("opens only one provider dialog at a time", async () => {
+	it("renders only one inline model view at a time with no nested provider dialogs", async () => {
 		const updateModelSettings = vi
 			.fn()
 			.mockImplementation((request) => Promise.resolve(savedProviderResponse(modelSettings, request)));
@@ -1481,21 +1556,19 @@ describe("ModelSettingsPanel", () => {
 		await act(async () => root.render(<ModelSettingsPanel api={api} serverReady />));
 		await flush();
 
+		await act(async () => button(container, "Add provider").click());
 		await act(async () => button(container, "Add custom provider").click());
 		await flush();
-		expect(container.querySelectorAll(".model-provider-dialog")).toHaveLength(1);
-		// 打开内置卡片时，自定义编辑器必须被关闭
+		expect(container.querySelectorAll("[data-model-view]")).toHaveLength(1);
+		expect(container.querySelector(".model-provider-dialog")).toBeNull();
+		await act(async () => button(container, "Back to models").click());
+		await flush();
+		expect(container.querySelector('[data-model-view="overview"]')).not.toBeNull();
 		await act(async () => container.querySelector<HTMLButtonElement>(".model-provider-card")!.click());
 		await flush();
-		expect(container.querySelectorAll(".model-provider-dialog")).toHaveLength(1);
-		expect(container.querySelector(".model-custom-provider-dialog")).toBeNull();
-		// 关闭内置 dialog 后再开添加，同样只有一个
-		await act(async () => button(container, "Close provider settings").click());
-		await flush();
-		await act(async () => button(container, "Add custom provider").click());
-		await flush();
-		expect(container.querySelectorAll(".model-provider-dialog")).toHaveLength(1);
-		expect(container.querySelector(".model-custom-provider-dialog")).not.toBeNull();
+		expect(container.querySelectorAll("[data-model-view]")).toHaveLength(1);
+		expect(container.querySelector('[data-model-view="builtin"]')).not.toBeNull();
+		expect(container.querySelector(".model-provider-dialog")).toBeNull();
 		await act(async () => root.unmount());
 	});
 });
@@ -1544,15 +1617,15 @@ describe("WebSearchSettingsPanel", () => {
 		await act(async () => root.unmount());
 	});
 
-	it("loads and saves web search settings with an API key", async () => {
+	it("loads and saves web search settings with immediate switch/provider updates and API key save", async () => {
 		const getWebSearchSettings = vi.fn().mockResolvedValue(webSearchSettings);
-		const updateWebSearchSettings = vi.fn().mockResolvedValue({
+		const updateWebSearchSettings = vi.fn(async (input) => ({
 			...webSearchSettings,
-			enabled: true,
-			provider: "serpapi",
-			authConfigured: true,
-			authSource: "stored",
-		});
+			enabled: input.enabled,
+			provider: input.provider,
+			authConfigured: input.credential?.action === "set",
+			authSource: input.credential?.action === "set" ? ("stored" as const) : undefined,
+		}));
 		const api = { getWebSearchSettings, updateWebSearchSettings } as unknown as MetisDesktopApi;
 		const container = document.createElement("div");
 		document.body.append(container);
@@ -1562,8 +1635,14 @@ describe("WebSearchSettingsPanel", () => {
 
 		expect(container.querySelector(".personalization-section")).not.toBeNull();
 		expect(container.querySelector(".web-search-toggle")).not.toBeNull();
-		// 切换启用（checkbox 用 click）+ 供应商（serpapi），输入 key，保存
+		// 切换启用即刻保存，再切供应商即刻保存，最后输入 key 并保存凭证
 		await act(async () => container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+		await flush();
+		expect(updateWebSearchSettings).toHaveBeenLastCalledWith({
+			enabled: true,
+			provider: "brave",
+			credential: { action: "keep" },
+		});
 		await act(async () => button(container, "Brave Search").click());
 		await flush();
 		await act(async () => {
@@ -1572,13 +1651,18 @@ describe("WebSearchSettingsPanel", () => {
 				?.click();
 		});
 		await flush();
+		expect(updateWebSearchSettings).toHaveBeenLastCalledWith({
+			enabled: true,
+			provider: "serpapi",
+			credential: { action: "keep" },
+		});
 		await act(async () => {
 			setValue(container.querySelector<HTMLInputElement>('input[type="password"]')!, "serp-key");
 		});
 		await act(async () => button(container, "Save").click());
 		await flush();
 
-		expect(updateWebSearchSettings).toHaveBeenCalledWith({
+		expect(updateWebSearchSettings).toHaveBeenLastCalledWith({
 			enabled: true,
 			provider: "serpapi",
 			credential: { action: "set", value: "serp-key" },
@@ -1589,7 +1673,7 @@ describe("WebSearchSettingsPanel", () => {
 
 	it("dismisses the saved toast after 2.5 seconds", async () => {
 		const getWebSearchSettings = vi.fn().mockResolvedValue(webSearchSettings);
-		const updateWebSearchSettings = vi.fn().mockResolvedValue(webSearchSettings);
+		const updateWebSearchSettings = vi.fn().mockResolvedValue({ ...webSearchSettings, enabled: true });
 		const api = { getWebSearchSettings, updateWebSearchSettings } as unknown as MetisDesktopApi;
 		const container = document.createElement("div");
 		document.body.append(container);
@@ -1599,7 +1683,7 @@ describe("WebSearchSettingsPanel", () => {
 
 		vi.useFakeTimers();
 		try {
-			await act(async () => button(container, "Save").click());
+			await act(async () => container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
 			expect(container.querySelector('.system-notice[data-tone="success"]')?.textContent).toContain("Saved");
 			await act(async () => vi.advanceTimersByTimeAsync(2_500));
 			expect(container.querySelector(".system-notice")).toBeNull();
@@ -1612,10 +1696,12 @@ describe("WebSearchSettingsPanel", () => {
 	it("clears the unsaved API key draft when switching providers", async () => {
 		const getWebSearchSettings = vi
 			.fn()
-			.mockResolvedValue({ enabled: false, provider: "brave", authConfigured: false });
-		const updateWebSearchSettings = vi
-			.fn()
-			.mockResolvedValue({ enabled: false, provider: "brave", authConfigured: false });
+			.mockResolvedValue({ enabled: true, provider: "brave", authConfigured: false });
+		const updateWebSearchSettings = vi.fn(async (input) => ({
+			enabled: input.enabled,
+			provider: input.provider,
+			authConfigured: false,
+		}));
 		const api = { getWebSearchSettings, updateWebSearchSettings } as unknown as MetisDesktopApi;
 		const container = document.createElement("div");
 		document.body.append(container);
@@ -1627,7 +1713,7 @@ describe("WebSearchSettingsPanel", () => {
 		await act(async () => {
 			setValue(container.querySelector<HTMLInputElement>('input[type="password"]')!, "brave-draft");
 		});
-		// 切到 Tavily：草稿必须被清空，保存时不能把 Brave 的 key 存到 Tavily
+		// 切到 Tavily：草稿必须被清空，且立即以 keep 保存提供商切换，不能把 Brave 的 key 存到 Tavily
 		await act(async () => button(container, "Brave Search").click());
 		await flush();
 		await act(async () => {
@@ -1637,11 +1723,8 @@ describe("WebSearchSettingsPanel", () => {
 		});
 		await flush();
 		expect(container.querySelector<HTMLInputElement>('input[type="password"]')!.value).toBe("");
-
-		await act(async () => button(container, "Save").click());
-		await flush();
 		expect(updateWebSearchSettings).toHaveBeenCalledWith({
-			enabled: false,
+			enabled: true,
 			provider: "tavily",
 			credential: { action: "keep" },
 		});
@@ -1676,7 +1759,7 @@ describe("WebSearchSettingsPanel", () => {
 		expect(backdrop.classList.contains("is-closing")).toBe(false);
 		vi.useFakeTimers();
 		try {
-			await act(async () => button(container, "Back to app").click());
+			await act(async () => button(container, "Close settings").click());
 			expect(backdrop.classList.contains("is-closing")).toBe(true);
 			await act(async () => vi.advanceTimersByTimeAsync(159));
 			expect(onClose).not.toHaveBeenCalled();
@@ -1684,6 +1767,94 @@ describe("WebSearchSettingsPanel", () => {
 			expect(onClose).toHaveBeenCalledTimes(1);
 		} finally {
 			vi.useRealTimers();
+			await act(async () => root.unmount());
+		}
+	});
+
+	it("closes on backdrop click and exposes desktop preferences and session title toggle", async () => {
+		localStorage.clear();
+		const setScheduleKeepAwake = vi.fn().mockResolvedValue(undefined);
+		const getDefaultProjectLocation = vi.fn().mockResolvedValue("/Users/test/Projects");
+		const selectProjectFolder = vi.fn().mockResolvedValue("/Users/test/CustomProjects");
+		const updateModelSettings = vi.fn().mockResolvedValue({ ...modelSettings, autoSessionTitle: false });
+		const checkUpdate = vi.fn().mockResolvedValue({ status: "unavailable" as const });
+		const onClose = vi.fn();
+		const api = {
+			platform: "darwin",
+			getWebSearchSettings: vi.fn().mockResolvedValue({ enabled: false, provider: "brave", authConfigured: false }),
+			getModelSettings: vi.fn().mockResolvedValue(modelSettings),
+			updateModelSettings,
+			setScheduleKeepAwake,
+			getDefaultProjectLocation,
+			selectProjectFolder,
+		} as unknown as MetisDesktopApi;
+		const container = document.createElement("div");
+		document.body.append(container);
+		const root = createRoot(container);
+		try {
+			await act(async () =>
+				root.render(
+					<SettingsDialog
+						api={api}
+						closeDelayMs={0}
+						desktopUpdate={{
+							state: { status: "unavailable" },
+							checking: false,
+							check: checkUpdate,
+							run: vi.fn(),
+						}}
+						generalPreferences={generalPreferences}
+						onClose={onClose}
+						onGeneralPreferencesChange={vi.fn()}
+						onThemeChange={vi.fn()}
+						serverReady
+						theme="dark"
+					/>,
+				),
+			);
+			await flush();
+
+			const keepAwake = container.querySelector<HTMLInputElement>('input[aria-label="Keep computer awake"]')!;
+			expect(keepAwake.checked).toBe(false);
+			await act(async () => keepAwake.click());
+			await flush();
+			expect(setScheduleKeepAwake).toHaveBeenCalledWith(true);
+			expect(localStorage.getItem("metis.scheduleKeepAwake.v1")).toBe("true");
+
+			expect(container.textContent).toContain("/Users/test/Projects");
+			await act(async () => button(container, "Choose folder").click());
+			await flush();
+			expect(localStorage.getItem("metis.codeProjectLocation")).toBe("/Users/test/CustomProjects");
+			expect(container.textContent).toContain("/Users/test/CustomProjects");
+			await act(async () => button(container, "Reset").click());
+			expect(localStorage.getItem("metis.codeProjectLocation")).toBeNull();
+			expect(container.textContent).toContain("/Users/test/Projects");
+
+			await act(async () => button(container, "Check for updates").click());
+			await flush();
+			expect(checkUpdate).toHaveBeenCalledTimes(1);
+			expect(container.textContent).toContain("Metis is up to date.");
+
+			await act(async () => button(container, "Model").click());
+			await flush();
+			const titleSwitch = container.querySelector<HTMLInputElement>(
+				'input[aria-label="Generate session titles with the model"]',
+			)!;
+			expect(titleSwitch.checked).toBe(true);
+			await act(async () => titleSwitch.click());
+			await flush();
+			expect(updateModelSettings).toHaveBeenCalledWith(
+				expect.objectContaining({
+					mutation: { type: "set_auto_session_title", enabled: false },
+				}),
+			);
+
+			const backdrop = container.querySelector<HTMLElement>(".settings-backdrop")!;
+			await act(async () => {
+				backdrop.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+			});
+			expect(onClose).toHaveBeenCalledTimes(1);
+		} finally {
 			await act(async () => root.unmount());
 		}
 	});

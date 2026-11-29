@@ -6,7 +6,6 @@ import type { GeneralPreferences } from "../general-preferences.ts";
 import type { DesktopUpdateControls } from "../hooks/use-desktop-update.ts";
 import {
 	Archive,
-	ArrowLeft,
 	Browser,
 	Database,
 	GearSix,
@@ -15,6 +14,7 @@ import {
 	Sparkles,
 	TuningSquare,
 	UserCircle,
+	X,
 } from "../icons.tsx";
 import type { AppTheme } from "../theme.ts";
 import { iconSize } from "../ui/icon-size.ts";
@@ -29,6 +29,7 @@ import { ModelSettingsPanel } from "./ModelSettingsPanel.tsx";
 import { PermissionSettingsPanel } from "./PermissionSettingsPanel.tsx";
 import { PersonalizationPanel } from "./PersonalizationPanel.tsx";
 import { ProfilePanel } from "./ProfilePanel.tsx";
+import { SettingsDiscardDialog } from "./SettingsPrimitives.tsx";
 
 type SettingsPage =
 	| "profile"
@@ -89,13 +90,12 @@ export function SettingsDialog({
 }) {
 	const { t } = useTranslation();
 	const [page, setPage] = useState<SettingsPage>(
-		permissionRuleFocus ? "permissions" : focusImageGeneration ? "model" : "profile",
+		permissionRuleFocus ? "permissions" : focusImageGeneration ? "model" : "general",
 	);
 	const [closing, setClosing] = useState(false);
 	const [imageGenerationFocusPending, setImageGenerationFocusPending] = useState(focusImageGeneration);
 	const [dirty, setDirty] = useState(false);
 	const [pendingDestination, setPendingDestination] = useState<SettingsPage | "close" | null>(null);
-	const unsavedDialog = useRef<HTMLDialogElement>(null);
 	const dialogRef = useRef<HTMLDivElement>(null);
 	const firstNavRef = useRef<HTMLButtonElement>(null);
 	const pageScrollRef = useRef<HTMLDivElement>(null);
@@ -136,19 +136,6 @@ export function SettingsDialog({
 	useEffect(() => {
 		if (page !== "model") setImageGenerationFocusPending(false);
 	}, [page]);
-	useEffect(() => {
-		if (!pendingDestination) return;
-		const dialog = unsavedDialog.current!;
-		const previous = document.activeElement as HTMLElement | null;
-		if (typeof dialog.showModal === "function") dialog.showModal();
-		else dialog.setAttribute("open", "");
-		dialog.querySelector<HTMLButtonElement>("button")?.focus();
-		return () => {
-			if (typeof dialog.close === "function") dialog.close();
-			else dialog.removeAttribute("open");
-			if (previous?.isConnected) previous.focus();
-		};
-	}, [pendingDestination]);
 
 	useEffect(() => {
 		return () => {
@@ -167,6 +154,7 @@ export function SettingsDialog({
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (event.defaultPrevented) return;
 			if (dialogRef.current?.querySelector("dialog[open]")) return;
+			if (document.querySelector('.modal-backdrop > [aria-modal="true"]')) return;
 			if (event.key === "Escape") {
 				event.preventDefault();
 				triggerClose();
@@ -179,60 +167,15 @@ export function SettingsDialog({
 	}, [triggerClose]);
 
 	const pages = [
-		{
-			id: "profile" as const,
-			label: "Profile",
-			description: "Review your profile and token usage.",
-			icon: UserCircle,
-		},
-		{
-			id: "general" as const,
-			label: "General",
-			description: "Manage language, appearance, fonts, motion, and web search.",
-			icon: GearSix,
-		},
-		{
-			id: "model" as const,
-			label: "Model",
-			description: "Configure model providers and defaults for new tasks.",
-			icon: Sparkles,
-		},
-		{
-			id: "personalization" as const,
-			label: "Personalization",
-			description: "Set instructions Metis keeps in mind across new tasks.",
-			icon: TuningSquare,
-		},
-		{
-			id: "memory" as const,
-			label: "Memory",
-			description: "Configure long-term memory and review recent changes.",
-			icon: Database,
-		},
-		{
-			id: "agentTypes" as const,
-			label: "Agent types",
-			description: "Review built-in subagents and configure custom ones.",
-			icon: Robot,
-		},
-		{
-			id: "permissions" as const,
-			label: "Permissions",
-			description: "Manage Auto approvals, command rules, remembered permissions, and the execution environment.",
-			icon: ShieldCheck,
-		},
-		{
-			id: "archived" as const,
-			label: "Archived conversations",
-			description: "Manage archived conversations and their subagents.",
-			icon: Archive,
-		},
-		{
-			id: "browser" as const,
-			label: "Browser",
-			description: "Import browser data and manage history and downloads.",
-			icon: Browser,
-		},
+		{ id: "general" as const, label: "General", icon: GearSix },
+		{ id: "profile" as const, label: "Profile", icon: UserCircle },
+		{ id: "model" as const, label: "Model", icon: Sparkles },
+		{ id: "personalization" as const, label: "Personalization", icon: TuningSquare },
+		{ id: "memory" as const, label: "Memory", icon: Database },
+		{ id: "agentTypes" as const, label: "Agent types", icon: Robot },
+		{ id: "permissions" as const, label: "Permissions", icon: ShieldCheck },
+		{ id: "browser" as const, label: "Browser", icon: Browser },
+		{ id: "archived" as const, label: "Archived conversations", icon: Archive },
 	];
 	const activePageId = page === "usage" ? "profile" : page;
 	const activePage = pages.find((item) => item.id === activePageId) ?? pages[0]!;
@@ -248,26 +191,17 @@ export function SettingsDialog({
 				aria-label={t("Settings")}
 				aria-modal="true"
 				className="settings-dialog"
+				data-active-page={activePageId}
 				data-platform={api.platform}
 				ref={dialogRef}
 				role="dialog"
 			>
 				<aside className="settings-navigation" data-platform={api.platform}>
-					<div className="settings-navigation-top" />
-					<div className="settings-navigation-actions">
-						<button
-							aria-label={t("Back to app")}
-							className="settings-back-button"
-							onClick={triggerClose}
-							type="button"
-						>
-							<ArrowLeft aria-hidden="true" size={iconSize.lg} />
-							<span>{t("Back to app")}</span>
-						</button>
+					<div className="settings-navigation-header">
+						<h2>{t("Settings")}</h2>
 					</div>
-					<div className="settings-nav-divider" />
 					<nav aria-label={t("Settings pages")}>
-						{pages.map(({ id, label, icon: Icon }) => {
+						{pages.map(({ id, label, icon: Icon }, index) => {
 							const isActive = page === id || (id === "profile" && page === "usage");
 							return (
 								<button
@@ -278,10 +212,29 @@ export function SettingsDialog({
 									onClick={() => {
 										navigate(id);
 									}}
-									ref={id === "profile" ? firstNavRef : undefined}
+									onKeyDown={(event) => {
+										const nextIndex =
+											event.key === "ArrowDown" || event.key === "ArrowRight"
+												? (index + 1) % pages.length
+												: event.key === "ArrowUp" || event.key === "ArrowLeft"
+													? (index + pages.length - 1) % pages.length
+													: event.key === "Home"
+														? 0
+														: event.key === "End"
+															? pages.length - 1
+															: null;
+										if (nextIndex === null) return;
+										event.preventDefault();
+										const targetPage = pages[nextIndex]!;
+										navigate(targetPage.id);
+										event.currentTarget.parentElement
+											?.querySelectorAll<HTMLButtonElement>("button")
+											[nextIndex]?.focus();
+									}}
+									ref={id === "general" ? firstNavRef : undefined}
 									type="button"
 								>
-									<Icon aria-hidden="true" size={iconSize.xl} />
+									<Icon aria-hidden="true" size={iconSize.lg} />
 									<span>{t(label)}</span>
 								</button>
 							);
@@ -293,8 +246,16 @@ export function SettingsDialog({
 						<div className="settings-main-header-content">
 							<div className="settings-main-heading">
 								<h1>{t(activePage.label)}</h1>
-								<p>{t(activePage.description)}</p>
 							</div>
+							<button
+								aria-label={t("Close settings")}
+								className="settings-close-button"
+								onClick={triggerClose}
+								title={t("Close settings")}
+								type="button"
+							>
+								<X aria-hidden="true" size={iconSize.lg} />
+							</button>
 						</div>
 					</header>
 					<div className={`settings-page-scroll settings-page-scroll-${page}`} ref={pageScrollRef}>
@@ -304,6 +265,7 @@ export function SettingsDialog({
 									workMode={workMode}
 									onWorkModeChange={onWorkModeChange}
 									api={api}
+									desktopUpdate={desktopUpdate}
 									generalPreferences={generalPreferences}
 									onDirtyChange={setDirty}
 									onGeneralPreferencesChange={onGeneralPreferencesChange}
@@ -334,7 +296,9 @@ export function SettingsDialog({
 									theme={theme === "light" ? "light" : "dark"}
 								/>
 							) : null}
-							{page === "agentTypes" ? <AgentTypesSettingsPanel api={api} serverReady={serverReady} /> : null}
+							{page === "agentTypes" ? (
+								<AgentTypesSettingsPanel api={api} onDirtyChange={setDirty} serverReady={serverReady} />
+							) : null}
 							{page === "permissions" ? (
 								<PermissionSettingsPanel
 									api={api}
@@ -373,46 +337,21 @@ export function SettingsDialog({
 						</div>
 					</div>
 				</div>
-				{pendingDestination && (
-					<dialog
-						aria-labelledby="settings-unsaved-title"
-						aria-describedby="settings-unsaved-copy"
-						className="settings-unsaved-dialog"
-						onKeyDown={(event) => trapDialogTab(event, event.currentTarget)}
-						onCancel={(event) => {
-							event.preventDefault();
-							setPendingDestination(null);
-						}}
-						ref={unsavedDialog}
-					>
-						<h2 id="settings-unsaved-title">{t("Unsaved changes")}</h2>
-						<p id="settings-unsaved-copy">
-							{t("Your changes have not been saved. Keep editing to save them, or discard them to leave.")}
-						</p>
-						<div className="settings-form-actions">
-							<button
-								className="settings-primary-button"
-								onClick={() => setPendingDestination(null)}
-								type="button"
-							>
-								{t("Keep editing")}
-							</button>
-							<button
-								className="settings-secondary-button"
-								onClick={() => {
-									const target = pendingDestination;
-									setPendingDestination(null);
-									setDirty(false);
-									if (target === "close") finishClose();
-									else setPage(target);
-								}}
-								type="button"
-							>
-								{t("Discard changes")}
-							</button>
-						</div>
-					</dialog>
-				)}
+				<SettingsDiscardDialog
+					copy={t("Your changes have not been saved. Keep editing to save them, or discard them to leave.")}
+					discardLabel={t("Discard changes")}
+					keepLabel={t("Keep editing")}
+					onDiscard={() => {
+						const target = pendingDestination;
+						setPendingDestination(null);
+						setDirty(false);
+						if (target === "close") finishClose();
+						else if (target) setPage(target);
+					}}
+					onKeep={() => setPendingDestination(null)}
+					open={pendingDestination !== null}
+					title={t("Unsaved changes")}
+				/>
 			</div>
 		</div>
 	);

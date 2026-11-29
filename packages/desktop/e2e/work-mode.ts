@@ -8,5 +8,5 @@ export async function selectWorkMode(page: Page, mode: "chat" | "code"): Promise
 		.locator(".work-mode-segmented button")
 		.nth(mode === "chat" ? 0 : 1)
 		.click();
-	await page.locator(".settings-back-button").click();
+	await page.locator(".settings-close-button").click();
 }

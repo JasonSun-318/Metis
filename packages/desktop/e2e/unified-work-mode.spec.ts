@@ -86,7 +86,7 @@ for (const theme of ["dark", "light"]) {
 		await page.setViewportSize({ width: 760, height: 740 });
 		expect(await modes.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
 		await page.screenshot({ path: info.outputPath(`${theme}-settings-narrow.png`) });
-		await page.getByRole("button", { name: "返回应用", exact: true }).click();
+		await page.getByRole("button", { name: "关闭设置", exact: true }).click();
 		await expect(editor).toHaveText("这份草稿在切换后仍然保留");
 		await expect(page.getByText("report.md", { exact: true })).toHaveCount(0);
 		await selectWorkMode(page, "code");

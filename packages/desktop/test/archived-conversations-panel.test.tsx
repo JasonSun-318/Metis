@@ -89,8 +89,10 @@ describe("archived conversations settings", () => {
 		const { container, list } = await mount();
 		expect(list).toHaveBeenCalledExactlyOnceWith({ limit: 30 });
 		expect(container.querySelectorAll(".archived-conversation-row")).toHaveLength(2);
-		expect(container.textContent).toContain("Main conversation");
-		expect(container.textContent).toContain("Subagent conversation");
+		expect(container.querySelector('[data-conversation-kind="session"]')?.textContent).not.toContain(
+			"Main conversation",
+		);
+		expect(container.querySelector('[data-conversation-kind="agent"]')?.textContent).toContain("Subagent");
 		expect(container.textContent).toContain("From Archived project");
 		expect(button(container, "Restore Archived project").disabled).toBe(false);
 		expect(button(container, "Restore Image researcher").disabled).toBe(false);
@@ -282,5 +284,30 @@ describe("archived conversations settings", () => {
 		await click(container, "Delete Archived project");
 		await click(container.querySelector("dialog")!, "Delete conversation");
 		expect(onDeleteSession).toHaveBeenCalledWith(session);
+	});
+
+	it("filters loaded archived conversations by search and kind without extra RPC calls", async () => {
+		const { container, list } = await mount();
+		expect(container.querySelectorAll(".archived-conversation-row")).toHaveLength(2);
+
+		await click(container, "Subagent");
+		expect(container.querySelectorAll(".archived-conversation-row")).toHaveLength(1);
+		expect(container.textContent).toContain("Image researcher");
+
+		await click(container, "Main");
+		expect(container.querySelectorAll(".archived-conversation-row")).toHaveLength(1);
+		expect(container.textContent).toContain("Archived project");
+
+		await click(container, "All");
+		const search = container.querySelector<HTMLInputElement>('input[aria-label="Search archived conversations"]')!;
+		await act(async () => {
+			Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(search, "nonexistent");
+			search.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+		expect(container.querySelectorAll(".archived-conversation-row")).toHaveLength(0);
+		expect(container.textContent).toContain("No matching archived conversations");
+		await click(container, "Clear filters");
+		expect(container.querySelectorAll(".archived-conversation-row")).toHaveLength(2);
+		expect(list).toHaveBeenCalledTimes(1);
 	});
 });

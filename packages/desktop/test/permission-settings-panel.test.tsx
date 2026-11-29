@@ -185,7 +185,7 @@ async function renderPanel(api: MetisDesktopApi, props: PanelProps = {}) {
 async function openManager(container: ParentNode) {
 	await act(async () => button(container, "Manage remembered permissions")!.click());
 	await flush();
-	return container.querySelector<HTMLDialogElement>('dialog[aria-label="Remembered permissions"]')!;
+	return container.querySelector<HTMLElement>('[data-permissions-view="remembered"]')!;
 }
 
 beforeEach(async () => {
@@ -200,12 +200,15 @@ afterEach(() => {
 });
 
 describe("PermissionSettingsPanel", () => {
-	it("starts with the allowed commands heading and has no conversation context card", async () => {
+	it("orders execution environment before approvals and rules and has no conversation context card", async () => {
 		const listRememberedPermissionRules = vi.fn().mockResolvedValue(rememberedCatalog([]));
 		const api = clientStub({ listRememberedPermissionRules });
 		const { container, root } = await renderPanel(api);
 		const page = container.querySelector(".permission-settings-page")!;
-		expect(page.firstElementChild?.querySelector("h3")?.textContent).toBe("Allowed commands");
+		expect(page.children[0]?.classList.contains("permission-execution-environment")).toBe(true);
+		expect(page.children[1]?.classList.contains("permission-auto-approval")).toBe(true);
+		expect(page.children[2]?.querySelector("h3")?.textContent).toBe("Allowed commands");
+		expect(page.children[3]?.classList.contains("permission-remembered")).toBe(true);
 		expect(container.querySelector(".permission-settings-caption")).toBeNull();
 		expect(container.textContent).not.toContain("Current context");
 		expect(container.textContent).not.toContain("No current project");
@@ -250,11 +253,12 @@ describe("PermissionSettingsPanel", () => {
 		expect(container.textContent).not.toContain("Live sessions: 1");
 		const dialog = await openManager(container);
 		expect(dialog).not.toBeNull();
+		expect(container.querySelector("dialog")).toBeNull();
 		expect(button(dialog, "Project")?.textContent).toContain("All projects");
 		expect(dialog.querySelector("select")).toBeNull();
 		await act(async () => button(dialog, "Project")!.click());
 		expect(
-			[...dialog.querySelectorAll('[role="option"] .menu-select-option-copy > span')].map(
+			[...document.body.querySelectorAll('[role="option"] .menu-select-option-copy > span')].map(
 				(item) => item.textContent,
 			),
 		).toEqual(["Alpha", "Beta"]);
@@ -298,8 +302,10 @@ describe("PermissionSettingsPanel", () => {
 		await selectMenu(dialog, "Project", "All projects");
 		await flush();
 		const search = dialog.querySelector<HTMLInputElement>('input[aria-label="Search remembered permissions"]')!;
-		Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(search, "curl");
-		search.dispatchEvent(new Event("input", { bubbles: true }));
+		await act(async () => {
+			Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(search, "curl");
+			search.dispatchEvent(new Event("input", { bubbles: true }));
+		});
 		await flush();
 		expect(dialog.querySelectorAll(".remembered-rule-row")).toHaveLength(1);
 		expect(dialog.textContent).toContain("curl");
@@ -346,16 +352,26 @@ describe("PermissionSettingsPanel", () => {
 			focusRuleId: "alpha-session",
 			focusRuleScope: "session",
 		});
-		const dialog = container.querySelector<HTMLDialogElement>('dialog[aria-label="Remembered permissions"]')!;
-		expect(dialog).not.toBeNull();
-		expect(button(dialog, "Project")?.textContent).toContain("Alpha");
-		expect(button(dialog, "Scope")?.textContent).toContain("Session");
-		expect(dialog.querySelectorAll(".remembered-rule-row")).toHaveLength(1);
-		expect(dialog.textContent).toContain("npm test");
-		expect(dialog.textContent).not.toContain("git status");
-		expect(
-			dialog.querySelector('.remembered-rule-row[data-remembered-rule-id="alpha-session"]')?.className,
-		).toContain("is-focused");
+		const view = container.querySelector<HTMLElement>('[data-permissions-view="remembered"]')!;
+		expect(view).not.toBeNull();
+		expect(container.querySelector("dialog")).toBeNull();
+		expect(button(view, "Project")?.textContent).toContain("Alpha");
+		expect(button(view, "Scope")?.textContent).toContain("Session");
+		expect(view.querySelectorAll(".remembered-rule-row")).toHaveLength(1);
+		expect(view.textContent).toContain("npm test");
+		expect(view.textContent).not.toContain("git status");
+		expect(view.querySelector('.remembered-rule-row[data-remembered-rule-id="alpha-session"]')?.className).toContain(
+			"is-focused",
+		);
+
+		const outerEscape = vi.fn();
+		document.addEventListener("keydown", outerEscape);
+		await act(async () => {
+			document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+		});
+		expect(outerEscape).not.toHaveBeenCalled();
+		expect(container.querySelector('[data-permissions-view="overview"]')).not.toBeNull();
+		document.removeEventListener("keydown", outerEscape);
 		await act(async () => root.unmount());
 	});
 
@@ -511,8 +527,7 @@ describe("PermissionSettingsPanel", () => {
 		const api = clientStub();
 		const { container, root } = await renderPanel(api, { onOpenBrowserSettings });
 		const environment = container.querySelector(".permission-execution-environment")!;
-		const browserLink = environment.querySelector(".permission-browser-link")!;
-		expect(browserLink.textContent).toContain("Browser actions are managed by the browser confirmation flow.");
+		expect(environment.querySelector(".permission-browser-link-button")).not.toBeNull();
 		expect(environment.querySelector(".settings-card.permission-browser-card")).toBeNull();
 		await act(async () => button(container, "Manage browser settings")!.click());
 		expect(onOpenBrowserSettings).toHaveBeenCalledTimes(1);
@@ -522,7 +537,7 @@ describe("PermissionSettingsPanel", () => {
 	it("ignores a remembered focus that no longer exists", async () => {
 		const api = clientStub({ listRememberedPermissionRules: vi.fn().mockResolvedValue(catalogWithGrants()) });
 		const { container, root } = await renderPanel(api, { focusRuleId: "deleted-rule", focusRuleScope: "project" });
-		expect(container.querySelector('dialog[aria-label="Remembered permissions"]')).toBeNull();
+		expect(container.querySelector('[data-permissions-view="remembered"]')).toBeNull();
 		await act(async () => root.unmount());
 	});
 });

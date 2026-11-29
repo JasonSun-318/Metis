@@ -24,6 +24,7 @@ import {
 	reasoningRows,
 } from "./ModelReasoningEditor.tsx";
 import { ModelSettingsCard } from "./ModelSettingsCard.tsx";
+import { SettingsSecretInput } from "./SettingsPrimitives.tsx";
 import { FloatingSystemNotice, type SystemNoticeProps } from "./SystemNotice.tsx";
 
 const TIMEOUT_MIN = 1000;
@@ -592,6 +593,7 @@ export function ReviewerModelSettingsPanel({
 			{renderCard ? (
 				<>
 					<ModelSettingsCard
+						ariaHasPopup="dialog"
 						ariaLabel={t(hasSavedConfiguration ? "Edit approval model" : "Configure approval model")}
 						className="model-specialized-card reviewer-model-card"
 						title={t("Approval model")}
@@ -644,11 +646,6 @@ export function ReviewerModelSettingsPanel({
 							<header className="model-provider-editor-header">
 								<div>
 									<h2>{t("Approval model")}</h2>
-									<p>
-										{t(
-											"Choose how Auto-mode reviews reach a model. Testing and saving never execute the review samples.",
-										)}
-									</p>
 								</div>
 								<button
 									aria-label={t("Close")}
@@ -727,18 +724,20 @@ export function ReviewerModelSettingsPanel({
 													value={draft.modelId}
 												/>
 											</label>
-											<label className="model-api-key-field">
+											<label className="model-api-key-field" htmlFor={`${fieldId}-api-key`}>
 												<span>{t("API key")}</span>
-												<input
+												<SettingsSecretInput
 													autoComplete="off"
 													disabled={working}
-													onChange={(event) => setDraft({ ...draft, apiKey: event.target.value })}
+													hideLabel={t("Hide API key")}
+													id={`${fieldId}-api-key`}
+													onChange={(apiKey) => setDraft({ ...draft, apiKey })}
 													placeholder={
 														savedDedicated && saved.authConfigured !== false
 															? t("Enter a new key to replace the saved credential")
 															: "sk-…"
 													}
-													type="password"
+													showLabel={t("Show API key")}
 													value={draft.apiKey}
 												/>
 											</label>
@@ -849,12 +848,6 @@ export function ReviewerModelSettingsPanel({
 											/>
 										</label>
 									</div>
-									<p>
-										{t(
-											"The approval request uses this saved timeout and output budget. Output is capped at {{max}}.",
-											{ max: outputMaximum },
-										)}
-									</p>
 								</details>
 							</div>
 							<footer className="model-provider-editor-footer">

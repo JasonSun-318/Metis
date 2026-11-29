@@ -3,9 +3,9 @@ import { PatchDiff, type WorkerInitializationRenderOptions, WorkerPoolContextPro
 import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MetisDesktopApi } from "../../shared/desktop-api.ts";
-import { ArrowCounterClockwise, Database, Info } from "../icons.tsx";
+import { ArrowCounterClockwise, CaretRight, Database, Info } from "../icons.tsx";
 import { iconSize } from "../ui/icon-size.ts";
-import { MemoryDialog } from "./MemoryDialog.tsx";
+import { SettingsCard, SettingsSubViewHeader } from "./SettingsPrimitives.tsx";
 
 /** Ops that leave an undoable snapshot in the vault changelog. */
 const UNDOABLE_OPS = new Set(["create", "append", "replace", "str_replace", "rename", "delete"]);
@@ -62,35 +62,34 @@ type DiffState =
 	| { readonly kind: "error" }
 	| { readonly kind: "loaded"; readonly patch?: string };
 
-export function MemoryHistoryDialog({
+export function MemoryHistoryView({
 	api,
+	dreamBusy,
+	feedback,
 	history,
+	onBack,
+	onError: setError,
 	reloadHistory,
 	reloadNotes,
-	open,
-	onClose,
 	serverReady,
-	dreamBusy,
 	theme,
-	onError: setError,
-	feedback: dialogFeedback,
 }: {
 	readonly api: Pick<MetisDesktopApi, "undoMemoryChange" | "readMemoryHistory">;
+	readonly dreamBusy: "run" | "undo" | null;
+	readonly feedback: ReactNode;
 	readonly history: readonly MemoryChangelogEntryView[] | null;
+	readonly onBack: () => void;
+	readonly onError: (error: string | null) => void;
 	readonly reloadHistory: () => Promise<void>;
 	readonly reloadNotes: () => Promise<void>;
-	readonly open: boolean;
-	readonly onClose: () => void;
 	readonly serverReady: boolean;
-	readonly dreamBusy: "run" | "undo" | null;
 	readonly theme: "dark" | "light";
-	readonly onError: (error: string | null) => void;
-	readonly feedback: ReactNode;
 }) {
 	const { t } = useTranslation();
 	const [undoBusy, setUndoBusy] = useState<string | null>(null);
 	const [expandedChange, setExpandedChange] = useState<string | null>(null);
 	const [diffs, setDiffs] = useState<Record<string, DiffState>>({});
+
 	const undo = async (entry: MemoryChangelogEntryView) => {
 		setUndoBusy(entry.id);
 		setError(null);
@@ -132,103 +131,103 @@ export function MemoryHistoryDialog({
 	};
 
 	return (
-		<>
-			{open && (
-				<MemoryDialog
-					title={t("Recent changes")}
-					description={t("Review and undo")}
-					onClose={() => {
-						setExpandedChange(null);
-						onClose();
-					}}
-					busy={undoBusy !== null || dreamBusy !== null}
-				>
-					<div className="memory-history-content">
-						{history === null ? (
-							<output className="status-block memory-info-banner">
-								<Info aria-hidden="true" size={iconSize.lg} />
-								<span>{t("Loading…")}</span>
-							</output>
-						) : history.length === 0 ? (
-							<div className="memory-info-banner">
-								<Database aria-hidden="true" size={iconSize.lg} />
-								<span>{t("No memory changes yet.")}</span>
-							</div>
-						) : (
-							<ul className="memory-history-list">
-								{history.map((entry) => {
-									const undoable = UNDOABLE_OPS.has(entry.op) && entry.undoneBy === undefined;
-									const diff = diffs[entry.id];
-									return (
-										<li className="memory-history-row memory-history-row-expandable" key={entry.id}>
-											<div className="memory-history-main">
-												<button
-													aria-haspopup="dialog"
-													className="memory-note-open"
-													onClick={() => void toggleChangeDiff(entry)}
-													type="button"
-												>
-													<strong className="memory-history-target">{changeTarget(entry)}</strong>
-													<span className="memory-history-meta">
-														{changeSummary(entry, t)} · {changeTimestamp(entry)}
-													</span>
-												</button>
-												{undoable ? (
-													<button
-														aria-label={t("Undo memory change")}
-														className="settings-secondary-button memory-history-undo"
-														disabled={!serverReady || undoBusy !== null}
-														onClick={() => void undo(entry)}
-														type="button"
+		<div className="settings-page memory-page model-subview" data-memory-view="history" data-settings-layout="wide">
+			<SettingsSubViewHeader
+				backAriaLabel={t("Back to memory")}
+				backLabel={t("Memory")}
+				busy={undoBusy !== null || dreamBusy !== null}
+				onBack={onBack}
+				title={t("Recent changes")}
+				trailing={history ? <span className="settings-status-pill">{history.length}</span> : null}
+			/>
+
+			{feedback}
+
+			{history === null ? (
+				<output className="status-block memory-info-banner">
+					<Info aria-hidden="true" size={iconSize.lg} />
+					<span>{t("Loading…")}</span>
+				</output>
+			) : history.length === 0 ? (
+				<SettingsCard className="memory-empty-state">
+					<Database aria-hidden="true" size={iconSize.xl} />
+					<strong>{t("No memory changes yet.")}</strong>
+				</SettingsCard>
+			) : (
+				<SettingsCard>
+					<ul className="memory-history-list">
+						{history.map((entry) => {
+							const undoable = UNDOABLE_OPS.has(entry.op) && entry.undoneBy === undefined;
+							const diff = diffs[entry.id];
+							const expanded = expandedChange === entry.id;
+							return (
+								<li
+									className={`memory-history-row memory-history-row-expandable ${expanded ? "is-expanded" : ""}`}
+									data-expanded={expanded ? "true" : "false"}
+									key={entry.id}
+								>
+									<div className="memory-history-main">
+										<button
+											aria-expanded={expanded}
+											className="memory-note-open"
+											onClick={() => void toggleChangeDiff(entry)}
+											type="button"
+										>
+											<CaretRight aria-hidden="true" className="memory-history-caret" size={iconSize.md} />
+											<span className="memory-note-open-copy">
+												<strong className="memory-history-target">{changeTarget(entry)}</strong>
+												<span className="memory-history-meta">
+													{changeSummary(entry, t)} · {changeTimestamp(entry)}
+												</span>
+											</span>
+										</button>
+										{undoable ? (
+											<button
+												aria-label={t("Undo memory change")}
+												className="settings-secondary-button memory-history-undo"
+												disabled={!serverReady || undoBusy !== null}
+												onClick={() => void undo(entry)}
+												type="button"
+											>
+												<ArrowCounterClockwise aria-hidden="true" size={iconSize.md} />
+												{undoBusy === entry.id ? t("Undoing…") : t("Undo")}
+											</button>
+										) : null}
+									</div>
+									{expanded ? (
+										<div className="memory-history-diff-inline">
+											{diff === undefined || diff.kind === "loading" ? (
+												<p className="memory-history-meta">{t("Loading diff…")}</p>
+											) : diff.kind === "error" ? (
+												<p className="memory-history-meta" role="alert">
+													{t("Unable to load this change.")}
+												</p>
+											) : diff.patch === undefined ? (
+												<p className="memory-history-meta">
+													{t("No content changes remain for this entry.")}
+												</p>
+											) : (
+												<>
+													<p className="memory-history-meta">
+														{t("Before this change → current version")}
+													</p>
+													<WorkerPoolContextProvider
+														highlighterOptions={DIFF_HIGHLIGHTER[theme]}
+														key={theme}
+														poolOptions={DIFF_WORKER_POOL}
 													>
-														<ArrowCounterClockwise aria-hidden="true" size={iconSize.md} />
-														{undoBusy === entry.id ? t("Undoing…") : t("Undo")}
-													</button>
-												) : null}
-											</div>
-											{expandedChange === entry.id ? (
-												<MemoryDialog
-													title={t("Memory change")}
-													description={changeTarget(entry)}
-													onClose={() => setExpandedChange(null)}
-												>
-													<div className="memory-history-diff">
-														{diff === undefined || diff.kind === "loading" ? (
-															<p className="memory-history-meta">{t("Loading diff…")}</p>
-														) : diff.kind === "error" ? (
-															<p className="memory-history-meta" role="alert">
-																{t("Unable to load this change.")}
-															</p>
-														) : diff.patch === undefined ? (
-															<p className="memory-history-meta">
-																{t("No content changes remain for this entry.")}
-															</p>
-														) : (
-															<>
-																<p className="memory-history-meta">
-																	{t("Before this change → current version")}
-																</p>
-																<WorkerPoolContextProvider
-																	highlighterOptions={DIFF_HIGHLIGHTER[theme]}
-																	key={theme}
-																	poolOptions={DIFF_WORKER_POOL}
-																>
-																	<PatchDiff options={DIFF_OPTIONS} patch={diff.patch} />
-																</WorkerPoolContextProvider>
-															</>
-														)}
-													</div>
-												</MemoryDialog>
-											) : null}
-										</li>
-									);
-								})}
-							</ul>
-						)}
-					</div>
-					{dialogFeedback}
-				</MemoryDialog>
+														<PatchDiff options={DIFF_OPTIONS} patch={diff.patch} />
+													</WorkerPoolContextProvider>
+												</>
+											)}
+										</div>
+									) : null}
+								</li>
+							);
+						})}
+					</ul>
+				</SettingsCard>
 			)}
-		</>
+		</div>
 	);
 }

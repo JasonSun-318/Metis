@@ -2,7 +2,7 @@ import type { ClientResult, PermissionRuleView } from "@metis/app-protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MetisDesktopApi } from "../../shared/desktop-api.ts";
-import { DotsThree, MagnifyingGlass, Plus, Trash } from "../icons.tsx";
+import { DotsThree, Plus, Trash } from "../icons.tsx";
 import { useDelayedLoading } from "../settings-async.ts";
 import { iconSize } from "../ui/icon-size.ts";
 import { PermissionRuleDialog, type RestoreDefaultEntry, RestoreDefaultsDialog } from "./PermissionRuleDialog.tsx";
@@ -20,6 +20,7 @@ import {
 	ruleModesText,
 	userRuleCount,
 } from "./permission-rule-presentation.ts";
+import { SettingsSearchField } from "./SettingsPrimitives.tsx";
 import { FloatingSystemNotice } from "./SystemNotice.tsx";
 import { WorkspaceTabMenu, type WorkspaceTabMenuItem } from "./WorkspaceTabMenu.tsx";
 
@@ -237,14 +238,7 @@ export function AutoCommandAllowlistPanel({
 			}
 		>
 			<div className="settings-section-heading permission-rules-heading">
-				<div>
-					<h3>{t("Allowed commands")}</h3>
-					<p>
-						{t(
-							"Matching commands run automatically in Ask and Auto. Full mode ignores these rules; sensitive actions still need confirmation.",
-						)}
-					</p>
-				</div>
+				<h3>{t("Allowed commands")}</h3>
 				{view ? (
 					<span className="auto-command-allowlist-count">
 						{t("{{count}} enabled", { count: enabledRuleCount(commandRules) })}
@@ -287,16 +281,13 @@ export function AutoCommandAllowlistPanel({
 			{view ? (
 				<div className="settings-card permission-rules-card">
 					<div className="permission-rules-toolbar">
-						<div className="permission-rules-search">
-							<MagnifyingGlass aria-hidden="true" size={iconSize.lg} />
-							<input
-								aria-label={t("Search commands")}
-								onChange={(event) => setSearch(event.target.value)}
-								placeholder={t("Search commands and directories")}
-								type="search"
-								value={search}
-							/>
-						</div>
+						<SettingsSearchField
+							ariaLabel={t("Search commands")}
+							clearLabel={t("Clear search")}
+							onChange={setSearch}
+							placeholder={t("Search commands and directories")}
+							value={search}
+						/>
 						<button
 							className="settings-primary-button"
 							disabled={!serverReady || busy}
@@ -398,9 +389,6 @@ export function AutoCommandAllowlistPanel({
 							</ul>
 						)}
 					</div>
-					<p className="permission-rules-note">
-						{t("Sensitive and dangerous actions always need confirmation or stay blocked.")}
-					</p>
 				</div>
 			) : null}
 			<WorkspaceTabMenu

@@ -1,26 +1,12 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
+import { MenuSelect } from "./MenuSelect.tsx";
 import type { DreamSettingsDraft } from "./memory-dream-settings.ts";
 
 const fields = [
-	{
-		key: "minHours",
-		label: "Minimum interval (hours)",
-		max: 8760,
-		hint: "Wait at least this long between automatic runs. This is not a fixed schedule.",
-	},
-	{
-		key: "minSessions",
-		label: "Minimum eligible sessions",
-		max: 100000,
-		hint: "Wait for this many unprocessed conversations that allow learning and have been idle for at least two hours.",
-	},
-	{
-		key: "maxUnusedDays",
-		label: "Unused-note age (days)",
-		max: 3650,
-		hint: "Older unused notes may be removed during consolidation. This is not an automatic expiry date.",
-	},
+	{ key: "minHours", label: "Minimum interval (hours)", max: 8760 },
+	{ key: "minSessions", label: "Minimum eligible sessions", max: 100000 },
+	{ key: "maxUnusedDays", label: "Unused-note age (days)", max: 3650 },
 ] as const;
 
 /** Controlled Dream-parameter controls; load/save/notice stay in the parent panel. */
@@ -36,46 +22,35 @@ export function MemoryDreamSettings({
 	readonly onChange: (draft: DreamSettingsDraft) => void;
 }) {
 	const { t } = useTranslation();
-	const hintId = useId();
+	const fieldId = useId();
 	return (
-		<>
-			<label>
+		<div className="memory-dream-grid">
+			<label className="memory-dream-model-field" htmlFor={`${fieldId}-model`}>
 				<span>{t("Memory model")}</span>
-				<select
-					aria-label={t("Memory model")}
-					aria-describedby={`${hintId}-model`}
+				<MenuSelect
+					ariaLabel={t("Memory model")}
 					disabled={disabled}
-					onChange={(event) => onChange({ ...draft, modelKey: event.currentTarget.value })}
+					id={`${fieldId}-model`}
+					onChange={(modelKey) => onChange({ ...draft, modelKey })}
+					options={[{ value: "", label: t("Automatic (lowest input cost)") }, ...modelOptions]}
 					value={draft.modelKey}
-				>
-					<option value="">{t("Automatic (lowest input cost)")}</option>
-					{modelOptions.map((option) => (
-						<option key={option.value} value={option.value}>
-							{option.label}
-						</option>
-					))}
-				</select>
-				<small id={`${hintId}-model`}>
-					{t("Used only for consolidation. Automatic selects an available model by input price.")}
-				</small>
+				/>
 			</label>
 			{fields.map((field) => (
 				<label key={field.key}>
 					<span>{t(field.label)}</span>
 					<input
 						aria-label={t(field.label)}
-						aria-describedby={`${hintId}-${field.key}`}
 						disabled={disabled}
 						max={field.max}
 						min={1}
-						onChange={(event) => onChange({ ...draft, [field.key]: event.currentTarget.value })}
+						onChange={(event) => onChange({ ...draft, [field.key]: event.target.value })}
 						step={1}
 						type="number"
 						value={draft[field.key]}
 					/>
-					<small id={`${hintId}-${field.key}`}>{t(field.hint)}</small>
 				</label>
 			))}
-		</>
+		</div>
 	);
 }

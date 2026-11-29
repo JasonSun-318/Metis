@@ -40,7 +40,9 @@ function draftFrom(
 
 function draftDirty(draft: NoteDraft | null, saved: NoteDraft | null): boolean {
 	if (!draft) return false;
-	if (!saved) return true;
+	if (!saved) {
+		return Boolean(draft.slug.trim() || draft.name.trim() || draft.description.trim() || draft.body.trim());
+	}
 	return (
 		draft.slug !== saved.slug ||
 		draft.name !== saved.name ||

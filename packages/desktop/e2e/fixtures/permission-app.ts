@@ -431,7 +431,7 @@ export async function launchPermissionApp(options: LaunchPermissionAppOptions): 
 			}
 		},
 		async closeSettings() {
-			await page!.getByRole("button", { name: "Back to app", exact: true }).click();
+			await page!.getByRole("button", { name: "Close settings", exact: true }).click();
 			await expect(page!.getByRole("dialog", { name: "Settings", exact: true })).toHaveCount(0);
 		},
 		async chooseApprovalOption(label: string) {

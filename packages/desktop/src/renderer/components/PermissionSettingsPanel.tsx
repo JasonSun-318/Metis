@@ -10,18 +10,19 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MetisDesktopApi } from "../../shared/desktop-api.ts";
 import type { DesktopUpdateControls } from "../hooks/use-desktop-update.ts";
-import { Browser, Info } from "../icons.tsx";
+import { Browser, ShieldCheck } from "../icons.tsx";
 import { cachedSettingsView, rememberSettingsView, useDelayedLoading } from "../settings-async.ts";
 import { iconSize } from "../ui/icon-size.ts";
 import { AutoCommandAllowlistPanel } from "./AutoCommandAllowlistPanel.tsx";
 import {
 	type RememberedFocus,
 	type RememberedGroup,
-	RememberedPermissionsDialog,
+	RememberedPermissionsView,
 	type RememberedRule,
-} from "./RememberedPermissionsDialog.tsx";
+} from "./RememberedPermissionsView.tsx";
 import { ReviewerModelSettingsPanel } from "./ReviewerModelSettingsPanel.tsx";
 import { SandboxEnvironmentCard } from "./SandboxEnvironmentCard.tsx";
+import { SettingsCard, SettingsNavRow, SettingsSection, useResetSettingsScroll } from "./SettingsPrimitives.tsx";
 
 type Catalog = ClientResult<"permission/rules/catalog">;
 
@@ -121,6 +122,9 @@ export function PermissionSettingsPanel({
 	const [revokeBusy, setRevokeBusy] = useState<string | null>(null);
 	const [revokeError, setRevokeError] = useState<string | null>(null);
 	const appliedFocusRef = useRef<string | null>(null);
+	const rootRef = useRef<HTMLDivElement>(null);
+
+	useResetSettingsScroll(rootRef, managerOpen);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies(autoLoadRequest): Retry explicitly reloads Auto settings.
 	useEffect(() => {
@@ -269,190 +273,15 @@ export function PermissionSettingsPanel({
 	const dialogError = revokeError ?? catalogError;
 
 	return (
-		<div className="settings-page permission-settings-page">
-			<AutoCommandAllowlistPanel api={api} embedded focusRuleId={focusRuleId} serverReady={serverReady} />
-
-			<section className="settings-section permission-auto-approval">
-				<div className="settings-section-heading">
-					<div>
-						<h3>{t("Auto model approvals")}</h3>
-						<p>{t("Use the approval model for actions that no enabled rule matches.")}</p>
-					</div>
-				</div>
-				{!autoView && !autoError && showAutoLoading ? (
-					<output aria-label={t("Loading permission settings")} className="status-block settings-loading" />
-				) : null}
-				{autoError ? (
-					<>
-						<p className="settings-inline-error" role="alert">
-							{autoError}
-						</p>
-						<button
-							className="settings-secondary-button"
-							disabled={!serverReady}
-							onClick={() => {
-								setAutoError(null);
-								setAutoLoadRequest((request) => request + 1);
-							}}
-							type="button"
-						>
-							{t("Retry")}
-						</button>
-					</>
-				) : null}
-				{autoView ? (
-					<article className="settings-card permission-approval-card">
-						<div className="permission-approval-header">
-							<label className="auto-command-allowlist-toggle permission-approval-toggle">
-								<input
-									aria-label={t("Use the approval model in Auto mode")}
-									checked={reviewerEnabled}
-									disabled={switchSaving}
-									onChange={() => void toggleReviewer()}
-									type="checkbox"
-								/>
-								<span aria-hidden="true" className="auto-command-allowlist-toggle-track" />
-								<span className="auto-command-allowlist-toggle-text">
-									{t("Use the approval model in Auto mode")}
-								</span>
-							</label>
-							<button
-								className="settings-secondary-button"
-								disabled={!serverReady || !modelSettings}
-								onClick={() => setReviewerOpen(true)}
-								type="button"
-							>
-								{reviewerSummary.tone === "ok" ? t("Edit approval model") : t("Configure approval model")}
-							</button>
-						</div>
-						<p className={`permission-approval-summary ${reviewerSummary.tone}`}>{reviewerSummary.text}</p>
-						{reviewerSummary.tone === "unset" ? (
-							<p className="permission-approval-summary unset">
-								{t("Pending Auto actions will be confirmed by you.")}
-							</p>
-						) : null}
-						<p className="permission-approval-boundary">
-							{t(
-								"Ordinary writes, network access, and complex commands can be reviewed automatically. Sensitive or destructive actions still need your approval.",
-							)}
-						</p>
-						{modelError ? (
-							<>
-								<p className="settings-inline-error" role="alert">
-									{modelError}
-								</p>
-								<button
-									className="settings-secondary-button"
-									disabled={!serverReady}
-									onClick={() => {
-										setModelError(null);
-										setModelLoadRequest((request) => request + 1);
-									}}
-									type="button"
-								>
-									{t("Retry")}
-								</button>
-							</>
-						) : null}
-						{modelSettings ? (
-							<ReviewerModelSettingsPanel
-								api={api}
-								busy={switchSaving}
-								onOpenChange={setReviewerOpen}
-								onRequestClose={() => setReviewerOpen(false)}
-								onSaved={setModelSettings}
-								open={reviewerOpen}
-								renderCard={false}
-								serverReady={serverReady}
-								settings={modelSettings}
-							/>
-						) : null}
-					</article>
-				) : null}
-			</section>
-
-			<section className="settings-section permission-execution-environment">
-				<SandboxEnvironmentCard api={api} desktopUpdate={desktopUpdate} serverReady={serverReady} />
-				<div className="permission-browser-link">
-					<Info aria-hidden="true" size={iconSize.lg} />
-					<span>{t("Browser actions are managed by the browser confirmation flow.")}</span>
-					{onOpenBrowserSettings ? (
-						<button className="permission-browser-link-button" onClick={onOpenBrowserSettings} type="button">
-							<Browser aria-hidden="true" size={iconSize.md} />
-							{t("Manage browser settings")}
-						</button>
-					) : null}
-				</div>
-			</section>
-
-			<section className="settings-section permission-remembered">
-				<div className="settings-section-heading">
-					<div>
-						<h3>{t("Remembered permissions")}</h3>
-						<p>
-							{t(
-								"Exact allow and deny grants from your approvals, grouped by their original project or live session.",
-							)}
-						</p>
-					</div>
-				</div>
-				{!catalog && !catalogError && showCatalogLoading ? (
-					<output aria-label={t("Loading remembered permissions")} className="status-block settings-loading" />
-				) : null}
-				{catalogError && !catalog ? (
-					<>
-						<p className="settings-inline-error" role="alert">
-							{catalogError}
-						</p>
-						<button
-							className="settings-secondary-button"
-							disabled={!serverReady}
-							onClick={() => {
-								setCatalogError(null);
-								setCatalogRequest((request) => request + 1);
-							}}
-							type="button"
-						>
-							{t("Retry")}
-						</button>
-					</>
-				) : null}
-				{catalog ? (
-					<article className="settings-card permission-remembered-summary">
-						<div className="permission-remembered-row">
-							<span className="permission-remembered-total">
-								{t("Remembered: {{count}}", { count: rememberedTotal })}
-							</span>
-							<button
-								className="settings-secondary-button"
-								disabled={!serverReady}
-								onClick={() => {
-									setRevokeError(null);
-									setManagerFocus(null);
-									setManagerOpen(true);
-								}}
-								type="button"
-							>
-								{t("Manage remembered permissions")}
-							</button>
-						</div>
-						{catalogError ? (
-							<p className="settings-inline-error" role="alert">
-								{catalogError}
-							</p>
-						) : null}
-					</article>
-				) : null}
-			</section>
-
+		<div className="permission-settings-root" ref={rootRef}>
 			{managerOpen && catalog ? (
-				<RememberedPermissionsDialog
+				<RememberedPermissionsView
 					busyRuleId={revokeBusy}
 					error={dialogError}
 					focus={managerFocus ?? undefined}
 					groups={catalog.groups}
 					loading={false}
-					onClose={() => {
+					onBack={() => {
 						if (revokeBusy === null) setManagerOpen(false);
 					}}
 					onRetry={() => {
@@ -462,7 +291,184 @@ export function PermissionSettingsPanel({
 					}}
 					onRevoke={(group, rule) => void revokeRule(group, rule)}
 				/>
-			) : null}
+			) : (
+				<div
+					className="settings-page permission-settings-page"
+					data-permissions-view="overview"
+					data-settings-layout="form"
+				>
+					<section
+						className="settings-section permission-execution-environment"
+						data-section-id="execution-environment"
+					>
+						<SandboxEnvironmentCard api={api} desktopUpdate={desktopUpdate} serverReady={serverReady} />
+						{onOpenBrowserSettings ? (
+							<div className="permission-execution-bar">
+								<button
+									className="permission-browser-link-button"
+									onClick={onOpenBrowserSettings}
+									type="button"
+								>
+									<Browser aria-hidden="true" size={iconSize.md} />
+									{t("Manage browser settings")}
+								</button>
+							</div>
+						) : null}
+					</section>
+
+					<SettingsSection
+						className="permission-auto-approval"
+						id="auto-approval"
+						title={t("Auto model approvals")}
+					>
+						{!autoView && !autoError && showAutoLoading ? (
+							<output aria-label={t("Loading permission settings")} className="status-block settings-loading" />
+						) : null}
+						{autoError ? (
+							<>
+								<p className="settings-inline-error" role="alert">
+									{autoError}
+								</p>
+								<button
+									className="settings-secondary-button"
+									disabled={!serverReady}
+									onClick={() => {
+										setAutoError(null);
+										setAutoLoadRequest((request) => request + 1);
+									}}
+									type="button"
+								>
+									{t("Retry")}
+								</button>
+							</>
+						) : null}
+						{autoView ? (
+							<SettingsCard className="permission-approval-card">
+								<div className="permission-approval-inline" data-setting-id="auto-approval-model">
+									<div className="permission-approval-inline-copy">
+										<label className="auto-command-allowlist-toggle permission-approval-toggle">
+											<input
+												aria-label={t("Use the approval model in Auto mode")}
+												checked={reviewerEnabled}
+												disabled={switchSaving}
+												onChange={() => void toggleReviewer()}
+												type="checkbox"
+											/>
+											<span aria-hidden="true" className="auto-command-allowlist-toggle-track" />
+											<span className="auto-command-allowlist-toggle-text">
+												{t("Use the approval model in Auto mode")}
+											</span>
+										</label>
+										<span
+											className={`settings-status-pill permission-approval-summary ${reviewerSummary.tone}`}
+										>
+											{reviewerSummary.text}
+										</span>
+									</div>
+									<div className="permission-approval-inline-controls">
+										<button
+											className="settings-secondary-button"
+											disabled={!serverReady || !modelSettings}
+											onClick={() => setReviewerOpen(true)}
+											type="button"
+										>
+											{reviewerSummary.tone === "ok"
+												? t("Edit approval model")
+												: t("Configure approval model")}
+										</button>
+									</div>
+								</div>
+								{modelError ? (
+									<>
+										<p className="settings-inline-error" role="alert">
+											{modelError}
+										</p>
+										<button
+											className="settings-secondary-button"
+											disabled={!serverReady}
+											onClick={() => {
+												setModelError(null);
+												setModelLoadRequest((request) => request + 1);
+											}}
+											type="button"
+										>
+											{t("Retry")}
+										</button>
+									</>
+								) : null}
+								{modelSettings ? (
+									<ReviewerModelSettingsPanel
+										api={api}
+										busy={switchSaving}
+										onOpenChange={setReviewerOpen}
+										onRequestClose={() => setReviewerOpen(false)}
+										onSaved={setModelSettings}
+										open={reviewerOpen}
+										renderCard={false}
+										serverReady={serverReady}
+										settings={modelSettings}
+									/>
+								) : null}
+							</SettingsCard>
+						) : null}
+					</SettingsSection>
+
+					<AutoCommandAllowlistPanel api={api} embedded focusRuleId={focusRuleId} serverReady={serverReady} />
+
+					<SettingsSection
+						className="permission-remembered"
+						id="remembered-permissions"
+						title={t("Remembered permissions")}
+					>
+						{!catalog && !catalogError && showCatalogLoading ? (
+							<output
+								aria-label={t("Loading remembered permissions")}
+								className="status-block settings-loading"
+							/>
+						) : null}
+						{catalogError && !catalog ? (
+							<>
+								<p className="settings-inline-error" role="alert">
+									{catalogError}
+								</p>
+								<button
+									className="settings-secondary-button"
+									disabled={!serverReady}
+									onClick={() => {
+										setCatalogError(null);
+										setCatalogRequest((request) => request + 1);
+									}}
+									type="button"
+								>
+									{t("Retry")}
+								</button>
+							</>
+						) : null}
+						{catalog ? (
+							<SettingsCard>
+								<SettingsNavRow
+									ariaLabel={t("Manage remembered permissions")}
+									disabled={!serverReady}
+									icon={<ShieldCheck size={iconSize.lg} />}
+									id="remembered-permissions"
+									meta={t("Remembered: {{count}}", { count: rememberedTotal })}
+									onClick={() => {
+										setRevokeError(null);
+										setManagerFocus(null);
+										setManagerOpen(true);
+									}}
+									title={t("Remembered permissions")}
+								/>
+								{catalogError ? (
+									<p className="settings-inline-error" role="alert">
+										{catalogError}
+									</p>
+								) : null}
+							</SettingsCard>
+						) : null}
+					</SettingsSection>
+				</div>
+			)}
 		</div>
 	);
 }

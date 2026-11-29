@@ -6,6 +6,7 @@ import { Eye, EyeSlash, XCircle } from "../icons.tsx";
 import { cachedSettingsView, rememberSettingsView, useDelayedLoading } from "../settings-async.ts";
 import { iconSize } from "../ui/icon-size.ts";
 import { MenuSelect } from "./MenuSelect.tsx";
+import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "./SettingsPrimitives.tsx";
 import { FloatingSystemNotice } from "./SystemNotice.tsx";
 
 const WEB_SEARCH_VIEW_CACHE_KEY = "webSearch";
@@ -31,7 +32,6 @@ export function WebSearchSettingsPanel({
 	const { t } = useTranslation();
 	const cachedSettings = cachedSettingsView<WebSearchSettingsView>(api, WEB_SEARCH_VIEW_CACHE_KEY);
 	const [settings, setSettings] = useState<WebSearchSettingsView | null>(cachedSettings ?? null);
-	const [savedSettings, setSavedSettings] = useState<WebSearchSettingsView | null>(cachedSettings ?? null);
 	const [apiKey, setApiKey] = useState("");
 	const [revealedCredential, setRevealedCredential] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -42,7 +42,7 @@ export function WebSearchSettingsPanel({
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies(request): Retry explicitly reloads web search settings.
 	useEffect(() => {
-		if (!serverReady) {
+		if (!serverReady || typeof api.getWebSearchSettings !== "function") {
 			setRevealedCredential(null);
 			return;
 		}
@@ -53,7 +53,6 @@ export function WebSearchSettingsPanel({
 				if (current) {
 					rememberSettingsView(api, WEB_SEARCH_VIEW_CACHE_KEY, result);
 					setSettings(result);
-					setSavedSettings(result);
 					setApiKey("");
 					setRevealedCredential(null);
 				}
@@ -73,16 +72,12 @@ export function WebSearchSettingsPanel({
 		return () => clearTimeout(timer);
 	}, [notice]);
 
-	const dirty = Boolean(
-		savedSettings &&
-			(settings?.enabled !== savedSettings.enabled ||
-				settings?.provider !== savedSettings.provider ||
-				apiKey.length > 0),
-	);
+	const dirty = apiKey.length > 0;
 	useEffect(() => {
 		onDirtyChange?.(dirty);
 	}, [dirty, onDirtyChange]);
 	useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
+
 	const showLoadingPlaceholder = useDelayedLoading(settings === null);
 	if (!settings) {
 		if (!error) {
@@ -90,11 +85,12 @@ export function WebSearchSettingsPanel({
 			return <output aria-label={t("Search settings")} className="status-block settings-loading" />;
 		}
 		return (
-			<section className="settings-section personalization-section web-search-section">
-				<header className="settings-section-heading">
-					<h3>{t("Search engine")}</h3>
-				</header>
-				<div className="settings-card web-search-card">
+			<SettingsSection
+				className="personalization-section web-search-section"
+				id="web-search"
+				title={t("Search engine")}
+			>
+				<SettingsCard className="web-search-card">
 					<div className="web-search-load-error settings-inline-error" role="alert">
 						<p>{error}</p>
 						<button
@@ -109,25 +105,52 @@ export function WebSearchSettingsPanel({
 							{t("Retry")}
 						</button>
 					</div>
-				</div>
-			</section>
+				</SettingsCard>
+			</SettingsSection>
 		);
 	}
 
-	const save = async (credentialAction: "set" | "keep" | "remove") => {
-		if (!settings) return;
+	const persist = async (
+		patch: { readonly enabled?: boolean; readonly provider?: WebSearchProvider },
+		credentialAction: "set" | "keep" | "remove",
+	) => {
+		if (!serverReady || busy) return;
 		if (credentialAction === "set" && !apiKey.trim()) {
 			setError(t("Enter an API key to save."));
 			return;
 		}
-		setRevealedCredential(null);
+		const previous = settings;
+		const nextEnabled = patch.enabled ?? settings.enabled;
+		const nextProvider = patch.provider ?? settings.provider;
+		const providerChanged = patch.provider !== undefined && patch.provider !== settings.provider;
+		const optimisticAuthConfigured = providerChanged
+			? (settings.configuredProviders?.includes(nextProvider) ?? false)
+			: settings.authConfigured;
+
+		setSettings({
+			...settings,
+			enabled: nextEnabled,
+			provider: nextProvider,
+			...(providerChanged
+				? {
+						authConfigured: optimisticAuthConfigured,
+						authSource: optimisticAuthConfigured ? ("stored" as const) : undefined,
+					}
+				: {}),
+		});
+		if (providerChanged) {
+			setApiKey("");
+			setRevealedCredential(null);
+		} else {
+			setRevealedCredential(null);
+		}
 		setBusy(true);
 		setError(null);
 		setNotice(null);
 		try {
 			const next = await api.updateWebSearchSettings({
-				enabled: settings.enabled,
-				provider: settings.provider,
+				enabled: nextEnabled,
+				provider: nextProvider,
 				credential:
 					credentialAction === "set"
 						? { action: "set", value: apiKey.trim() }
@@ -135,42 +158,21 @@ export function WebSearchSettingsPanel({
 							? { action: "remove" }
 							: { action: "keep" },
 			});
+			rememberSettingsView(api, WEB_SEARCH_VIEW_CACHE_KEY, next);
 			setSettings(next);
-			setSavedSettings(next);
-			setApiKey("");
+			if (credentialAction !== "keep" || providerChanged) setApiKey("");
 			setRevealedCredential(null);
 			setNotice(credentialAction === "remove" ? t("Credentials cleared") : t("Saved"));
 		} catch (cause) {
+			setSettings(previous);
 			setError(cause instanceof Error ? cause.message : t("Couldn’t save search settings."));
 		} finally {
 			setBusy(false);
 		}
 	};
 
-	const update = (patch: Partial<Pick<WebSearchSettingsView, "enabled" | "provider">>) => {
-		const providerChanged = patch.provider !== undefined && patch.provider !== settings?.provider;
-		setSettings((current) => {
-			if (!current) return current;
-			const provider = patch.provider ?? current.provider;
-			const authConfigured = current.configuredProviders?.includes(provider) ?? false;
-			return {
-				...current,
-				...patch,
-				...(providerChanged
-					? { authConfigured, authSource: authConfigured ? ("stored" as const) : undefined }
-					: {}),
-			};
-		});
-		if (providerChanged) {
-			setApiKey("");
-			setRevealedCredential(null);
-		}
-		setNotice(null);
-		setError(null);
-	};
-
 	const toggleCredentialVisibility = async () => {
-		if (!settings?.authConfigured || apiKey) return;
+		if (!settings.authConfigured || apiKey) return;
 		if (revealedCredential !== null) {
 			setRevealedCredential(null);
 			return;
@@ -203,129 +205,137 @@ export function WebSearchSettingsPanel({
 		}
 	};
 
+	const showDetails = Boolean(settings.enabled || settings.authConfigured || dirty || error !== null);
+
 	return (
-		<section className="settings-section personalization-section web-search-section">
-			<header className="settings-section-heading">
-				<h3>{t("Search engine")}</h3>
-			</header>
-			<div className="settings-card web-search-card">
-				<div className="general-setting-row">
-					<div className="general-setting-copy">
-						<span>{t("Enable web search")}</span>
-						<p>{t("Allow Metis to search the web when a task needs current information.")}</p>
-					</div>
-					<div className="general-setting-control">
-						<label className="web-search-toggle">
-							<span className="sr-only">{t("Enable web search")}</span>
-							<input
-								aria-label={t("Enable web search")}
-								checked={settings?.enabled ?? false}
-								disabled={!serverReady || busy}
-								onChange={(event) => update({ enabled: event.target.checked })}
-								aria-checked={settings?.enabled ?? false}
-								role="switch"
-								type="checkbox"
-							/>
-							<span aria-hidden="true" className="web-search-toggle-track" />
-						</label>
-					</div>
-				</div>
-
-				<div className="general-setting-row">
-					<div className="general-setting-copy">
-						<span>{t("Provider")}</span>
-						<p>{t("Choose the service used for web searches.")}</p>
-					</div>
-					<div className="general-setting-control">
-						<MenuSelect
-							ariaLabel={t("Search provider")}
-							className="web-search-provider-select"
+		<SettingsSection
+			className="personalization-section web-search-section"
+			id="web-search"
+			title={t("Search engine")}
+		>
+			<SettingsCard className="web-search-card">
+				<SettingsRow
+					control={
+						<SettingsSwitch
+							checked={settings.enabled}
 							disabled={!serverReady || busy}
-							menuAlign="end"
-							onChange={(provider) => update({ provider })}
-							options={PROVIDERS.map((option) => ({ value: option.value, label: option.label }))}
-							value={settings?.provider ?? "brave"}
+							id="web-search-enabled"
+							label={t("Enable web search")}
+							onChange={(enabled) => void persist({ enabled }, "keep")}
 						/>
+					}
+					id="web-search-enabled"
+					label={t("Enable web search")}
+				/>
+
+				<div className="settings-disclosure" data-open={showDetails ? "true" : "false"}>
+					<div className="settings-disclosure-inner">
+						<SettingsRow
+							control={
+								<MenuSelect
+									ariaLabel={t("Search provider")}
+									className="web-search-provider-select"
+									disabled={!serverReady || busy}
+									menuAlign="end"
+									onChange={(provider) => {
+										if (provider !== settings.provider) void persist({ provider }, "keep");
+									}}
+									options={PROVIDERS.map((option) => ({ value: option.value, label: option.label }))}
+									value={settings.provider}
+								/>
+							}
+							id="web-search-provider"
+							label={t("Provider")}
+						/>
+
+						<SettingsRow
+							className="web-search-api-row"
+							control={
+								<>
+									<label className="sr-only" htmlFor="web-search-api-key">
+										{t("API key")}
+									</label>
+									<div className="web-search-api-key-field">
+										<input
+											autoComplete="off"
+											disabled={!serverReady || busy || revealBusy}
+											id="web-search-api-key"
+											onChange={(event) => {
+												setApiKey(event.target.value);
+												setRevealedCredential(null);
+												setNotice(null);
+												setError(null);
+											}}
+											placeholder={settings.authConfigured ? "••••••••••••••••••••••••••••••••" : "sk-…"}
+											type={revealedCredential === null ? "password" : "text"}
+											value={apiKey || revealedCredential || ""}
+										/>
+										{settings.authConfigured && !apiKey ? (
+											<button
+												aria-label={t(revealedCredential === null ? "Show API key" : "Hide API key")}
+												className="web-search-api-key-reveal"
+												disabled={!serverReady || busy || revealBusy}
+												onClick={() => void toggleCredentialVisibility()}
+												type="button"
+											>
+												{revealedCredential === null ? (
+													<Eye aria-hidden="true" size={iconSize.lg} />
+												) : (
+													<EyeSlash aria-hidden="true" size={iconSize.lg} />
+												)}
+											</button>
+										) : null}
+									</div>
+								</>
+							}
+							controlClassName="web-search-api-key"
+							id="web-search-api-key"
+							label={
+								<>
+									{t("API key")}
+									{settings.authConfigured ? (
+										<span className="settings-status-pill ok">{t("Configured")}</span>
+									) : null}
+								</>
+							}
+						/>
+
+						{settings.authConfigured || dirty ? (
+							<div className="settings-form-actions web-search-actions">
+								{dirty ? <output className="settings-unsaved-label">{t("Unsaved changes")}</output> : null}
+								{settings.authConfigured ? (
+									<button
+										className="settings-danger-button"
+										disabled={!serverReady || busy}
+										onClick={() => void persist({}, "remove")}
+										type="button"
+									>
+										{t("Clear credentials")}
+									</button>
+								) : null}
+								{dirty ? (
+									<button
+										className="settings-primary-button"
+										disabled={!serverReady || busy}
+										onClick={() => void persist({}, "set")}
+										type="button"
+									>
+										{busy ? t("Saving…") : t("Save")}
+									</button>
+								) : null}
+							</div>
+						) : null}
+
+						{error ? (
+							<p className="settings-action-message error web-search-message" role="alert">
+								<XCircle aria-hidden="true" size={iconSize.lg} />
+								{error}
+							</p>
+						) : null}
 					</div>
 				</div>
-
-				<div className="general-setting-row web-search-api-row">
-					<div className="general-setting-copy">
-						<span>{t("API key")}</span>
-						<p>
-							{settings?.authConfigured
-								? t("Credential is stored locally by Metis.")
-								: t("API keys are stored locally on this device.")}
-						</p>
-					</div>
-					<div className="general-setting-control web-search-api-key">
-						<label className="sr-only" htmlFor="web-search-api-key">
-							{t("API key")}
-						</label>
-						<div className="web-search-api-key-field">
-							<input
-								autoComplete="off"
-								disabled={!serverReady || busy || revealBusy}
-								id="web-search-api-key"
-								onChange={(event) => {
-									setApiKey(event.target.value);
-									setRevealedCredential(null);
-									setNotice(null);
-									setError(null);
-								}}
-								placeholder={settings?.authConfigured ? "••••••••••••••••••••••••••••••••" : "sk-…"}
-								type={revealedCredential === null ? "password" : "text"}
-								value={apiKey || revealedCredential || ""}
-							/>
-							{settings?.authConfigured && !apiKey ? (
-								<button
-									aria-label={t(revealedCredential === null ? "Show API key" : "Hide API key")}
-									className="web-search-api-key-reveal"
-									disabled={!serverReady || busy || revealBusy}
-									onClick={() => void toggleCredentialVisibility()}
-									type="button"
-								>
-									{revealedCredential === null ? (
-										<Eye aria-hidden="true" size={iconSize.lg} />
-									) : (
-										<EyeSlash aria-hidden="true" size={iconSize.lg} />
-									)}
-								</button>
-							) : null}
-						</div>
-					</div>
-				</div>
-
-				<div className="settings-form-actions web-search-actions">
-					{dirty && <output className="settings-unsaved-label">{t("Unsaved changes")}</output>}
-					{settings?.authConfigured ? (
-						<button
-							className="settings-danger-button"
-							disabled={busy}
-							onClick={() => void save("remove")}
-							type="button"
-						>
-							{t("Clear credentials")}
-						</button>
-					) : null}
-					<button
-						className="settings-primary-button"
-						disabled={!serverReady || busy}
-						onClick={() => void save(apiKey.trim() ? "set" : "keep")}
-						type="button"
-					>
-						{busy ? t("Saving…") : t("Save")}
-					</button>
-				</div>
-
-				{error ? (
-					<p className="settings-action-message error web-search-message" role="alert">
-						<XCircle aria-hidden="true" size={iconSize.lg} />
-						{error}
-					</p>
-				) : null}
-			</div>
+			</SettingsCard>
 			{notice ? <FloatingSystemNotice title={notice} tone="success" /> : null}
-		</section>
+		</SettingsSection>
 	);
 }

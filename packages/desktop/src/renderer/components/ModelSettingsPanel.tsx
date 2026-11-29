@@ -2,13 +2,13 @@ import type { ModelSettingsProviderView, ModelSettingsView, ThinkingSelectionVie
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MetisDesktopApi } from "../../shared/desktop-api.ts";
-import { CaretLeft, CaretRight, MagnifyingGlass, Plus, X, XCircle } from "../icons.tsx";
+import { Plus, XCircle } from "../icons.tsx";
 import { cachedSettingsView, rememberSettingsView } from "../settings-async.ts";
 import { iconSize } from "../ui/icon-size.ts";
-import { BuiltinProviderEditor } from "./BuiltinProviderEditor.tsx";
-import { CustomProviderEditor } from "./CustomProviderEditor.tsx";
-import { trapDialogTab } from "./dialog-focus.ts";
+import { BuiltinProviderView } from "./BuiltinProviderView.tsx";
+import { CustomProviderView } from "./CustomProviderView.tsx";
 import { ImageGenerationSettingsPanel } from "./ImageGenerationSettingsPanel.tsx";
+import { MenuSelect } from "./MenuSelect.tsx";
 import type { DiscoveredModel } from "./ModelDiscovery.tsx";
 import { reasoningError, reasoningMutation } from "./ModelReasoningEditor.tsx";
 import { ModelSettingsCard } from "./ModelSettingsCard.tsx";
@@ -19,21 +19,48 @@ import {
 	customProviderDraft,
 	DEFAULT_CONTEXT_WINDOW,
 	DEFAULT_MAX_OUTPUT_TOKENS,
-	draftThinkingLevels,
-	type EditorBaseline,
+	isCustomProviderDirty,
 	newCustomModelDraft,
-	PROVIDER_CATALOG_PAGE_SIZE,
-	PROVIDER_SECTIONS,
 	type ProviderDraft,
-	type ProviderSection,
 	providerDraft,
 	THINKING_LEVELS,
 	thinkingLevelLabel,
 } from "./model-provider-draft.ts";
+import { ProviderCatalogView } from "./ProviderCatalogView.tsx";
 import { ReviewerModelSettingsPanel } from "./ReviewerModelSettingsPanel.tsx";
+import {
+	SettingsCard,
+	SettingsDiscardDialog,
+	SettingsRow,
+	SettingsSearchField,
+	SettingsSection,
+	SettingsSwitch,
+	useSubViewEscape,
+} from "./SettingsPrimitives.tsx";
 import { FloatingSystemNotice, type SystemNoticeProps } from "./SystemNotice.tsx";
 
 const MODEL_SETTINGS_CACHE_KEY = "model";
+
+type ModelSubView = "overview" | "catalog" | "builtin" | "custom";
+type ReturnFocusTarget = { readonly kind: "add-provider" } | { readonly kind: "provider"; readonly provider: string };
+
+function formatProviderSubtitle(
+	provider: ModelSettingsProviderView,
+	isDefault: boolean,
+	t: (key: string, options?: Record<string, unknown>) => string,
+): string {
+	const countText = t("{{count}} models", { count: provider.models.length });
+	const kindText = provider.builtin ? t("Built-in") : t("Custom");
+	if (!provider.builtin && provider.models.length > 0) {
+		const preview = provider.models
+			.slice(0, 2)
+			.map((model) => model.name || model.modelId)
+			.join(", ");
+		const more = provider.models.length > 2 ? ` +${provider.models.length - 2}` : "";
+		return `${preview}${more} · ${kindText}${isDefault ? ` · ${t("Current default")}` : ""}`;
+	}
+	return `${countText} · ${kindText}${isDefault ? ` · ${t("Current default")}` : ""}`;
+}
 
 export function ModelSettingsPanel({
 	api,
@@ -57,19 +84,19 @@ export function ModelSettingsPanel({
 }) {
 	const { t } = useTranslation();
 	const fieldId = useId();
-	const [catalogOpen, setCatalogOpen] = useState(false);
-	const [providerSection, setProviderSection] = useState<ProviderSection>("connection");
-	const [connectionTestModelId, setConnectionTestModelId] = useState("");
-	const [expandedModelKey, setExpandedModelKey] = useState<string | null>(null);
-	const [connectionNotice, setConnectionNotice] = useState<SystemNoticeProps | null>(null);
-	const [catalogQuery, setCatalogQuery] = useState("");
-	const [catalogPage, setCatalogPage] = useState(1);
+	const rootRef = useRef<HTMLDivElement>(null);
+	const returnFocusTargetRef = useRef<ReturnFocusTarget | null>(null);
+	const [subView, setSubView] = useState<ModelSubView>("overview");
 	const [providerQuery, setProviderQuery] = useState("");
 	const [settings, setSettings] = useState<ModelSettingsView | null>(
 		initialSettings ?? cachedSettingsView<ModelSettingsView>(api, MODEL_SETTINGS_CACHE_KEY) ?? null,
 	);
 	const [draft, setDraft] = useState<ProviderDraft | null>(null);
 	const [customDraft, setCustomDraft] = useState<CustomProviderDraft | null>(null);
+	const [quickModelId, setQuickModelId] = useState("");
+	const [expandedModelKey, setExpandedModelKey] = useState<string | null>(null);
+	const [connectionNotice, setConnectionNotice] = useState<SystemNoticeProps | null>(null);
+	const [testingModelId, setTestingModelId] = useState<string | null>(null);
 	const [imageGenerationOpen, setImageGenerationOpen] = useState(false);
 	const [imageGenerationDirty, setImageGenerationDirty] = useState(false);
 	const [imageGenerationBusy, setImageGenerationBusy] = useState(false);
@@ -77,57 +104,52 @@ export function ModelSettingsPanel({
 	const imageGenerationSectionRef = useRef<HTMLDivElement>(null);
 	const [reviewerDirty, setReviewerDirty] = useState(false);
 	const [reviewerReset, setReviewerReset] = useState(0);
-	const [defaultThinking, setDefaultThinking] = useState<ThinkingSelectionView>(
-		initialSettings?.defaultThinkingSelection ?? "medium",
-	);
 	const [operation, setOperation] = useState<"save" | "test" | "defaults" | "remove" | null>(null);
 	const busy = operation !== null;
 	const [confirmRemoval, setConfirmRemoval] = useState<"credentials" | "provider" | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
 	const [loadRequest, setLoadRequest] = useState(0);
-	const providerDialogRef = useRef<HTMLDialogElement>(null);
-	const catalogDialogRef = useRef<HTMLDialogElement>(null);
-	const customDialogRef = useRef<HTMLDialogElement>(null);
-	const discardDialogRef = useRef<HTMLDialogElement>(null);
 	const reviewerSectionRef = useRef<HTMLDivElement>(null);
 	const pendingEditorAction = useRef<(() => void) | null>(null);
 	const [confirmDiscard, setConfirmDiscard] = useState(false);
-	const [editorBaseline, setEditorBaseline] = useState<EditorBaseline>({
-		provider: null,
-		custom: null,
-		thinking: "medium",
-	});
-	const editorDirty = draft
-		? JSON.stringify(draft) !== JSON.stringify(editorBaseline.provider) || defaultThinking !== editorBaseline.thinking
-		: customDraft
-			? JSON.stringify(customDraft) !== JSON.stringify(editorBaseline.custom) ||
-				defaultThinking !== editorBaseline.thinking
-			: false;
-	const editorState = useRef({ dirty: false, busy: false, confirming: false });
+
+	const selectedProvider = draft
+		? settings?.providers.find((provider) => provider.provider === draft.provider)
+		: undefined;
+	const savedCustom = customDraft?.provider
+		? settings?.providers.find((item) => item.provider === customDraft.provider)
+		: undefined;
+	const customDirty = isCustomProviderDirty(customDraft, savedCustom, quickModelId);
+	const builtinDirty = Boolean(draft?.apiKey.trim());
+	const editorDirty = builtinDirty || customDirty;
 	const settingsDirty = editorDirty || reviewerDirty || imageGenerationDirty;
+
+	const editorState = useRef({ dirty: false, busy: false, confirming: false });
 	editorState.current = { dirty: settingsDirty, busy: busy || imageGenerationBusy, confirming: confirmDiscard };
 	useEffect(() => onDirtyChange?.(settingsDirty), [settingsDirty, onDirtyChange]);
 	useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
+
 	useEffect(() => {
-		if (!confirmDiscard) return;
-		const dialog = discardDialogRef.current!;
-		const previous = document.activeElement as HTMLElement | null;
-		if (typeof dialog.showModal === "function") dialog.showModal();
-		else dialog.setAttribute("open", "");
-		dialog.querySelector<HTMLButtonElement>("button")?.focus();
-		return () => {
-			if (dialog.open && typeof dialog.close === "function") dialog.close();
-			else dialog.removeAttribute("open");
-			if (previous?.isConnected) previous.focus();
-		};
-	}, [confirmDiscard]);
+		const scroller = rootRef.current?.closest<HTMLElement>(".settings-page-scroll");
+		if (scroller) scroller.scrollTop = 0;
+		if (subView === "overview" && returnFocusTargetRef.current) {
+			const target = returnFocusTargetRef.current;
+			returnFocusTargetRef.current = null;
+			const element =
+				target.kind === "add-provider"
+					? rootRef.current?.querySelector<HTMLElement>('[data-model-trigger="add-provider"]')
+					: Array.from(rootRef.current?.querySelectorAll<HTMLElement>("[data-provider-card]") ?? []).find(
+							(candidate) => candidate.dataset.providerCard === target.provider,
+						);
+			element?.focus();
+		}
+	}, [subView]);
 
 	const applySettings = useCallback(
 		(next: ModelSettingsView) => {
 			rememberSettingsView(api, MODEL_SETTINGS_CACHE_KEY, next);
 			setSettings(next);
-			setDefaultThinking(next.defaultThinkingSelection);
 			onSettingsChange?.(next);
 		},
 		[api, onSettingsChange],
@@ -136,6 +158,7 @@ export function ModelSettingsPanel({
 	// 权限页跳转时定位审批模型区域，避免落在长供应商列表顶部找不到。
 	useEffect(() => {
 		if (!focusReviewerSection || !settings) return;
+		setSubView("overview");
 		reviewerSectionRef.current?.scrollIntoView?.({ block: "start" });
 	}, [focusReviewerSection, settings]);
 
@@ -146,6 +169,7 @@ export function ModelSettingsPanel({
 		}
 		if (!settings || imageGenerationFocusHandled.current) return;
 		imageGenerationFocusHandled.current = true;
+		setSubView("overview");
 		imageGenerationSectionRef.current?.scrollIntoView?.({ block: "start" });
 		setImageGenerationOpen(true);
 	}, [focusImageGeneration, settings]);
@@ -169,21 +193,6 @@ export function ModelSettingsPanel({
 		};
 	}, [api, applySettings, loadRequest, serverReady, t]);
 
-	const selectedProvider = draft
-		? settings?.providers.find((provider) => provider.provider === draft.provider)
-		: undefined;
-	const selectedCustomModel = customDraft?.models.find((model) => model.modelId === customDraft.testModelId);
-	const selectedDefaultModel = draft
-		? (selectedProvider?.models.find((model) => model.modelId === draft.testModelId) ?? selectedProvider?.models[0])
-		: undefined;
-	const defaultModelLevels: readonly ThinkingSelectionView[] = selectedDefaultModel?.thinkingLevels ?? THINKING_LEVELS;
-	const providerDefaultThinking: ThinkingSelectionView = defaultModelLevels.includes(defaultThinking)
-		? defaultThinking
-		: (defaultModelLevels.at(-1) ?? "off");
-	const customModelLevels = draftThinkingLevels(selectedCustomModel);
-	const customDefaultThinking: ThinkingSelectionView = customModelLevels.includes(defaultThinking)
-		? defaultThinking
-		: (customModelLevels.at(-1) ?? "off");
 	const providers = useMemo(
 		() =>
 			[...(settings?.providers ?? [])].sort(
@@ -192,14 +201,18 @@ export function ModelSettingsPanel({
 			),
 		[settings],
 	);
-	const discardEditor = useCallback(() => {
+
+	const returnToOverview = useCallback(() => {
 		setDraft(null);
 		setCustomDraft(null);
+		setQuickModelId("");
+		setExpandedModelKey(null);
+		setSubView("overview");
 		setConfirmDiscard(false);
 		setError(null);
 		setNotice(null);
 		setConfirmRemoval(null);
-		// Remount the independent model forms so their unsaved drafts are discarded too.
+		// Remount independent modal forms so their unsaved drafts are discarded too.
 		setImageGenerationOpen(false);
 		setReviewerReset((value) => value + 1);
 	}, []);
@@ -211,127 +224,64 @@ export function ModelSettingsPanel({
 			setConfirmDiscard(true);
 		} else action();
 	}, []);
+
 	const requestCloseEditor = useCallback(
-		() => requestEditorAction(discardEditor),
-		[discardEditor, requestEditorAction],
+		() => requestEditorAction(returnToOverview),
+		[returnToOverview, requestEditorAction],
 	);
 
-	const beginCustomEditor = useCallback(
-		(provider?: ModelSettingsProviderView) => {
+	useSubViewEscape(subView !== "overview", requestCloseEditor, confirmDiscard);
+
+	const rememberReturnTarget = (target: ReturnFocusTarget) => {
+		if (subView === "overview") returnFocusTargetRef.current = target;
+	};
+
+	const openCatalog = () =>
+		requestEditorAction(() => {
+			rememberReturnTarget({ kind: "add-provider" });
+			setDraft(null);
+			setCustomDraft(null);
+			setQuickModelId("");
+			setError(null);
+			setNotice(null);
+			setConfirmRemoval(null);
+			setSubView("catalog");
+		});
+
+	const openCustomEditor = (provider?: ModelSettingsProviderView) =>
+		requestEditorAction(() => {
+			rememberReturnTarget(provider ? { kind: "provider", provider: provider.provider } : { kind: "add-provider" });
 			setError(null);
 			setNotice(null);
 			setDraft(null);
 			setConfirmRemoval(null);
-			const next = customProviderDraft(provider, settings?.defaultModel ?? null);
-			setProviderSection("connection");
-			setConnectionTestModelId(next.testModelId);
-			setExpandedModelKey(provider ? null : (next.models[0]?.key ?? null));
 			setConnectionNotice(null);
-			const thinking = settings?.defaultThinkingSelection ?? "off";
-			setDefaultThinking(thinking);
-			setEditorBaseline({ provider: null, custom: next, thinking });
+			setQuickModelId("");
+			const next = customProviderDraft(provider);
+			setExpandedModelKey(null);
 			setCustomDraft(next);
-		},
-		[settings?.defaultModel, settings?.defaultThinkingSelection],
-	);
-	const openCustomEditor = (provider?: ModelSettingsProviderView, fromCatalog = false) =>
-		requestEditorAction(() => {
-			if (fromCatalog) setCatalogOpen(false);
-			beginCustomEditor(provider);
+			setSubView("custom");
 		});
 
-	const customProvider = customDraft?.provider;
-	useEffect(() => {
-		if (customProvider === undefined) return;
-		const dialog = customDialogRef.current;
-		if (!dialog) return;
-		const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-		try {
-			if (typeof dialog.showModal === "function") dialog.showModal();
-			else dialog.setAttribute("open", "");
-		} catch {
-			dialog.setAttribute("open", "");
-		}
-		dialog
-			.querySelector<HTMLElement>(
-				'[role="tabpanel"]:not([hidden]) input:not(:disabled), [role="tabpanel"]:not([hidden]) button:not(:disabled)',
-			)
-			?.focus();
-		const onKeyDown = (event: KeyboardEvent) => {
-			if (editorState.current.confirming) return;
-			trapDialogTab(event, dialog);
-			if (event.key !== "Escape" || event.defaultPrevented) return;
-			event.preventDefault();
-			requestCloseEditor();
-		};
-		document.addEventListener("keydown", onKeyDown);
-		return () => {
-			document.removeEventListener("keydown", onKeyDown);
-			if (dialog.open && typeof dialog.close === "function") dialog.close();
-			else dialog.removeAttribute("open");
-			if (previous?.isConnected) previous.focus();
-		};
-	}, [requestCloseEditor, customProvider]);
-
-	const provider = draft?.provider;
-	useEffect(() => {
-		if (provider === undefined) return;
-		const dialog = providerDialogRef.current;
-		if (!dialog) return;
-		const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-		try {
-			if (typeof dialog.showModal === "function") dialog.showModal();
-			else dialog.setAttribute("open", "");
-		} catch {
-			dialog.setAttribute("open", "");
-		}
-		dialog
-			.querySelector<HTMLElement>(
-				'[role="tabpanel"]:not([hidden]) input:not(:disabled), [role="tabpanel"]:not([hidden]) button:not(:disabled)',
-			)
-			?.focus();
-		const onKeyDown = (event: KeyboardEvent) => {
-			if (editorState.current.confirming) return;
-			trapDialogTab(event, dialog);
-			if (event.key !== "Escape" || event.defaultPrevented) return;
-			event.preventDefault();
-			requestCloseEditor();
-		};
-		document.addEventListener("keydown", onKeyDown);
-		return () => {
-			document.removeEventListener("keydown", onKeyDown);
-			if (dialog.open && typeof dialog.close === "function") dialog.close();
-			else dialog.removeAttribute("open");
-			if (previous?.isConnected) previous.focus();
-		};
-	}, [requestCloseEditor, provider]);
-
-	useEffect(() => {
-		if (!catalogOpen) return;
-		const dialog = catalogDialogRef.current;
-		if (!dialog) return;
-		const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-		try {
-			if (typeof dialog.showModal === "function") dialog.showModal();
-			else dialog.setAttribute("open", "");
-		} catch {
-			dialog.setAttribute("open", "");
-		}
-		dialog.querySelector<HTMLInputElement>("input:not(:disabled)")?.focus();
-		const onKeyDown = (event: KeyboardEvent) => {
-			trapDialogTab(event, dialog);
-			if (event.key !== "Escape" || event.defaultPrevented) return;
-			event.preventDefault();
-			setCatalogOpen(false);
-		};
-		document.addEventListener("keydown", onKeyDown);
-		return () => {
-			document.removeEventListener("keydown", onKeyDown);
-			if (dialog.open && typeof dialog.close === "function") dialog.close();
-			else dialog.removeAttribute("open");
-			if (previous?.isConnected) previous.focus();
-		};
-	}, [catalogOpen]);
+	const openProvider = (provider: ModelSettingsProviderView) =>
+		requestEditorAction(() => {
+			rememberReturnTarget({ kind: "provider", provider: provider.provider });
+			setConfirmRemoval(null);
+			setError(null);
+			setNotice(null);
+			setConnectionNotice(null);
+			setQuickModelId("");
+			if (provider.builtin) {
+				setCustomDraft(null);
+				setDraft(providerDraft(provider));
+				setSubView("builtin");
+			} else {
+				setDraft(null);
+				setExpandedModelKey(null);
+				setCustomDraft(customProviderDraft(provider));
+				setSubView("custom");
+			}
+		});
 
 	const runUpdate = async (
 		mutation: Parameters<MetisDesktopApi["updateModelSettings"]>[0]["mutation"],
@@ -354,27 +304,53 @@ export function ModelSettingsPanel({
 		}
 	};
 
-	const saveDefaults = async () => {
-		if (!draft?.testModelId) return;
-		const next = await runUpdate(
-			{
-				type: "set_defaults",
-				model: { provider: draft.provider, modelId: draft.testModelId },
-				thinkingSelection: providerDefaultThinking,
-			},
+	const setDefaultModelForProvider = async (providerId: string, modelId: string) => {
+		const targetProvider = settings?.providers.find((item) => item.provider === providerId);
+		const targetModel = targetProvider?.models.find((item) => item.modelId === modelId);
+		const targetLevels = targetModel?.thinkingLevels ?? THINKING_LEVELS;
+		const currentSelection = settings?.defaultThinkingSelection ?? "medium";
+		const thinkingSelection = targetLevels.includes(currentSelection)
+			? currentSelection
+			: (targetLevels.at(-1) ?? "off");
+		await runUpdate(
+			{ type: "set_defaults", model: { provider: providerId, modelId }, thinkingSelection },
 			t("Defaults saved"),
 			"defaults",
 		);
-		if (next) {
-			setEditorBaseline((current) => ({
-				...current,
-				provider: current.provider ? { ...current.provider, testModelId: draft.testModelId } : null,
-				thinking: next.defaultThinkingSelection,
-			}));
+	};
+
+	const testProviderModel = async (providerId: string, modelId: string) => {
+		if (!providerId || !modelId) return;
+		setOperation("test");
+		setTestingModelId(modelId);
+		setError(null);
+		setNotice(null);
+		setConnectionNotice({ title: t("Testing…"), tone: "info" });
+		try {
+			const result = await api.testModelConnection({
+				requestId: crypto.randomUUID(),
+				kind: "chat",
+				provider: providerId,
+				modelId,
+			});
+			setConnectionNotice({
+				title: t(result.ok ? "Connection succeeded" : "Connection failed"),
+				message: `${result.latencyMs} ms${result.ok ? "" : ` · ${result.message}`}`,
+				tone: result.ok ? "success" : "error",
+			});
+		} catch (cause) {
+			setConnectionNotice({
+				title: t("Connection test failed."),
+				message: cause instanceof Error ? cause.message : undefined,
+				tone: "error",
+			});
+		} finally {
+			setTestingModelId(null);
+			setOperation(null);
 		}
 	};
 
-	const saveProvider = async (credentialAction: "set" | "remove" = "set") => {
+	const saveBuiltinProvider = async (credentialAction: "set" | "remove" = "set") => {
 		if (!draft) return;
 		if (credentialAction === "set" && !draft.apiKey.trim()) {
 			setError(t("Enter an API key to save."));
@@ -396,71 +372,7 @@ export function ModelSettingsPanel({
 		);
 		if (!next) return;
 		const saved = next.providers.find((item) => item.provider === draft.provider);
-		const nextDraft = saved ? providerDraft(saved, next.defaultModel) : null;
-		setEditorBaseline({ provider: nextDraft, custom: null, thinking: next.defaultThinkingSelection });
-		setDraft(nextDraft);
-	};
-
-	const testConnection = async () => {
-		const testModelId = connectionTestModelId;
-		if (!selectedProvider || !testModelId || draft?.apiKey.trim()) return;
-		const model =
-			selectedProvider.models.find((candidate) => candidate.modelId === testModelId) ?? selectedProvider.models[0];
-		if (!model) return;
-		setOperation("test");
-		setError(null);
-		setNotice(null);
-		setConnectionNotice({ title: t("Testing…"), tone: "info" });
-		try {
-			const result = await api.testModelConnection({
-				requestId: crypto.randomUUID(),
-				kind: "chat",
-				provider: selectedProvider.provider,
-				modelId: model.modelId,
-			});
-			setConnectionNotice({
-				title: t(result.ok ? "Connection succeeded" : "Connection failed"),
-				message: `${result.latencyMs} ms${result.ok ? "" : ` · ${result.message}`}`,
-				tone: result.ok ? "success" : "error",
-			});
-		} catch (cause) {
-			setConnectionNotice({
-				title: t("Connection test failed."),
-				message: cause instanceof Error ? cause.message : undefined,
-				tone: "error",
-			});
-		} finally {
-			setOperation(null);
-		}
-	};
-
-	const testCustomConnection = async () => {
-		if (!customDraft || !connectionTestModelId || customDirty) return;
-		setOperation("test");
-		setError(null);
-		setNotice(null);
-		setConnectionNotice({ title: t("Testing…"), tone: "info" });
-		try {
-			const result = await api.testModelConnection({
-				requestId: crypto.randomUUID(),
-				kind: "chat",
-				provider: customDraft.provider,
-				modelId: connectionTestModelId,
-			});
-			setConnectionNotice({
-				title: t(result.ok ? "Connection succeeded" : "Connection failed"),
-				message: `${result.latencyMs} ms${result.ok ? "" : ` · ${result.message}`}`,
-				tone: result.ok ? "success" : "error",
-			});
-		} catch (cause) {
-			setConnectionNotice({
-				title: t("Connection test failed."),
-				message: cause instanceof Error ? cause.message : undefined,
-				tone: "error",
-			});
-		} finally {
-			setOperation(null);
-		}
+		setDraft(saved ? providerDraft(saved) : null);
 	};
 
 	const saveCustomProvider = async () => {
@@ -470,7 +382,6 @@ export function ModelSettingsPanel({
 		// 编辑已有供应商时保留原 provider id，只更新显示名；新建时由名称派生 id。
 		const provider = customDraft.provider.trim() || name;
 		if (!name) {
-			setProviderSection("connection");
 			setError(t("Enter a provider name"));
 			return;
 		}
@@ -478,16 +389,13 @@ export function ModelSettingsPanel({
 			(candidate) => candidate.provider === provider && candidate.provider !== customDraft.provider,
 		);
 		if (conflict) {
-			setProviderSection("connection");
 			setError(t("A provider with this name already exists"));
 			return;
 		}
 		if (!/^https?:\/\//iu.test(baseUrl)) {
-			setProviderSection("connection");
 			setError(t("Enter a valid https:// or http:// URL"));
 			return;
 		}
-		// 编辑已有供应商时，key 留空表示保留已保存的凭据；新建则必须有 key。
 		const existingProvider = settings?.providers.find((candidate) => candidate.provider === provider);
 		const apiKey = customDraft.apiKey.trim();
 		const credential = apiKey
@@ -496,25 +404,29 @@ export function ModelSettingsPanel({
 				? { action: "keep" as const }
 				: undefined;
 		if (!credential) {
-			setProviderSection("connection");
 			setError(t("Enter an API key to save."));
 			return;
 		}
-		for (const model of customDraft.models) {
+
+		// 如果用户在快速添加栏里敲了模型 ID 但直接点了保存，顺手纳入待保存列表，避免误报“至少添加一个模型”。
+		const pendingQuick = quickModelId.trim();
+		const candidateModels =
+			pendingQuick && !customDraft.models.some((model) => model.modelId.trim() === pendingQuick)
+				? [...customDraft.models, newCustomModelDraft({ modelId: pendingQuick, name: "" })]
+				: customDraft.models;
+
+		for (const model of candidateModels) {
 			const message = reasoningError(model);
 			if (message) {
-				setProviderSection("models");
 				setExpandedModelKey(model.key);
 				setError(t(message));
 				return;
 			}
 		}
-		const models = customDraft.models
+		const models = candidateModels
 			.map((model) => ({ ...model, modelId: model.modelId.trim(), name: model.name.trim() || model.modelId.trim() }))
 			.filter((model) => model.modelId !== "");
 		if (models.length === 0) {
-			setProviderSection("models");
-			setExpandedModelKey(customDraft.models[0]?.key ?? null);
 			setError(t("Add at least one model"));
 			return;
 		}
@@ -526,7 +438,6 @@ export function ModelSettingsPanel({
 				return false;
 			})
 		) {
-			setProviderSection("models");
 			setError(t("Model IDs must be unique"));
 			return;
 		}
@@ -550,151 +461,47 @@ export function ModelSettingsPanel({
 			t("Provider saved"),
 		);
 		if (!next) return;
-		const saved = next.providers.find((candidate) => candidate.provider === provider)!;
-		const nextDraft = {
-			...customProviderDraft(saved, next.defaultModel),
-			testModelId: customDraft.testModelId || saved.models[0]?.modelId || "",
-		};
-		setCustomDraft(nextDraft);
-		setConnectionTestModelId(
-			saved.models.some((model) => model.modelId === connectionTestModelId)
-				? connectionTestModelId
-				: (saved.models[0]?.modelId ?? ""),
-		);
+		const saved = next.providers.find((candidate) => candidate.provider === provider);
+		setCustomDraft(saved ? customProviderDraft(saved) : null);
+		setQuickModelId("");
 		setExpandedModelKey(null);
-		setEditorBaseline({ provider: null, custom: nextDraft, thinking: next.defaultThinkingSelection });
 	};
 
 	const removeCustomProvider = async () => {
-		if (!customDraft) return;
-		const provider = customDraft.provider;
-		const next = await runUpdate({ type: "remove_provider", provider }, t("Provider removed"), "remove");
-		if (!next) return;
-		setCustomDraft(null);
-	};
-
-	const saveCustomDefaults = async () => {
-		if (!customDraft?.testModelId) return;
+		if (!customDraft?.provider) return;
 		const next = await runUpdate(
-			{
-				type: "set_defaults",
-				model: { provider: customDraft.provider, modelId: customDraft.testModelId },
-				thinkingSelection: customDefaultThinking,
-			},
-			t("Defaults saved"),
-			"defaults",
+			{ type: "remove_provider", provider: customDraft.provider },
+			t("Provider removed"),
+			"remove",
 		);
-		if (next) {
-			setEditorBaseline((current) => ({
-				...current,
-				custom: current.custom ? { ...current.custom, testModelId: customDraft.testModelId } : null,
-				thinking: next.defaultThinkingSelection,
-			}));
-		}
+		if (!next) return;
+		returnToOverview();
 	};
 
 	const updateCustomModel = (index: number, model: CustomModelDraft) => {
-		if (!customDraft) return;
-		const models = customDraft.models.map((candidate, candidateIndex) =>
-			candidateIndex === index ? model : candidate,
+		setCustomDraft((current) =>
+			current
+				? {
+						...current,
+						models: current.models.map((candidate, candidateIndex) =>
+							candidateIndex === index ? model : candidate,
+						),
+					}
+				: current,
 		);
-		const testModelId = models.some((candidate) => candidate.modelId === customDraft.testModelId)
-			? customDraft.testModelId
-			: (models[0]?.modelId ?? "");
-		setCustomDraft({ ...customDraft, models, testModelId });
 	};
 
 	const removeCustomModel = (index: number) => {
-		if (!customDraft) return;
-		const models = customDraft.models.filter((_, candidateIndex) => candidateIndex !== index);
-		const testModelId = models.some((candidate) => candidate.modelId === customDraft.testModelId)
-			? customDraft.testModelId
-			: (models[0]?.modelId ?? "");
-		setCustomDraft({ ...customDraft, models, testModelId });
+		setCustomDraft((current) =>
+			current
+				? {
+						...current,
+						models: current.models.filter((_, candidateIndex) => candidateIndex !== index),
+					}
+				: current,
+		);
 	};
 
-	const openProvider = (
-		provider: ModelSettingsProviderView,
-		fromCatalog = false,
-		section: ProviderSection = "connection",
-	) =>
-		requestEditorAction(() => {
-			if (fromCatalog) setCatalogOpen(false);
-			discardEditor();
-			setConfirmRemoval(null);
-			setError(null);
-			setNotice(null);
-			if (provider.builtin) {
-				setCustomDraft(null);
-				const next = providerDraft(provider, settings?.defaultModel ?? null);
-				const thinking = settings?.defaultThinkingSelection ?? "off";
-				setDefaultThinking(thinking);
-				setEditorBaseline({ provider: next, custom: null, thinking });
-				setDraft(next);
-				setConnectionTestModelId(next.testModelId);
-			} else {
-				beginCustomEditor(provider);
-			}
-			setProviderSection(section);
-			setConnectionNotice(null);
-		});
-
-	const renderProvider = (provider: ModelSettingsProviderView, fromCatalog = false) => (
-		<ModelSettingsCard
-			key={provider.provider}
-			onClick={() => openProvider(provider, fromCatalog)}
-			status={provider.auth.configured ? "configured" : "unconfigured"}
-			title={provider.name}
-			description={`${t("{{count}} models", { count: provider.models.length })} · ${provider.builtin ? t("Built-in") : t("Custom")}${settings?.defaultModel?.provider === provider.provider ? ` · ${t("Current default")}` : ""}`}
-		/>
-	);
-	const matchesProvider = (provider: ModelSettingsProviderView) =>
-		`${provider.name} ${provider.provider}`.toLocaleLowerCase().includes(providerQuery.trim().toLocaleLowerCase());
-	const currentDefaultProvider = settings?.providers.find((item) => item.provider === settings.defaultModel?.provider);
-	const currentDefaultModel = currentDefaultProvider?.models.find(
-		(item) => item.modelId === settings?.defaultModel?.modelId,
-	);
-	const defaultEditorProvider = currentDefaultProvider ?? providers.find((item) => item.auth.configured);
-	const savedCustom = settings?.providers.find((item) => item.provider === customDraft?.provider);
-	const customDirty = Boolean(
-		customDraft &&
-			(!savedCustom ||
-				customDraft.apiKey.trim() ||
-				customDraft.name !== savedCustom.name ||
-				customDraft.baseUrl !== savedCustom.baseUrl ||
-				customDraft.api !== savedCustom.api ||
-				JSON.stringify(
-					customDraft.models.map((model) => ({
-						modelId: model.modelId,
-						name: model.name,
-						contextWindow: model.contextWindow,
-						maxOutputTokens: model.maxOutputTokens,
-						imageInput: model.imageInput,
-						...reasoningMutation(model),
-					})),
-				) !==
-					JSON.stringify(
-						savedCustom.models.map((model) => ({
-							modelId: model.modelId,
-							name: model.name,
-							contextWindow: model.contextWindow,
-							maxOutputTokens: model.maxOutputTokens,
-							imageInput: model.imageInput,
-							reasoningMode: model.reasoningMode ?? "auto",
-							...(model.reasoningMode === "manual"
-								? {
-										thinkingLevelMap: Object.fromEntries(
-											THINKING_LEVELS.flatMap((level) =>
-												typeof model.thinkingLevelMap?.[level] === "string"
-													? [[level, model.thinkingLevelMap[level]]]
-													: [],
-											),
-										),
-									}
-								: {}),
-						})),
-					)),
-	);
 	const addDiscovered = (found: readonly DiscoveredModel[]) =>
 		setCustomDraft((current) => {
 			if (!current) return current;
@@ -712,28 +519,83 @@ export function ModelSettingsPanel({
 			);
 			return { ...current, models: [...models, ...added.map(newCustomModelDraft)] };
 		});
-	const configuredProviders = providers.filter((provider) => provider.auth.configured && matchesProvider(provider));
-	const catalogProviders = providers.filter(
-		(provider) =>
-			!provider.auth.configured &&
-			`${provider.name} ${provider.provider}`.toLocaleLowerCase().includes(catalogQuery.trim().toLocaleLowerCase()),
-	);
-	const catalogPages = Math.max(1, Math.ceil(catalogProviders.length / PROVIDER_CATALOG_PAGE_SIZE));
-	const catalogCurrentPage = Math.min(catalogPage, catalogPages);
-	const catalogPageProviders = catalogProviders.slice(
-		(catalogCurrentPage - 1) * PROVIDER_CATALOG_PAGE_SIZE,
-		catalogCurrentPage * PROVIDER_CATALOG_PAGE_SIZE,
-	);
-	const openCatalog = () => {
-		setCatalogQuery("");
-		setCatalogPage(1);
-		setCatalogOpen(true);
+
+	const matchesProvider = (provider: ModelSettingsProviderView) => {
+		const query = providerQuery.trim().toLocaleLowerCase();
+		if (!query) return true;
+		const modelText = provider.models.map((model) => `${model.name} ${model.modelId}`).join(" ");
+		return `${provider.name} ${provider.provider} ${modelText}`.toLocaleLowerCase().includes(query);
 	};
+
+	const currentDefaultProvider = settings?.providers.find((item) => item.provider === settings.defaultModel?.provider);
+	const currentDefaultModel = currentDefaultProvider?.models.find(
+		(item) => item.modelId === settings?.defaultModel?.modelId,
+	);
+	const currentDefaultModelKey = settings?.defaultModel
+		? JSON.stringify([settings.defaultModel.provider, settings.defaultModel.modelId])
+		: "";
+
+	const configuredModelOptions = useMemo(() => {
+		const list = providers
+			.filter((item) => item.auth.configured)
+			.flatMap((item) =>
+				item.models.map((model) => ({
+					value: JSON.stringify([item.provider, model.modelId]),
+					label: model.name,
+					description: item.name,
+				})),
+			);
+		if (
+			settings?.defaultModel &&
+			currentDefaultModelKey &&
+			!list.some((option) => option.value === currentDefaultModelKey)
+		) {
+			list.unshift({
+				value: currentDefaultModelKey,
+				label: currentDefaultModel?.name ?? settings.defaultModel.modelId,
+				description: currentDefaultProvider?.name ?? settings.defaultModel.provider,
+			});
+		}
+		return list;
+	}, [
+		currentDefaultModel?.name,
+		currentDefaultModelKey,
+		currentDefaultProvider?.name,
+		providers,
+		settings?.defaultModel,
+	]);
+
+	const selectInlineDefaultModel = (encoded: string) => {
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(encoded);
+		} catch {
+			return;
+		}
+		if (!Array.isArray(parsed) || typeof parsed[0] !== "string" || typeof parsed[1] !== "string") return;
+		const [providerId, modelId] = parsed as [string, string];
+		void setDefaultModelForProvider(providerId, modelId);
+	};
+
+	const selectInlineDefaultThinking = (thinkingSelection: ThinkingSelectionView) => {
+		if (!settings?.defaultModel) return;
+		void runUpdate(
+			{ type: "set_defaults", model: settings.defaultModel, thinkingSelection },
+			t("Defaults saved"),
+			"defaults",
+		);
+	};
+
+	const configuredProviders = providers.filter((provider) => provider.auth.configured && matchesProvider(provider));
+	const hasAnyConfiguredProvider = providers.some((provider) => provider.auth.configured);
+	const testNotice = connectionNotice ? (
+		<FloatingSystemNotice {...connectionNotice} onDismiss={() => setConnectionNotice(null)} />
+	) : null;
 
 	if (!settings) {
 		if (!error)
 			return (
-				<section aria-busy="true" className="settings-page model-settings-page">
+				<section aria-busy="true" className="settings-page model-settings-page" data-settings-layout="wide">
 					<output aria-label={t("Loading model settings")} className="model-settings-loading">
 						<span aria-hidden="true" />
 						<span aria-hidden="true" />
@@ -742,7 +604,7 @@ export function ModelSettingsPanel({
 				</section>
 			);
 		return (
-			<section className="settings-page model-settings-page">
+			<section className="settings-page model-settings-page" data-settings-layout="wide">
 				<div className="settings-section">
 					<div className="settings-inline-error" role="alert">
 						<p>{error}</p>
@@ -762,378 +624,293 @@ export function ModelSettingsPanel({
 			</section>
 		);
 	}
+
 	const thinkingOptions = THINKING_LEVELS.map((level) => ({
 		value: level,
 		label: t(thinkingLevelLabel(level)),
 	}));
-	const providerNavigation = (
-		<div className="model-provider-tabs" role="tablist" aria-label={t("Provider settings")}>
-			{PROVIDER_SECTIONS.map((section, index) => (
-				<button
-					key={section.value}
-					type="button"
-					role="tab"
-					id={`${fieldId}-${section.value}-tab`}
-					aria-controls={`${fieldId}-${section.value}-panel`}
-					aria-selected={providerSection === section.value}
-					tabIndex={providerSection === section.value ? 0 : -1}
-					onClick={() => {
-						setProviderSection(section.value);
-						setNotice(null);
-					}}
-					onKeyDown={(event) => {
-						const next =
-							event.key === "ArrowRight"
-								? (index + 1) % 3
-								: event.key === "ArrowLeft"
-									? (index + 2) % 3
-									: event.key === "Home"
-										? 0
-										: event.key === "End"
-											? 2
-											: null;
-						if (next === null) return;
-						event.preventDefault();
-						setProviderSection(PROVIDER_SECTIONS[next]!.value);
-						setNotice(null);
-						event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("button")[next]?.focus();
-					}}
-				>
-					{t(section.label)}
-				</button>
-			))}
-		</div>
+	const inlineThinkingLevels = currentDefaultModel?.thinkingLevels ?? THINKING_LEVELS;
+	const inlineThinkingOptions = thinkingOptions.filter(({ value }) => inlineThinkingLevels.includes(value));
+	const inlineThinkingValue = inlineThinkingLevels.includes(settings.defaultThinkingSelection)
+		? settings.defaultThinkingSelection
+		: (inlineThinkingLevels.at(-1) ?? "off");
+
+	const discardDialog = (
+		<SettingsDiscardDialog
+			copy={t("Your changes have not been saved. Keep editing to save them, or discard them to leave.")}
+			discardLabel={t("Discard changes")}
+			keepLabel={t("Keep editing")}
+			onDiscard={() => {
+				const action = pendingEditorAction.current;
+				pendingEditorAction.current = null;
+				returnToOverview();
+				action?.();
+			}}
+			onKeep={() => setConfirmDiscard(false)}
+			open={confirmDiscard}
+			title={t("Unsaved changes")}
+		/>
 	);
-	const testNotice = connectionNotice ? (
-		<FloatingSystemNotice {...connectionNotice} onDismiss={() => setConnectionNotice(null)} />
-	) : null;
-	const customThinkingOptions = thinkingOptions.filter(({ value }) => customModelLevels.includes(value));
-	const defaultThinkingOptions = thinkingOptions.filter(({ value }) => defaultModelLevels.includes(value));
+
 	return (
-		<section className="settings-page model-settings-page">
-			<section className="model-default-summary" aria-label={t("New task defaults")}>
-				<div>
-					<h3>{t("New task defaults")}</h3>
-					<strong>{currentDefaultModel?.name ?? settings?.defaultModel?.modelId ?? t("No default model")}</strong>
-					<p>
-						{settings?.defaultModel ? (
-							<>
-								{currentDefaultProvider?.name ?? settings.defaultModel.provider} · {t("Default reasoning")}:{" "}
-								{t(thinkingLevelLabel(settings.defaultThinkingSelection))}
-							</>
-						) : (
-							t("Configure a provider, then choose a default model.")
-						)}
-					</p>
-					<p>{t("Applies to new tasks. Existing conversations keep their current model.")}</p>
-				</div>
-				<button
-					type="button"
-					className="settings-secondary-button"
-					disabled={!defaultEditorProvider || busy}
-					onClick={() => defaultEditorProvider && openProvider(defaultEditorProvider, false, "defaults")}
+		<div className="model-settings-root" ref={rootRef}>
+			{subView === "catalog" ? (
+				<ProviderCatalogView
+					busy={busy}
+					onBack={requestCloseEditor}
+					onOpenCustom={() => openCustomEditor()}
+					onSelectProvider={openProvider}
+					providers={providers}
+					serverReady={serverReady}
+				/>
+			) : subView === "builtin" && draft ? (
+				<BuiltinProviderView
+					busy={busy}
+					confirmRemoval={confirmRemoval}
+					defaultModelId={
+						settings.defaultModel?.provider === draft.provider ? settings.defaultModel.modelId : null
+					}
+					draft={draft}
+					error={error}
+					notice={notice}
+					onBack={requestCloseEditor}
+					onSetDefault={(modelId) => void setDefaultModelForProvider(draft.provider, modelId)}
+					onTestModel={(modelId) => void testProviderModel(draft.provider, modelId)}
+					operation={operation}
+					saveProvider={saveBuiltinProvider}
+					selectedProvider={selectedProvider}
+					serverReady={serverReady}
+					setConfirmRemoval={setConfirmRemoval}
+					setDraft={setDraft}
+					testingModelId={testingModelId}
+					testNotice={testNotice}
+				/>
+			) : subView === "custom" && customDraft ? (
+				<CustomProviderView
+					addDiscovered={addDiscovered}
+					api={api}
+					busy={busy}
+					confirmRemoval={confirmRemoval}
+					customDirty={customDirty}
+					customDraft={customDraft}
+					defaultModelId={
+						settings.defaultModel?.provider === customDraft.provider ? settings.defaultModel.modelId : null
+					}
+					error={error}
+					expandedModelKey={expandedModelKey}
+					fieldId={fieldId}
+					notice={notice}
+					onBack={requestCloseEditor}
+					onSetDefault={(modelId) => void setDefaultModelForProvider(customDraft.provider, modelId)}
+					onTestModel={(modelId) => void testProviderModel(customDraft.provider, modelId)}
+					operation={operation}
+					quickModelId={quickModelId}
+					removeCustomModel={removeCustomModel}
+					removeCustomProvider={removeCustomProvider}
+					saveCustomProvider={saveCustomProvider}
+					savedCustom={savedCustom}
+					serverReady={serverReady}
+					setConfirmRemoval={setConfirmRemoval}
+					setCustomDraft={setCustomDraft}
+					setExpandedModelKey={setExpandedModelKey}
+					setQuickModelId={setQuickModelId}
+					testingModelId={testingModelId}
+					testNotice={testNotice}
+					updateCustomModel={updateCustomModel}
+				/>
+			) : (
+				<section
+					className="settings-page model-settings-page"
+					data-model-view="overview"
+					data-settings-layout="wide"
 				>
-					{currentDefaultProvider ? t("Change default model") : t("Choose default model")}
-				</button>
-			</section>
-			<section
-				className="settings-section model-specialized-section"
-				aria-labelledby={`${fieldId}-specialized-title`}
-			>
-				<header className="settings-section-heading">
-					<h3 id={`${fieldId}-specialized-title`}>{t("Specialized models")}</h3>
-				</header>
-				<div className="model-provider-grid">
-					<div ref={imageGenerationSectionRef}>
-						<ImageGenerationSettingsPanel
-							api={api}
-							busy={busy}
-							key={reviewerReset}
-							onBusyChange={setImageGenerationBusy}
-							onDirtyChange={setImageGenerationDirty}
-							onOpenChange={setImageGenerationOpen}
-							onRequestClose={requestCloseEditor}
-							onSaved={applySettings}
-							open={imageGenerationOpen}
-							serverReady={serverReady}
-							settings={settings}
-						/>
-					</div>
-					<div ref={reviewerSectionRef}>
-						<ReviewerModelSettingsPanel
-							api={api}
-							busy={busy}
-							key={reviewerReset}
-							onDirtyChange={setReviewerDirty}
-							onRequestClose={requestCloseEditor}
-							onSaved={applySettings}
-							serverReady={serverReady}
-							settings={settings}
-						/>
-					</div>
-				</div>
-			</section>
-			<div className="settings-section">
-				<header className="settings-section-heading">
-					<h3>{t("Providers")}</h3>
-				</header>
-				<p className="model-provider-intro">
-					{t("Manage your connected providers and add more when you need them.")}
-				</p>
-				{settings?.loadError ? (
-					<p className="settings-inline-error" role="alert">
-						{settings.loadError}
-					</p>
-				) : null}
-				<div className="model-provider-toolbar">
-					<div className="plugins-search">
-						<MagnifyingGlass aria-hidden="true" size={iconSize.lg} />
-						<input
-							type="search"
-							aria-label={t("Search providers")}
-							placeholder={t("Search providers…")}
-							value={providerQuery}
-							onChange={(event) => setProviderQuery(event.target.value)}
-						/>
-					</div>
-					<button
-						className="settings-primary-button"
-						disabled={!serverReady || busy}
-						onClick={openCatalog}
-						type="button"
-					>
-						<Plus aria-hidden="true" size={iconSize.lg} />
-						{t("Add provider")}
-					</button>
-					<button
-						className="settings-secondary-button"
-						disabled={!serverReady || busy}
-						onClick={() => openCustomEditor()}
-						type="button"
-					>
-						<Plus aria-hidden="true" size={iconSize.lg} />
-						{t("Add custom provider")}
-					</button>
-				</div>
-				<h4 className="model-group-label">{t("Configured providers")}</h4>
-				<div className="model-provider-list-region">
-					{configuredProviders.length > 0 ? (
-						<div className="model-provider-grid">
-							{configuredProviders.map((provider) => renderProvider(provider))}
-						</div>
-					) : (
-						<p className="model-provider-intro">
-							{t(
-								providers.some((provider) => provider.auth.configured)
-									? "No providers match your search."
-									: "No providers configured. Browse the catalog to connect one.",
-							)}
-						</p>
-					)}
-				</div>
-			</div>
-			{catalogOpen ? (
-				/* biome-ignore lint/a11y/useKeyWithClickEvents: Only a native dialog backdrop click dismisses here; Escape is handled by onCancel. */
-				<dialog
-					aria-label={t("Add provider")}
-					className="model-provider-dialog model-provider-catalog-dialog"
-					onCancel={(event) => {
-						event.preventDefault();
-						setCatalogOpen(false);
-					}}
-					onClick={(event) => {
-						if (event.target === event.currentTarget) setCatalogOpen(false);
-					}}
-					ref={catalogDialogRef}
-				>
-					<div className="model-provider-dialog-content">
-						<div className="model-provider-editor">
-							<header className="model-provider-editor-header">
-								<div>
-									<h2>{t("Add provider")}</h2>
-									<p>{t("Choose a provider to connect, or add a custom endpoint.")}</p>
-								</div>
-								<div className="model-provider-dialog-heading-actions">
-									<button
-										aria-label={t("Close provider catalog")}
-										className="model-provider-dialog-close"
-										disabled={busy}
-										onClick={() => setCatalogOpen(false)}
-										type="button"
-									>
-										<X aria-hidden="true" size={iconSize.xl} />
-									</button>
-								</div>
-							</header>
-							<div className="model-provider-editor-body model-provider-catalog-body">
-								<div className="plugins-search">
-									<MagnifyingGlass aria-hidden="true" size={iconSize.lg} />
-									<input
-										type="search"
-										aria-label={t("Search providers")}
-										placeholder={t("Search providers…")}
-										value={catalogQuery}
-										onChange={(event) => {
-											setCatalogQuery(event.target.value);
-											setCatalogPage(1);
-										}}
-									/>
-								</div>
-								{catalogProviders.length > 0 ? (
-									<div className="model-provider-grid">
-										{catalogPageProviders.map((provider) => renderProvider(provider, true))}
+					<SettingsSection id="model-defaults" title={t("New task defaults")}>
+						<SettingsCard>
+							<div className="model-default-summary">
+								{configuredModelOptions.length > 0 ? (
+									<div className="model-default-console">
+										<div className="model-default-field" data-setting-id="default-model">
+											<span>{t("Default model")}</span>
+											<MenuSelect
+												ariaLabel={t("New task default model")}
+												className="model-default-select"
+												disabled={!serverReady || busy}
+												onChange={selectInlineDefaultModel}
+												options={configuredModelOptions}
+												placeholder="Select a model"
+												popoverClassName="model-default-select-menu"
+												value={currentDefaultModelKey}
+											/>
+										</div>
+										<div className="model-default-field" data-setting-id="default-reasoning">
+											<span>{t("Default reasoning")}</span>
+											<MenuSelect<ThinkingSelectionView>
+												ariaLabel={t("New task default reasoning")}
+												className="model-default-select"
+												disabled={!serverReady || busy || !settings.defaultModel}
+												onChange={selectInlineDefaultThinking}
+												options={inlineThinkingOptions}
+												value={inlineThinkingValue}
+											/>
+										</div>
 									</div>
 								) : (
-									<p className="model-provider-intro">{t("No providers match your search.")}</p>
+									<div className="model-default-summary-header">
+										<strong>{t("No default model")}</strong>
+										<button
+											className="settings-primary-button"
+											disabled={!serverReady || busy}
+											onClick={openCatalog}
+											type="button"
+										>
+											<Plus aria-hidden="true" size={iconSize.md} />
+											{t("Add provider")}
+										</button>
+									</div>
 								)}
 							</div>
-							<footer className="model-provider-editor-footer model-provider-catalog-footer">
-								<div className="model-provider-pager">
-									<button
-										aria-label={t("Previous page")}
-										disabled={catalogCurrentPage <= 1}
-										onClick={() => setCatalogPage(catalogCurrentPage - 1)}
-										type="button"
-									>
-										<CaretLeft aria-hidden="true" size={iconSize.lg} />
-									</button>
-									<span>
-										{t("Page {{page}} of {{pages}}", {
-											page: catalogCurrentPage,
-											pages: catalogPages,
-										})}
-									</span>
-									<button
-										aria-label={t("Next page")}
-										disabled={catalogCurrentPage >= catalogPages}
-										onClick={() => setCatalogPage(catalogCurrentPage + 1)}
-										type="button"
-									>
-										<CaretRight aria-hidden="true" size={iconSize.lg} />
-									</button>
-								</div>
-								<button
-									className="settings-secondary-button"
-									disabled={!serverReady || busy}
-									onClick={() => openCustomEditor(undefined, true)}
-									type="button"
-								>
-									<Plus aria-hidden="true" size={iconSize.lg} />
-									{t("Add custom provider")}
-								</button>
-							</footer>
-						</div>
-					</div>
-				</dialog>
-			) : null}
-			{draft ? (
-				<BuiltinProviderEditor
-					draft={draft}
-					requestCloseEditor={requestCloseEditor}
-					providerDialogRef={providerDialogRef}
-					saveProvider={saveProvider}
-					selectedProvider={selectedProvider}
-					busy={busy}
-					providerNavigation={providerNavigation}
-					fieldId={fieldId}
-					providerSection={providerSection}
-					setDraft={setDraft}
-					connectionTestModelId={connectionTestModelId}
-					setConnectionTestModelId={setConnectionTestModelId}
-					setDefaultThinking={setDefaultThinking}
-					defaultThinkingOptions={defaultThinkingOptions}
-					providerDefaultThinking={providerDefaultThinking}
-					saveDefaults={saveDefaults}
-					operation={operation}
-					settings={settings}
-					runUpdate={runUpdate}
-					setConfirmRemoval={setConfirmRemoval}
-					testConnection={testConnection}
-					serverReady={serverReady}
-					confirmRemoval={confirmRemoval}
-					error={error}
-					notice={notice}
-					testNotice={testNotice}
-				/>
-			) : null}
-			{customDraft ? (
-				<CustomProviderEditor
-					requestCloseEditor={requestCloseEditor}
-					customDialogRef={customDialogRef}
-					saveCustomProvider={saveCustomProvider}
-					customDraft={customDraft}
-					busy={busy}
-					providerNavigation={providerNavigation}
-					fieldId={fieldId}
-					providerSection={providerSection}
-					setCustomDraft={setCustomDraft}
-					connectionTestModelId={connectionTestModelId}
-					setConnectionTestModelId={setConnectionTestModelId}
-					api={api}
-					savedCustom={savedCustom}
-					addDiscovered={addDiscovered}
-					setExpandedModelKey={setExpandedModelKey}
-					expandedModelKey={expandedModelKey}
-					removeCustomModel={removeCustomModel}
-					updateCustomModel={updateCustomModel}
-					customDirty={customDirty}
-					setDefaultThinking={setDefaultThinking}
-					customThinkingOptions={customThinkingOptions}
-					customDefaultThinking={customDefaultThinking}
-					saveCustomDefaults={saveCustomDefaults}
-					operation={operation}
-					error={error}
-					notice={notice}
-					confirmRemoval={confirmRemoval}
-					setConfirmRemoval={setConfirmRemoval}
-					removeCustomProvider={removeCustomProvider}
-					testCustomConnection={testCustomConnection}
-					serverReady={serverReady}
-					testNotice={testNotice}
-				/>
-			) : null}
-			{error && !draft && !customDraft ? (
-				<p className="settings-action-message error" role="alert">
-					<XCircle aria-hidden="true" size={iconSize.lg} />
-					{error}
-				</p>
-			) : null}
+							<SettingsRow
+								control={
+									<SettingsSwitch
+										checked={settings.autoSessionTitle ?? true}
+										disabled={!serverReady || busy}
+										id="auto-session-title"
+										label={t("Generate session titles with the model")}
+										onChange={(enabled) =>
+											void runUpdate(
+												{ type: "set_auto_session_title", enabled },
+												t("Session title preference saved"),
+												"defaults",
+											)
+										}
+									/>
+								}
+								id="auto-session-title"
+								label={t("Generate session titles with the model")}
+							/>
+						</SettingsCard>
+					</SettingsSection>
 
-			{confirmDiscard ? (
-				<dialog
-					aria-labelledby={`${fieldId}-discard-title`}
-					aria-describedby={`${fieldId}-discard-copy`}
-					className="settings-unsaved-dialog"
-					onKeyDown={(event) => trapDialogTab(event, event.currentTarget)}
-					onCancel={(event) => {
-						event.preventDefault();
-						setConfirmDiscard(false);
-					}}
-					ref={discardDialogRef}
-				>
-					<h2 id={`${fieldId}-discard-title`}>{t("Unsaved changes")}</h2>
-					<p id={`${fieldId}-discard-copy`}>
-						{t("Your changes have not been saved. Keep editing to save them, or discard them to leave.")}
-					</p>
-					<div className="settings-form-actions">
-						<button className="settings-secondary-button" onClick={() => setConfirmDiscard(false)} type="button">
-							{t("Keep editing")}
-						</button>
-						<button
-							className="settings-danger-button"
-							onClick={() => {
-								const action = pendingEditorAction.current;
-								pendingEditorAction.current = null;
-								discardEditor();
-								action?.();
-							}}
-							type="button"
-						>
-							{t("Discard changes")}
-						</button>
-					</div>
-				</dialog>
-			) : null}
-		</section>
+					<section
+						aria-labelledby={`${fieldId}-specialized-title`}
+						className="settings-section model-specialized-section"
+						data-section-id="specialized-models"
+					>
+						<header className="settings-section-heading">
+							<h3 id={`${fieldId}-specialized-title`}>{t("Specialized models")}</h3>
+						</header>
+						<div className="model-provider-grid">
+							<div ref={imageGenerationSectionRef}>
+								<ImageGenerationSettingsPanel
+									api={api}
+									busy={busy}
+									key={reviewerReset}
+									onBusyChange={setImageGenerationBusy}
+									onDirtyChange={setImageGenerationDirty}
+									onOpenChange={setImageGenerationOpen}
+									onRequestClose={requestCloseEditor}
+									onSaved={applySettings}
+									open={imageGenerationOpen}
+									serverReady={serverReady}
+									settings={settings}
+								/>
+							</div>
+							<div ref={reviewerSectionRef}>
+								<ReviewerModelSettingsPanel
+									api={api}
+									busy={busy}
+									key={reviewerReset}
+									onDirtyChange={setReviewerDirty}
+									onRequestClose={requestCloseEditor}
+									onSaved={applySettings}
+									serverReady={serverReady}
+									settings={settings}
+								/>
+							</div>
+						</div>
+					</section>
+
+					<SettingsSection id="providers" title={t("Providers")}>
+						{settings.loadError ? (
+							<p className="settings-inline-error" role="alert">
+								{settings.loadError}
+							</p>
+						) : null}
+						<div className="model-provider-toolbar">
+							<SettingsSearchField
+								ariaLabel={t("Search providers")}
+								clearLabel={t("Clear search")}
+								onChange={setProviderQuery}
+								placeholder={t("Search providers…")}
+								value={providerQuery}
+							/>
+							<button
+								className="settings-primary-button"
+								data-model-trigger="add-provider"
+								disabled={!serverReady || busy}
+								onClick={openCatalog}
+								type="button"
+							>
+								<Plus aria-hidden="true" size={iconSize.lg} />
+								{t("Add provider")}
+							</button>
+						</div>
+						<div className="model-provider-list-region">
+							{configuredProviders.length > 0 ? (
+								<div className="model-provider-grid">
+									{configuredProviders.map((provider) => {
+										const isDefault = settings.defaultModel?.provider === provider.provider;
+										return (
+											<ModelSettingsCard
+												dataProviderCard={provider.provider}
+												description={formatProviderSubtitle(provider, isDefault, t)}
+												key={provider.provider}
+												onClick={() => openProvider(provider)}
+												status="configured"
+												title={provider.name}
+											/>
+										);
+									})}
+								</div>
+							) : (
+								<div className="model-providers-empty">
+									<p className="model-provider-intro">
+										{t(
+											hasAnyConfiguredProvider
+												? "No providers match your search."
+												: "No providers configured. Browse the catalog to connect one.",
+										)}
+									</p>
+									{!hasAnyConfiguredProvider ? (
+										<div className="model-providers-empty-actions">
+											<button
+												className="settings-secondary-button"
+												disabled={!serverReady || busy}
+												onClick={() => openCustomEditor()}
+												type="button"
+											>
+												<Plus aria-hidden="true" size={iconSize.md} />
+												{t("Add custom provider")}
+											</button>
+										</div>
+									) : null}
+								</div>
+							)}
+						</div>
+					</SettingsSection>
+
+					{error ? (
+						<p className="settings-action-message error" role="alert">
+							<XCircle aria-hidden="true" size={iconSize.lg} />
+							{error}
+						</p>
+					) : null}
+					{notice ? (
+						<FloatingSystemNotice onDismiss={() => setNotice(null)} title={notice} tone="success" />
+					) : null}
+				</section>
+			)}
+			{discardDialog}
+		</div>
 	);
 }

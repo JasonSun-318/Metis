@@ -148,16 +148,20 @@ describe("AgentTypesSettingsPanel", () => {
 		expect(container.querySelector(".agent-types-form-error")?.textContent).toContain("lowercase");
 	});
 
-	it("deletes a custom type after confirmation", async () => {
+	it("deletes a custom type after inline confirmation without window.confirm", async () => {
 		const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
 		const desktopApi = agentTypesApi();
 		const { container } = renderPanel(desktopApi);
 		await flush();
 
 		await act(async () => button(container, "Delete Auditor")!.click());
+		expect(confirmSpy).not.toHaveBeenCalled();
+		expect(desktopApi.removeAgentType).not.toHaveBeenCalled();
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain("auditor");
+
+		await act(async () => button(container, "Confirm delete")!.click());
 		await flush();
 
-		expect(confirmSpy).toHaveBeenCalled();
 		expect(desktopApi.removeAgentType).toHaveBeenCalledWith(expect.objectContaining({ id: "auditor" }));
 	});
 
@@ -168,14 +172,14 @@ describe("AgentTypesSettingsPanel", () => {
 
 		await act(async () => button(container, "New agent type")!.click());
 
-		expect(container.querySelector(".settings-section-heading h3")?.textContent).toBe("New agent type");
+		expect(container.querySelector(".model-subview-title-row h2")?.textContent).toBe("New agent type");
 		expect(button(container, "Back to agent types")).toBeDefined();
 		const actions = [...container.querySelectorAll<HTMLButtonElement>(".agent-types-actions button")];
 		expect(actions.map((action) => action.textContent?.trim())).toEqual(["Cancel", "Save"]);
 
 		await act(async () => button(container, "Back to agent types")!.click());
 		expect(container.textContent).toContain("Built-in agent types");
-		expect(container.querySelector(".settings-section-heading h3")).toBeNull();
+		expect(container.querySelector(".model-subview-title-row h2")).toBeNull();
 	});
 
 	it("duplicates into a new editor with a readable context and editable slug", async () => {
@@ -185,7 +189,7 @@ describe("AgentTypesSettingsPanel", () => {
 
 		await act(async () => button(container, "Duplicate explorer")!.click());
 
-		expect(container.querySelector(".settings-section-heading h3")?.textContent).toBe("New agent type");
+		expect(container.querySelector(".model-subview-title-row h2")?.textContent).toBe("New agent type");
 		const inputs = [...container.querySelectorAll<HTMLInputElement>(".agent-types-field > input")];
 		expect(inputs[0]?.value).toBe("explorer");
 		expect(inputs[1]?.value).toBe("");
@@ -199,7 +203,7 @@ describe("AgentTypesSettingsPanel", () => {
 
 		await act(async () => button(container, "Edit Auditor")!.click());
 
-		expect(container.querySelector(".settings-section-heading h3")?.textContent).toBe("Edit agent type");
+		expect(container.querySelector(".model-subview-title-row h2")?.textContent).toBe("Edit agent type");
 		const inputs = [...container.querySelectorAll<HTMLInputElement>(".agent-types-field > input")];
 		expect(inputs[0]?.value).toBe("Auditor");
 		expect(inputs[1]?.value).toBe("auditor");
@@ -212,7 +216,6 @@ describe("AgentTypesSettingsPanel", () => {
 	});
 
 	it("shows a failed deletion in the list and keeps the item", async () => {
-		vi.spyOn(window, "confirm").mockReturnValue(true);
 		const desktopApi = agentTypesApi({
 			removeAgentType: vi.fn().mockRejectedValue(new Error("delete failed")),
 		});
@@ -220,6 +223,7 @@ describe("AgentTypesSettingsPanel", () => {
 		await flush();
 
 		await act(async () => button(container, "Delete Auditor")!.click());
+		await act(async () => button(container, "Confirm delete")!.click());
 		await flush();
 
 		expect(container.querySelector('[role="alert"]')?.textContent).toContain("Couldn’t delete the agent type.");
@@ -253,7 +257,61 @@ describe("AgentTypesSettingsPanel", () => {
 		);
 		expect(inputs[0]?.value).toBe("Code Reviewer");
 		expect(inputs[1]?.value).toBe("code-reviewer");
-		expect(container.querySelector(".settings-section-heading h3")?.textContent).toBe("New agent type");
+		expect(container.querySelector(".model-subview-title-row h2")?.textContent).toBe("New agent type");
 		expect(button(container, "Back to agent types")).toBeDefined();
+	});
+
+	it("auto-derives slug from display name, bulk-toggles tools, and guards unsaved Escape", async () => {
+		const onDirtyChange = vi.fn();
+		const desktopApi = agentTypesApi({
+			listAgentTypes: vi.fn().mockResolvedValue({
+				types: [typeView({ id: "default", allowedTools: [] })],
+				availableTools: ["read", "grep"],
+			}),
+		});
+		const container = document.createElement("div");
+		document.body.append(container);
+		const root = createRoot(container);
+		roots.push(root);
+		await act(async () =>
+			root.render(<AgentTypesSettingsPanel api={desktopApi} onDirtyChange={onDirtyChange} serverReady />),
+		);
+		await flush();
+
+		await act(async () => button(container, "New agent type")!.click());
+		expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+
+		// Clean Escape returns immediately to overview without bubbling to SettingsDialog.
+		const outerEscape = vi.fn();
+		document.addEventListener("keydown", outerEscape);
+		await act(async () => {
+			document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+		});
+		expect(outerEscape).not.toHaveBeenCalled();
+		expect(container.querySelector('[data-agent-types-view="overview"]')).not.toBeNull();
+
+		// Typing Display name derives Type id automatically and marks dirty.
+		await act(async () => button(container, "New agent type")!.click());
+		const freshInputs = [...container.querySelectorAll<HTMLInputElement>(".agent-types-field > input")];
+		await act(async () => typeInput(freshInputs[0]!, "Docs Auditor"));
+		expect(freshInputs[1]!.value).toBe("docs-auditor");
+		expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+
+		// Bulk select & clear allowed tools.
+		await act(async () => button(container, "Select all")!.click());
+		expect(container.querySelectorAll<HTMLInputElement>(".agent-types-tool input:checked")).toHaveLength(2);
+		await act(async () => button(container, "Clear selection")!.click());
+		expect(container.querySelectorAll<HTMLInputElement>(".agent-types-tool input:checked")).toHaveLength(0);
+
+		// Dirty Escape opens discard dialog instead of silently leaving.
+		await act(async () => {
+			document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+		});
+		expect(outerEscape).not.toHaveBeenCalled();
+		expect(container.textContent).toContain("Discard changes");
+		await act(async () => button(container, "Discard changes")!.click());
+		expect(container.querySelector('[data-agent-types-view="overview"]')).not.toBeNull();
+		expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+		document.removeEventListener("keydown", outerEscape);
 	});
 });

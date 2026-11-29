@@ -1,39 +1,47 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MetisDesktopApi } from "../../shared/desktop-api.ts";
+import { ArrowsClockwise, X } from "../icons.tsx";
+import { iconSize } from "../ui/icon-size.ts";
+import { formatCompactTokens } from "./model-provider-draft.ts";
+import { SettingsSearchField } from "./SettingsPrimitives.tsx";
 
 type DiscoveryInput = Parameters<MetisDesktopApi["discoverModels"]>[0];
 export type DiscoveredModel = Awaited<ReturnType<MetisDesktopApi["discoverModels"]>>["models"][number];
 
-export function ModelDiscovery({
+interface ModelDiscoveryController {
+	readonly canFetch: boolean;
+	readonly cancelFetch: () => void;
+	readonly error: string | null;
+	readonly expanded: boolean;
+	readonly fetchModels: () => Promise<void>;
+	readonly loading: boolean;
+	readonly models: readonly DiscoveredModel[] | null;
+	readonly setExpanded: (expanded: boolean) => void;
+	readonly warnings: readonly string[];
+}
+
+export function useModelDiscovery({
 	api,
-	connection,
 	configured,
-	existingIds,
-	disabled,
-	onAdd,
+	connection,
 }: {
 	readonly api: Pick<MetisDesktopApi, "discoverModels">;
-	readonly connection: DiscoveryInput;
 	readonly configured: boolean;
-	readonly existingIds: readonly string[];
-	readonly disabled: boolean;
-	readonly onAdd: (models: readonly DiscoveredModel[]) => void;
-}) {
+	readonly connection: DiscoveryInput;
+}): ModelDiscoveryController {
 	const { t } = useTranslation();
 	const [models, setModels] = useState<readonly DiscoveredModel[] | null>(null);
-	const [selected, setSelected] = useState<readonly string[]>([]);
-	const [query, setQuery] = useState("");
 	const [error, setError] = useState<string | null>(null);
 	const [warnings, setWarnings] = useState<readonly string[]>([]);
 	const [loading, setLoading] = useState(false);
 	const [expanded, setExpanded] = useState(false);
 	const generation = useRef(0);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: Connection changes invalidate pending requests and their result selection.
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: Connection changes invalidate pending requests and cached results.
 	useEffect(() => {
 		generation.current++;
 		setModels(null);
-		setSelected([]);
 		setError(null);
 		setWarnings([]);
 		setLoading(false);
@@ -42,14 +50,20 @@ export function ModelDiscovery({
 			generation.current++;
 		};
 	}, [connection.provider, connection.baseUrl, connection.api, connection.apiKey]);
+
 	const canFetch =
 		/^https?:\/\//iu.test(connection.baseUrl.trim()) && (Boolean(connection.apiKey?.trim()) || configured);
-	const fetchModels = async () => {
+
+	const cancelFetch = useCallback(() => {
+		generation.current++;
+		setLoading(false);
+	}, []);
+
+	const fetchModels = useCallback(async () => {
 		const current = ++generation.current;
 		setLoading(true);
 		setError(null);
 		setModels(null);
-		setSelected([]);
 		setWarnings([]);
 		try {
 			const result = await api.discoverModels(connection);
@@ -62,132 +76,223 @@ export function ModelDiscovery({
 			setExpanded(true);
 			setWarnings(result.warnings ?? []);
 		} catch (cause) {
-			if (current === generation.current)
+			if (current === generation.current) {
 				setError(
 					cause instanceof Error
 						? cause.message
 						: t("Models could not be fetched. You can still add a model manually."),
 				);
+			}
 		} finally {
 			if (current === generation.current) setLoading(false);
 		}
-	};
-	const filtered = models?.filter((model) =>
-		`${model.modelId} ${model.name}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
-	);
-	const selectedModels =
-		models?.filter((model) => selected.includes(model.modelId) && !existingIds.includes(model.modelId)) ?? [];
+	}, [api, connection, t]);
+
+	return { canFetch, cancelFetch, error, expanded, fetchModels, loading, models, setExpanded, warnings };
+}
+
+export function ModelDiscoveryTrigger({
+	controller,
+	disabled,
+}: {
+	readonly controller: ModelDiscoveryController;
+	readonly disabled: boolean;
+}) {
+	const { t } = useTranslation();
 	return (
-		<section className="model-discovery" aria-label={t("Discover models")} aria-busy={loading}>
-			<div className="model-discovery-heading">
-				<div>
-					<strong>{t("Get models from this provider")}</strong>
-					<p>{t("Fetch a list, then choose which models to add. This does not test model responses.")}</p>
-				</div>
-				<button
-					type="button"
-					className="settings-secondary-button"
-					disabled={disabled || loading || !canFetch}
-					onClick={() => void fetchModels()}
-				>
-					{loading ? t("Fetching models…") : t("Fetch model list")}
-				</button>
-			</div>
-			{!canFetch ? <p>{t("Enter a base URL and API key first, or use the saved credentials.")}</p> : null}
-			{configured && !connection.apiKey ? <p>{t("The saved API key will be used for this endpoint.")}</p> : null}
-			{loading ? (
-				<button
-					type="button"
-					className="settings-secondary-button"
-					onClick={() => {
-						generation.current++;
-						setLoading(false);
-					}}
-				>
+		<div className="model-discovery-trigger">
+			{controller.loading ? (
+				<button className="settings-secondary-button" onClick={controller.cancelFetch} type="button">
 					{t("Cancel")}
 				</button>
 			) : null}
+			<button
+				className="settings-secondary-button"
+				disabled={disabled || controller.loading || !controller.canFetch}
+				onClick={() => void controller.fetchModels()}
+				title={controller.canFetch ? undefined : t("Enter a base URL and API key first.")}
+				type="button"
+			>
+				<ArrowsClockwise aria-hidden="true" size={iconSize.md} />
+				{controller.loading ? t("Fetching models…") : t("Fetch model list")}
+			</button>
+		</div>
+	);
+}
+
+export function ModelDiscoveryPanel({
+	controller,
+	disabled,
+	existingIds,
+	onAdd,
+}: {
+	readonly controller: ModelDiscoveryController;
+	readonly disabled: boolean;
+	readonly existingIds: readonly string[];
+	readonly onAdd: (models: readonly DiscoveredModel[]) => void;
+}) {
+	const { t } = useTranslation();
+	const [selected, setSelected] = useState<readonly string[]>([]);
+	const [query, setQuery] = useState("");
+	const { error, expanded, loading, models, setExpanded, warnings } = controller;
+	const [previousModels, setPreviousModels] = useState(models);
+
+	if (previousModels !== models) {
+		setPreviousModels(models);
+		setSelected([]);
+		setQuery("");
+	}
+
+	const filtered = useMemo(() => {
+		if (!models) return [];
+		const search = query.trim().toLocaleLowerCase();
+		if (!search) return models;
+		return models.filter((model) => `${model.modelId} ${model.name}`.toLocaleLowerCase().includes(search));
+	}, [models, query]);
+
+	const selectableFiltered = useMemo(
+		() => filtered.filter((model) => !existingIds.includes(model.modelId)),
+		[existingIds, filtered],
+	);
+	const selectedModels = useMemo(
+		() => models?.filter((model) => selected.includes(model.modelId) && !existingIds.includes(model.modelId)) ?? [],
+		[existingIds, models, selected],
+	);
+
+	if (!error && warnings.length === 0 && !models) return null;
+
+	return (
+		<section aria-busy={loading} aria-label={t("Discover models")} className="model-discovery">
 			{error ? (
-				<p role="alert" className="settings-inline-error">
-					{error} {t("You can still add a model manually.")}
+				<p className="settings-inline-error" role="alert">
+					{error}
 				</p>
 			) : null}
 			{warnings.map((warning) => (
-				<output key={warning}>{warning}</output>
+				<output className="model-discovery-warning" key={warning}>
+					{warning}
+				</output>
 			))}
 			{models && !expanded ? (
 				<div className="model-discovery-collapsed">
 					<output>{t("{{count}} models fetched", { count: models.length })}</output>
-					<button type="button" className="settings-secondary-button" onClick={() => setExpanded(true)}>
+					<button className="settings-secondary-button" onClick={() => setExpanded(true)} type="button">
 						{t("Show fetched models")}
 					</button>
 				</div>
 			) : null}
 			{models && expanded ? (
-				<>
-					<input
-						type="search"
-						onKeyDown={(event) => {
-							if (event.key === "Enter") event.preventDefault();
-						}}
-						aria-label={t("Search discovered models")}
-						placeholder={t("Search models…")}
-						value={query}
-						onChange={(event) => setQuery(event.target.value)}
-					/>
-					{models.length === 0 ? (
-						<output>{t("No models were returned. You can add a model manually.")}</output>
-					) : null}
-					<div className="model-discovery-results">
-						{filtered?.map((model) => {
-							const added = existingIds.includes(model.modelId);
-							return (
-								<label className="model-discovery-option" key={model.modelId}>
-									<input
-										type="checkbox"
-										aria-label={t("Select model {{model}}", { model: model.modelId })}
-										disabled={disabled || added}
-										checked={added || selected.includes(model.modelId)}
-										onChange={(event) =>
-											setSelected(
-												event.target.checked
-													? [...selected, model.modelId]
-													: selected.filter((id) => id !== model.modelId),
-											)
-										}
-									/>
-									<span>
-										<strong>{model.name}</strong>
-										<code>{model.modelId}</code>
-									</span>
-									<small>{added ? t("Already added") : t("Not tested")}</small>
-								</label>
-							);
-						})}
-					</div>
-					{models.length > 0 && filtered?.length === 0 ? (
-						<output>{t("No models match your search.")}</output>
-					) : null}
-					{models.length > 0 ? (
-						<>
-							<p>
-								{t("Missing capability values use editable defaults. Configure reasoning mappings yourself.")}
-							</p>
+				<div className="model-discovery-picker">
+					<div className="model-discovery-picker-bar">
+						<SettingsSearchField
+							ariaLabel={t("Search discovered models")}
+							clearLabel={t("Clear search")}
+							onChange={setQuery}
+							onKeyDown={(event) => {
+								if (event.key === "Enter") event.preventDefault();
+							}}
+							placeholder={t("Search models…")}
+							value={query}
+						/>
+						{selectableFiltered.length > 0 ? (
 							<button
-								type="button"
 								className="settings-secondary-button"
+								disabled={disabled}
+								onClick={() => {
+									const allSelected = selectableFiltered.every((model) => selected.includes(model.modelId));
+									if (allSelected) {
+										const filteredSet = new Set(selectableFiltered.map((model) => model.modelId));
+										setSelected(selected.filter((id) => !filteredSet.has(id)));
+									} else {
+										const next = new Set(selected);
+										for (const model of selectableFiltered) next.add(model.modelId);
+										setSelected([...next]);
+									}
+								}}
+								type="button"
+							>
+								{selectableFiltered.every((model) => selected.includes(model.modelId))
+									? t("Clear selection")
+									: t("Select all")}
+							</button>
+						) : null}
+						<button
+							aria-label={t("Hide fetched models")}
+							className="model-icon-button"
+							onClick={() => setExpanded(false)}
+							type="button"
+						>
+							<X aria-hidden="true" size={iconSize.md} />
+						</button>
+					</div>
+
+					{models.length === 0 ? (
+						<output className="model-discovery-empty">
+							{t("No models were returned. You can add a model manually.")}
+						</output>
+					) : (
+						<div className="model-discovery-results">
+							{filtered.map((model) => {
+								const added = existingIds.includes(model.modelId);
+								const checked = added || selected.includes(model.modelId);
+								return (
+									<label className={`model-discovery-option ${added ? "is-added" : ""}`} key={model.modelId}>
+										<input
+											aria-label={t("Select model {{model}}", { model: model.modelId })}
+											checked={checked}
+											disabled={disabled || added}
+											onChange={(event) =>
+												setSelected(
+													event.target.checked
+														? [...selected, model.modelId]
+														: selected.filter((id) => id !== model.modelId),
+												)
+											}
+											type="checkbox"
+										/>
+										<span className="model-discovery-option-copy">
+											<strong>{model.name || model.modelId}</strong>
+											{model.name && model.name !== model.modelId ? <code>{model.modelId}</code> : null}
+										</span>
+										<span className="model-discovery-option-meta">
+											{model.contextWindow ? (
+												<span className="model-capability-chip">
+													{formatCompactTokens(model.contextWindow)}
+												</span>
+											) : null}
+											{model.imageInput ? <span className="model-capability-chip">{t("Image")}</span> : null}
+											{added ? <span className="settings-status-pill">{t("Added")}</span> : null}
+										</span>
+									</label>
+								);
+							})}
+						</div>
+					)}
+
+					{models.length > 0 && filtered.length === 0 ? (
+						<output className="model-discovery-empty">{t("No models match your search.")}</output>
+					) : null}
+
+					{models.length > 0 ? (
+						<div className="model-discovery-footer">
+							<span className="model-discovery-count">
+								{t("{{count}} models fetched", { count: models.length })}
+							</span>
+							<button
+								className="settings-primary-button"
 								disabled={disabled || selectedModels.length === 0}
 								onClick={() => {
 									onAdd(selectedModels);
 									setSelected([]);
 									setExpanded(false);
 								}}
+								type="button"
 							>
 								{t("Add selected models ({{count}})", { count: selectedModels.length })}
 							</button>
-						</>
+						</div>
 					) : null}
-				</>
+				</div>
 			) : null}
 		</section>
 	);

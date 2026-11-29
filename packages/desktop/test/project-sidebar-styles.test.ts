@@ -294,7 +294,10 @@ describe("Project sidebar motion", () => {
 	it("keeps settings surfaces quiet and their entry transitions consistent", () => {
 		expect(rule(".settings-card").border).toBe("1px solid var(--border-weak)");
 		expect(rule(".settings-page-scroll .profile-activity").border).toBe("1px solid var(--border-weak)");
-		expect(rule(".settings-page-scroll .profile-details > section").border).toBe("1px solid var(--border-weak)");
+		expect(rule(".settings-page-scroll .profile-details > section").borderWidth).toBe("0px");
+		expect(rule(".settings-page-scroll .profile-details > section + section").borderLeft).toBe(
+			"1px solid var(--border-weak)",
+		);
 		expect(rule(".profile-activity-view, .profile-usage-view").animation).toBe(
 			"profile-tab-enter var(--motion-duration-control) var(--motion-ease-out) both",
 		);

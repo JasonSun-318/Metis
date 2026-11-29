@@ -2572,16 +2572,20 @@ test("packaged personal profile renders cached Token and Skill activity", async 
 		expect(storedAvatar).toMatch(/^data:image\/webp;base64,/u);
 		expect(storedAvatar!.length).toBeLessThan(50_000);
 		const settingsBox = await page.locator(".settings-dialog").boundingBox();
-		// Windows draws its own 32px title bar strip inside the renderer and the
-		// settings backdrop starts beneath it (app.css data-platform rules); the
-		// dialog fills the remaining height on every platform.
 		const viewportSize = page.viewportSize();
 		if (!viewportSize) throw new Error("The profile settings test must set a viewport before measuring the dialog");
 		const viewportHeight = viewportSize.height;
-		expect(Math.round(settingsBox?.width ?? 0)).toBe(1_440);
-		expect(Math.round(settingsBox?.height ?? 0)).toBe(
-			process.platform === "win32" ? viewportHeight - 32 : viewportHeight,
-		);
+		expect(settingsBox).not.toBeNull();
+		expect(settingsBox!.width).toBeLessThanOrEqual(940);
+		expect(settingsBox!.width).toBeLessThan(viewportSize.width);
+		expect(settingsBox!.height).toBeLessThan(viewportHeight);
+		expect(Math.abs(settingsBox!.x + settingsBox!.width / 2 - viewportSize.width / 2)).toBeLessThanOrEqual(2);
+		const expectedTopOffset = process.platform === "win32" ? 32 : 0;
+		expect(
+			Math.abs(
+				settingsBox!.y + settingsBox!.height / 2 - (expectedTopOffset + (viewportHeight - expectedTopOffset) / 2),
+			),
+		).toBeLessThanOrEqual(2);
 		await expect(page.getByText("Most used Skills", { exact: true })).toBeVisible();
 		await expect(page.locator(".profile-heatmap-week")).toHaveCount(53);
 		await expect(page.getByText("pdf", { exact: true })).toBeVisible();
@@ -4303,7 +4307,7 @@ test("packaged browser sidebar loads real pages and persists its isolated profil
 		await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
 		const settingsDialog = page.getByRole("dialog", { name: "Settings", exact: true });
 		await expect(settingsDialog).toBeVisible();
-		await settingsDialog.getByRole("button", { name: "Back to app", exact: true }).click();
+		await settingsDialog.getByRole("button", { name: "Close settings", exact: true }).click();
 		await expect(settingsDialog).toBeHidden();
 		await expect(embeddedPage.locator("main")).toHaveText("first page");
 
@@ -4909,7 +4913,7 @@ test("packaged General settings and Personalization persist across restart", asy
 		await expect(page.getByRole("textbox", { name: "全局指令", exact: true })).toHaveValue("Prefer concise answers.");
 		await page.getByRole("textbox", { name: "全局指令", exact: true }).focus();
 		await page.screenshot({ animations: "disabled", path: path.join(qaDir, "personalization-light-1280x840.png") });
-		await page.getByRole("button", { name: "返回应用", exact: true }).click();
+		await page.getByRole("button", { name: "关闭设置", exact: true }).click();
 		await expect(settingsSession).toHaveAttribute("aria-current", "page");
 
 		phase = "checking memory notifications dismiss in the chat shell";

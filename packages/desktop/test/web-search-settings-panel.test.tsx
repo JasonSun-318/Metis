@@ -100,8 +100,8 @@ describe("WebSearchSettingsPanel load and save", () => {
 		expect(
 			container.querySelector<HTMLInputElement>('input[type="password"]')?.placeholder.length,
 		).toBeGreaterThanOrEqual(24);
-		expect(container.textContent).toContain("Credential is stored locally by Metis.");
-		expect(button(container, "Save")).not.toBeNull();
+		expect(container.textContent).toContain("Configured");
+		expect(button(container, "Clear credentials")).not.toBeNull();
 	});
 
 	it("retains the API key draft and shows the error when saving fails", async () => {
@@ -155,5 +155,30 @@ describe("WebSearchSettingsPanel load and save", () => {
 		resolveSave?.({ ...loadedSettings, enabled: true, authConfigured: true, authSource: "stored" });
 		await flush();
 		expect(container.querySelector(".system-notice")?.textContent).toContain("Saved");
+	});
+
+	it("persists switch toggles immediately and expands provider configuration when enabled", async () => {
+		const updateWebSearchSettings = vi.fn().mockResolvedValue({
+			...loadedSettings,
+			enabled: true,
+		});
+		const api = {
+			getWebSearchSettings: vi.fn().mockResolvedValue(loadedSettings),
+			updateWebSearchSettings,
+		} as unknown as MetisDesktopApi;
+		const container = renderPanel(api);
+		await flush();
+
+		const disclosure = container.querySelector(".settings-disclosure")!;
+		expect(disclosure.getAttribute("data-open")).toBe("false");
+
+		await act(async () => container.querySelector<HTMLInputElement>('input[role="switch"]')!.click());
+		await flush();
+		expect(updateWebSearchSettings).toHaveBeenCalledWith({
+			enabled: true,
+			provider: "brave",
+			credential: { action: "keep" },
+		});
+		expect(disclosure.getAttribute("data-open")).toBe("true");
 	});
 });

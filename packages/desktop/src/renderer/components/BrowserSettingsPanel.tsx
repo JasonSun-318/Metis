@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
 	DEFAULT_BROWSER_PROFILE_ID,
@@ -10,15 +10,35 @@ import {
 	type MetisDesktopApi,
 } from "../../shared/desktop-api.ts";
 import { browserProfileLabel } from "../browser-display.ts";
-import { ArrowLeft, CaretDown, ClockCounterClockwise, DownloadSimple, FolderOpen, MagnifyingGlass } from "../icons.tsx";
+import { CaretDown, ClockCounterClockwise, DownloadSimple, FolderOpen } from "../icons.tsx";
 import { iconSize } from "../ui/icon-size.ts";
 import { BrowserDownloadActions } from "./BrowserDownloadActions.tsx";
 import { BrowserImportDialog } from "./BrowserImportDialog.tsx";
 import { browserDownloadPresentation } from "./browser-download-presentation.ts";
 import { DelayedPlaceholder } from "./DelayedPlaceholder.tsx";
 import { MenuSelect } from "./MenuSelect.tsx";
+import {
+	SettingsCard,
+	SettingsNavRow,
+	SettingsRow,
+	SettingsSearchField,
+	SettingsSection,
+	SettingsSubViewHeader,
+	useResetSettingsScroll,
+	useSubViewEscape,
+} from "./SettingsPrimitives.tsx";
 
 type BrowserSettingsView = "overview" | "history" | "downloads";
+
+const BROWSER_PROFILE_STORAGE_KEY = "metis.browser-profile.v1";
+
+function readDefaultBrowserProfileId(): string {
+	try {
+		return localStorage.getItem(BROWSER_PROFILE_STORAGE_KEY) || DEFAULT_BROWSER_PROFILE_ID;
+	} catch {
+		return DEFAULT_BROWSER_PROFILE_ID;
+	}
+}
 
 function HistoryClearDialog({
 	busy,
@@ -129,9 +149,11 @@ function DownloadRow({
 
 export function BrowserSettingsPanel({ api }: { readonly api: MetisDesktopApi }) {
 	const { i18n, t } = useTranslation();
+	const rootRef = useRef<HTMLDivElement>(null);
 	const windowsHistoryOnly = api.platform === "win32";
 	const [view, setView] = useState<BrowserSettingsView>("overview");
 	const [profiles, setProfiles] = useState<readonly DesktopBrowserProfile[]>([]);
+	const [defaultProfileId, setDefaultProfileId] = useState(readDefaultBrowserProfileId);
 	const [selectedProfileId, setSelectedProfileId] = useState(DEFAULT_BROWSER_PROFILE_ID);
 	const selectedProfileIdRef = useRef(selectedProfileId);
 	const [history, setHistory] = useState<readonly DesktopHistoryEntry[]>([]);
@@ -281,161 +303,194 @@ export function BrowserSettingsPanel({ api }: { readonly api: MetisDesktopApi })
 		}
 	};
 
+	const returnToOverview = useCallback(() => setView("overview"), []);
+	useSubViewEscape(view !== "overview", returnToOverview, confirmClear || importOpen);
+	useResetSettingsScroll(rootRef, view);
+
 	if (view === "history") {
 		return (
-			<div className="settings-page browser-settings-page browser-settings-detail">
-				<div className="browser-settings-detail-header">
-					<button
-						aria-label={t("Back to browser settings")}
-						className="browser-settings-back"
-						onClick={() => setView("overview")}
-						type="button"
-					>
-						<ArrowLeft aria-hidden="true" size={iconSize.lg} />
-						{t("Browser")}
-					</button>
-					<div>
-						<h2>{t("Browsing history")}</h2>
-						<p>{t("Search and manage pages visited in the selected Metis browser profile.")}</p>
-					</div>
-				</div>
-				<div className="browser-settings-toolbar">
-					<label className="browser-settings-search">
-						<MagnifyingGlass aria-hidden="true" size={iconSize.lg} />
-						<input
-							aria-label={t("Search browsing history")}
-							onChange={(event) => setSearch(event.target.value)}
+			<div className="browser-settings-root" ref={rootRef}>
+				<div
+					className="settings-page browser-settings-page browser-settings-detail model-subview"
+					data-browser-view="history"
+					data-settings-layout="wide"
+				>
+					<SettingsSubViewHeader
+						backAriaLabel={t("Back to browser settings")}
+						backLabel={t("Browser")}
+						onBack={returnToOverview}
+						title={t("Browsing history")}
+					/>
+					<div className="browser-settings-toolbar">
+						<SettingsSearchField
+							ariaLabel={t("Search browsing history")}
+							clearLabel={t("Clear search")}
+							onChange={setSearch}
 							placeholder={t("Search browsing history")}
 							value={search}
 						/>
-					</label>
-					<MenuSelect
-						ariaLabel={t("Browser profile")}
-						className="browser-settings-profile-select"
-						onChange={(value) => {
-							setSearch("");
-							setExpandedHistoryDates(new Set());
-							setSelectedProfileId(value);
-						}}
-						options={profiles.map((profile) => ({
-							value: profile.profileId,
-							label: browserProfileLabel(profile, t("Default profile")),
-						}))}
-						value={selectedProfileId}
-					/>
-					<button
-						aria-label={t("Clear browsing history")}
-						className="settings-danger-button"
-						disabled={history.length === 0 || historyLoading || historyError !== null}
-						onClick={() => {
-							setClearError(null);
-							setConfirmClear(true);
-						}}
-						type="button"
-					>
-						{t("Clear history")}
-					</button>
+						<MenuSelect
+							ariaLabel={t("Browser profile")}
+							className="browser-settings-profile-select"
+							onChange={(value) => {
+								setSearch("");
+								setExpandedHistoryDates(new Set());
+								setSelectedProfileId(value);
+							}}
+							options={profiles.map((profile) => ({
+								value: profile.profileId,
+								label: browserProfileLabel(profile, t("Default profile")),
+							}))}
+							value={selectedProfileId}
+						/>
+						<button
+							aria-label={t("Clear browsing history")}
+							className="settings-danger-button"
+							disabled={history.length === 0 || historyLoading || historyError !== null}
+							onClick={() => {
+								setClearError(null);
+								setConfirmClear(true);
+							}}
+							type="button"
+						>
+							{t("Clear history")}
+						</button>
+					</div>
+					{loadError && (
+						<ReadError message={loadError} onRetry={() => setReloadRequest((request) => request + 1)} />
+					)}
+					{actionError && (
+						<p className="settings-inline-error" role="alert">
+							{actionError}
+						</p>
+					)}
+					{notice && <output className="status-paragraph settings-action-message">{notice}</output>}
+					{historyError ? (
+						<div className="browser-settings-state">
+							<ReadError
+								message={historyError}
+								onRetry={() => setHistoryReloadRequest((request) => request + 1)}
+							/>
+						</div>
+					) : historyLoading ? (
+						<DelayedPlaceholder>
+							<output className="status-block browser-settings-state">{t("Loading browsing history…")}</output>
+						</DelayedPlaceholder>
+					) : groupedHistory.length === 0 ? (
+						<div className="browser-settings-state">
+							<ClockCounterClockwise aria-hidden="true" size={iconSize.xl} />
+							<strong>{t(search.trim() ? "No matching history" : "No history yet")}</strong>
+						</div>
+					) : (
+						<div className="browser-settings-history-groups">
+							{groupedHistory.map(([date, entries]) => {
+								const expanded = search.trim() !== "" || expandedHistoryDates.has(date);
+								return (
+									<section className="browser-settings-history-group" key={date}>
+										<h3>
+											<button
+												aria-expanded={expanded}
+												onClick={() =>
+													setExpandedHistoryDates((current) => {
+														const next = new Set(current);
+														if (next.has(date)) next.delete(date);
+														else next.add(date);
+														return next;
+													})
+												}
+												type="button"
+											>
+												<span>{date}</span>
+												<span>{t("{{count}} visits", { count: entries.length })}</span>
+												<CaretDown aria-hidden="true" size={iconSize.md} />
+											</button>
+										</h3>
+										{expanded && (
+											<ul>
+												{entries.map((entry) => (
+													<li key={entry.entryId}>
+														<span className="browser-settings-history-icon">
+															<ClockCounterClockwise aria-hidden="true" size={iconSize.md} />
+														</span>
+														<div>
+															<strong>{entry.title}</strong>
+															<span title={entry.url}>{entry.url}</span>
+														</div>
+														<time dateTime={new Date(entry.visitedAt).toISOString()}>
+															{new Date(entry.visitedAt).toLocaleTimeString(i18n.language, {
+																hour: "2-digit",
+																minute: "2-digit",
+															})}
+														</time>
+													</li>
+												))}
+											</ul>
+										)}
+									</section>
+								);
+							})}
+						</div>
+					)}
+					{confirmClear && (
+						<HistoryClearDialog
+							busy={clearing}
+							error={clearError}
+							onCancel={() => setConfirmClear(false)}
+							onConfirm={() => void clearHistory()}
+						/>
+					)}
 				</div>
-				{loadError && <ReadError message={loadError} onRetry={() => setReloadRequest((request) => request + 1)} />}
-				{actionError && (
-					<p className="settings-inline-error" role="alert">
-						{actionError}
-					</p>
-				)}
-				{notice && <output className="status-paragraph settings-action-message">{notice}</output>}
-				{historyError ? (
-					<div className="browser-settings-state">
-						<ReadError message={historyError} onRetry={() => setHistoryReloadRequest((request) => request + 1)} />
-					</div>
-				) : historyLoading ? (
-					<DelayedPlaceholder>
-						<output className="status-block browser-settings-state">{t("Loading browsing history…")}</output>
-					</DelayedPlaceholder>
-				) : groupedHistory.length === 0 ? (
-					<div className="browser-settings-state">
-						<ClockCounterClockwise aria-hidden="true" size={iconSize.xl} />
-						<strong>{t(search.trim() ? "No matching history" : "No history yet")}</strong>
-					</div>
-				) : (
-					<div className="browser-settings-history-groups">
-						{groupedHistory.map(([date, entries]) => {
-							const expanded = search.trim() !== "" || expandedHistoryDates.has(date);
-							return (
-								<section className="browser-settings-history-group" key={date}>
-									<h3>
-										<button
-											aria-expanded={expanded}
-											onClick={() =>
-												setExpandedHistoryDates((current) => {
-													const next = new Set(current);
-													if (next.has(date)) next.delete(date);
-													else next.add(date);
-													return next;
-												})
-											}
-											type="button"
-										>
-											<span>{date}</span>
-											<span>{t("{{count}} visits", { count: entries.length })}</span>
-											<CaretDown aria-hidden="true" size={iconSize.md} />
-										</button>
-									</h3>
-									{expanded && (
-										<ul>
-											{entries.map((entry) => (
-												<li key={entry.entryId}>
-													<span className="browser-settings-history-icon">
-														<ClockCounterClockwise aria-hidden="true" size={iconSize.md} />
-													</span>
-													<div>
-														<strong>{entry.title}</strong>
-														<span title={entry.url}>{entry.url}</span>
-													</div>
-													<time dateTime={new Date(entry.visitedAt).toISOString()}>
-														{new Date(entry.visitedAt).toLocaleTimeString(i18n.language, {
-															hour: "2-digit",
-															minute: "2-digit",
-														})}
-													</time>
-												</li>
-											))}
-										</ul>
-									)}
-								</section>
-							);
-						})}
-					</div>
-				)}
-				{confirmClear && (
-					<HistoryClearDialog
-						busy={clearing}
-						error={clearError}
-						onCancel={() => setConfirmClear(false)}
-						onConfirm={() => void clearHistory()}
-					/>
-				)}
 			</div>
 		);
 	}
 
 	if (view === "downloads") {
 		return (
-			<div className="settings-page browser-settings-page browser-settings-detail">
-				<div className="browser-settings-detail-header">
-					<button
-						aria-label={t("Back to browser settings")}
-						className="browser-settings-back"
-						onClick={() => setView("overview")}
-						type="button"
-					>
-						<ArrowLeft aria-hidden="true" size={iconSize.lg} />
-						{t("Browser")}
-					</button>
-					<div>
-						<h2>{t("Current-run downloads")}</h2>
-						<p>{t("Manage files downloaded by the built-in browser during this app run.")}</p>
-					</div>
+			<div className="browser-settings-root" ref={rootRef}>
+				<div
+					className="settings-page browser-settings-page browser-settings-detail model-subview"
+					data-browser-view="downloads"
+					data-settings-layout="wide"
+				>
+					<SettingsSubViewHeader
+						backAriaLabel={t("Back to browser settings")}
+						backLabel={t("Browser")}
+						onBack={returnToOverview}
+						title={t("Current-run downloads")}
+					/>
+					{loadError && (
+						<ReadError message={loadError} onRetry={() => setReloadRequest((request) => request + 1)} />
+					)}
+					{actionError && (
+						<p className="settings-inline-error" role="alert">
+							{actionError}
+						</p>
+					)}
+					{notice && <output className="status-paragraph settings-action-message">{notice}</output>}
+					{downloads.length === 0 ? (
+						<div className="browser-settings-state">
+							<DownloadSimple aria-hidden="true" size={iconSize.xl} />
+							<strong>{t("No downloads in this run")}</strong>
+						</div>
+					) : (
+						<ul className="browser-settings-download-list">
+							{downloads.map((item) => (
+								<DownloadRow
+									download={item}
+									key={item.downloadId}
+									onAction={(type, id) => void runDownloadAction(type, id)}
+								/>
+							))}
+						</ul>
+					)}
 				</div>
+			</div>
+		);
+	}
+
+	return (
+		<div className="browser-settings-root" ref={rootRef}>
+			<div className="settings-page browser-settings-page" data-browser-view="overview" data-settings-layout="form">
 				{loadError && <ReadError message={loadError} onRetry={() => setReloadRequest((request) => request + 1)} />}
 				{actionError && (
 					<p className="settings-inline-error" role="alert">
@@ -443,151 +498,119 @@ export function BrowserSettingsPanel({ api }: { readonly api: MetisDesktopApi })
 					</p>
 				)}
 				{notice && <output className="status-paragraph settings-action-message">{notice}</output>}
-				{downloads.length === 0 ? (
-					<div className="browser-settings-state">
-						<DownloadSimple aria-hidden="true" size={iconSize.xl} />
-						<strong>{t("No downloads in this run")}</strong>
-					</div>
-				) : (
-					<ul className="browser-settings-download-list">
-						{downloads.map((item) => (
-							<DownloadRow
-								download={item}
-								key={item.downloadId}
-								onAction={(type, id) => void runDownloadAction(type, id)}
+				<SettingsSection id="browser-data" title={t("Browser data")}>
+					<SettingsCard>
+						{profiles.length > 0 ? (
+							<SettingsRow
+								control={
+									<MenuSelect
+										ariaLabel={t("Default browser profile")}
+										className="browser-settings-profile-select"
+										menuAlign="end"
+										onChange={(profileId) => {
+											setDefaultProfileId(profileId);
+											try {
+												localStorage.setItem(BROWSER_PROFILE_STORAGE_KEY, profileId);
+											} catch {
+												// Preference remains active in memory when storage is unavailable.
+											}
+										}}
+										options={profiles.map((profile) => ({
+											value: profile.profileId,
+											label: browserProfileLabel(profile, t("Default profile")),
+										}))}
+										value={
+											profiles.some((profile) => profile.profileId === defaultProfileId)
+												? defaultProfileId
+												: (profiles[0]?.profileId ?? DEFAULT_BROWSER_PROFILE_ID)
+										}
+									/>
+								}
+								id="default-browser-profile"
+								label={t("Default browser profile")}
 							/>
-						))}
-					</ul>
-				)}
-			</div>
-		);
-	}
-
-	return (
-		<div className="settings-page browser-settings-page">
-			{loadError && <ReadError message={loadError} onRetry={() => setReloadRequest((request) => request + 1)} />}
-			{actionError && (
-				<p className="settings-inline-error" role="alert">
-					{actionError}
-				</p>
-			)}
-			{notice && <output className="status-paragraph settings-action-message">{notice}</output>}
-			<section className="settings-section">
-				<header className="settings-section-heading">
-					<div>
-						<h3>{t("Browser data")}</h3>
-						<p>
-							{t(
-								windowsHistoryOnly
-									? "Bring in browser history and manage profile-specific history."
-									: "Bring in existing sessions and manage profile-specific history.",
-							)}
-						</p>
-					</div>
-				</header>
-				<div className="settings-card">
-					<div className="general-setting-row">
-						<div className="general-setting-copy">
-							<span>{t("Import browser data")}</span>
-							<p>
-								{t(
-									windowsHistoryOnly
-										? "Import browsing history from a supported Chromium profile."
-										: "Import Cookies and browsing history from a supported Chromium profile.",
-								)}
-							</p>
-						</div>
-						<div className="general-setting-control">
-							<button
-								aria-label={t("Import browser data")}
-								className="settings-secondary-button"
-								onClick={() => setImportOpen(true)}
-								type="button"
-							>
-								{t("Import…")}
-							</button>
-						</div>
-					</div>
-					<div className="general-setting-row">
-						<div className="general-setting-copy">
-							<span>{t("Browsing history")}</span>
-							<p>{t("View and clear up to the newest 500 entries for each isolated browser profile.")}</p>
-							<small>
-								{loading
+						) : null}
+						<SettingsRow
+							control={
+								<button
+									aria-label={t("Import browser data")}
+									className="settings-secondary-button"
+									onClick={() => setImportOpen(true)}
+									type="button"
+								>
+									{t("Import…")}
+								</button>
+							}
+							id="import-browser-data"
+							label={
+								<>
+									{t("Import browser data")}
+									{windowsHistoryOnly ? (
+										<span className="settings-status-pill">{t("History only")}</span>
+									) : null}
+								</>
+							}
+						/>
+						<SettingsNavRow
+							ariaLabel={t("Manage browsing history")}
+							icon={<ClockCounterClockwise size={iconSize.lg} />}
+							id="browsing-history"
+							meta={
+								loading
 									? t("Loading…")
 									: t("{{count}} profiles · {{count2}} entries in selected profile", {
 											count: profiles.length,
 											count2: history.length,
-										})}
-							</small>
-						</div>
-						<div className="general-setting-control">
-							<button
-								aria-label={t("Manage browsing history")}
-								className="settings-secondary-button"
-								onClick={() => setView("history")}
-								type="button"
-							>
-								{t("Manage")}
-							</button>
-						</div>
-					</div>
-				</div>
-			</section>
-			<section className="settings-section">
-				<header className="settings-section-heading">
-					<div>
-						<h3>{t("Downloads")}</h3>
-						<p>{t("Use the system Downloads folder and manage this run's download tasks.")}</p>
-					</div>
-				</header>
-				<div className="settings-card">
-					<div className="general-setting-row">
-						<div className="general-setting-copy">
-							<span>{t("System Downloads folder")}</span>
-							<p>{t("The built-in browser currently saves files to the system Downloads folder.")}</p>
-							{downloadDirectory && (
-								<small className="browser-settings-path" title={downloadDirectory}>
-									{downloadDirectory}
-								</small>
-							)}
-						</div>
-						<div className="general-setting-control">
-							<button
-								aria-label={t("Open Downloads folder")}
-								className="settings-secondary-button"
-								disabled={!downloadDirectory}
-								onClick={() =>
-									void api
-										.openBrowserDownloadDirectory()
-										.catch(() => setActionError(t("Browser action failed")))
-								}
-								type="button"
-							>
-								{t("Open")}
-							</button>
-						</div>
-					</div>
-					<div className="general-setting-row">
-						<div className="general-setting-copy">
-							<span>{t("Current-run downloads")}</span>
-							<p>{t("View progress and manage files retained during this app run.")}</p>
-							<small>{t("{{count}} downloads", { count: downloads.length })}</small>
-						</div>
-						<div className="general-setting-control">
-							<button
-								aria-label={t("Manage downloads")}
-								className="settings-secondary-button"
-								onClick={() => setView("downloads")}
-								type="button"
-							>
-								{t("Manage")}
-							</button>
-						</div>
-					</div>
-				</div>
-			</section>
-			{importOpen && <BrowserImportDialog api={api} onCancel={() => setImportOpen(false)} onImported={onImported} />}
+										})
+							}
+							onClick={() => setView("history")}
+							title={t("Browsing history")}
+						/>
+					</SettingsCard>
+				</SettingsSection>
+				<SettingsSection id="browser-downloads" title={t("Downloads")}>
+					<SettingsCard>
+						<SettingsRow
+							control={
+								<button
+									aria-label={t("Open Downloads folder")}
+									className="settings-secondary-button"
+									disabled={!downloadDirectory}
+									onClick={() =>
+										void api
+											.openBrowserDownloadDirectory()
+											.catch(() => setActionError(t("Browser action failed")))
+									}
+									type="button"
+								>
+									<FolderOpen aria-hidden="true" size={iconSize.md} />
+									{t("Open")}
+								</button>
+							}
+							id="downloads-folder"
+							label={t("System Downloads folder")}
+							meta={
+								downloadDirectory ? (
+									<small className="browser-settings-path" title={downloadDirectory}>
+										{downloadDirectory}
+									</small>
+								) : null
+							}
+						/>
+						<SettingsNavRow
+							ariaLabel={t("Manage downloads")}
+							icon={<DownloadSimple size={iconSize.lg} />}
+							id="current-downloads"
+							meta={t("{{count}} downloads", { count: downloads.length })}
+							onClick={() => setView("downloads")}
+							title={t("Current-run downloads")}
+						/>
+					</SettingsCard>
+				</SettingsSection>
+				{importOpen && (
+					<BrowserImportDialog api={api} onCancel={() => setImportOpen(false)} onImported={onImported} />
+				)}
+			</div>
 		</div>
 	);
 }

@@ -122,7 +122,7 @@ describe("Personalization instructions", () => {
 		).toBe(true);
 	});
 
-	it("appends presets once, clears, and enforces the 64 KiB limit", async () => {
+	it("toggles presets cleanly, clears, and enforces the 64 KiB limit", async () => {
 		const { container, updatePersonalization } = await mount("Base");
 		await act(async () => button(container, "Concise and direct").click());
 		const concise =
@@ -130,8 +130,9 @@ describe("Personalization instructions", () => {
 		expect(textarea(container).value).toBe(concise);
 
 		await act(async () => button(container, "Concise and direct").click());
-		expect(textarea(container).value).toBe(concise);
+		expect(textarea(container).value).toBe("Base");
 
+		await act(async () => button(container, "Concise and direct").click());
 		await act(async () => button(container, "Explain reasoning").click());
 		expect(textarea(container).value).toBe(
 			`${concise}\n\nBefore changing code, explain the reasoning and assess edge cases and architectural impact.`,
@@ -155,7 +156,17 @@ describe("Personalization instructions", () => {
 		await act(async () => setLocale("zh-CN"));
 		await flush();
 		expect(button(container, "清空指令").disabled).toBe(false);
-		expect(container.textContent).toContain("快速预设");
+		expect(container.querySelector('fieldset[aria-label="快速预设"]')).not.toBeNull();
 		expect(container.textContent).toContain("4 / 65,536 字节");
+	});
+
+	it("marks applied preset chips with aria-pressed and data-applied", async () => {
+		const { container } = await mount("");
+		const chip = button(container, "Concise and direct");
+		expect(chip.getAttribute("aria-pressed")).toBe("false");
+		expect(chip.getAttribute("data-applied")).toBe("false");
+		await act(async () => chip.click());
+		expect(chip.getAttribute("aria-pressed")).toBe("true");
+		expect(chip.getAttribute("data-applied")).toBe("true");
 	});
 });

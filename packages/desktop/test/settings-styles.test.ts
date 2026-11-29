@@ -19,21 +19,25 @@ function rule(selector: string): CSSStyleDeclaration {
 }
 
 describe("Settings visual states", () => {
-	it("uses compact Windows title spacing without changing the macOS traffic-light area", () => {
+	it("centers the settings modal on macOS and below the Windows title strip", () => {
 		expect(rule(':root[data-platform="win32"] .settings-backdrop').top).toBe("32px");
-		const windowsNavigationTop = rule(':root[data-platform="win32"] .settings-navigation-top');
-		expect(windowsNavigationTop.height).toBe("0px");
-		expect(windowsNavigationTop.marginBottom).toBe("0px");
-		expect(rule(':root[data-platform="win32"] .settings-main').gridTemplateRows).toBe("40px minmax(0, 1fr)");
-		expect(rule(':root[data-platform="win32"] .settings-main-header').height).toBe("40px");
-		expect(rule(".settings-navigation-top").height).toBe("52px");
-		expect(rule(".settings-back-button").height).toBe("36px");
-		expect(rule(".settings-nav-divider").margin).toBe("3px 4px var(--space-12)");
+		expect(rule(':root[data-platform="win32"] .settings-dialog').maxHeight).toBe("calc(100vh - 64px)");
+		expect(css).toMatch(/\.settings-dialog\s*\{[^}]*width:\s*clamp\(680px,\s*84vw,\s*1200px\)/);
+		expect(css).toMatch(/\.settings-dialog\s*\{[^}]*height:\s*clamp\(540px,\s*84vh,\s*860px\)/);
+		expect(css).toMatch(
+			/\.settings-dialog\s*\{[^}]*grid-template-columns:\s*clamp\(192px,\s*20%,\s*232px\)\s+minmax\(0,\s*1fr\)/,
+		);
+		expect(rule(".settings-dialog").borderRadius).toBe("var(--radius-dialog)");
+		expect(rule(".settings-dialog").boxShadow).toBe("var(--shadow-float)");
+		expect(rule(".settings-close-button").width).toBe("var(--control-icon-size)");
+		expect(rule(".settings-close-button").height).toBe("var(--control-icon-size)");
+		expect(css).toContain("@media (max-width: 680px)");
+		expect(css).toContain("@container settings-main (min-width: 780px)");
 	});
 
-	it("uses restrained overlays and a flatter content hierarchy", () => {
-		expect(rule(".settings-backdrop").background).toBe("var(--app-bg)");
-		expect(rule(".settings-backdrop").padding).toBe("0px");
+	it("uses dimmed modal backdrop and a flatter content hierarchy", () => {
+		expect(rule(".settings-backdrop").background).toBe("var(--overlay-dim)");
+		expect(rule(".settings-backdrop").padding).toBe("20px 16px");
 		expect(rule(".model-provider-grid").gridTemplateColumns).toBe("repeat(2, minmax(0, 1fr))");
 		expect(rule(".usage-detail-card").borderWidth).toBe("0px");
 		expect(rule(".usage-detail-card").borderRadius).toBe("0px");
@@ -152,5 +156,25 @@ describe("Settings visual states", () => {
 			rule(":is(.auto-command-allowlist-page, .auto-command-allowlist-section) .auto-command-allowlist-info svg")
 				.color,
 		).toBe("var(--text-14)");
+	});
+
+	it("standardizes settings control heights, grouped cards, and removes negative row margins", () => {
+		const settingsPageRule = rule(".settings-page");
+		expect(settingsPageRule.getPropertyValue("--settings-control-h").trim()).toBe("32px");
+		expect(settingsPageRule.getPropertyValue("--settings-icon-btn").trim()).toBe("28px");
+
+		const settingsCardRule = rule(".settings-card");
+		expect(settingsCardRule.border).toBe("1px solid var(--border-weak)");
+		expect(settingsCardRule.borderRadius).toBe("var(--radius-card)");
+		expect(settingsCardRule.background).toBe("var(--surface-02)");
+		expect(css).not.toMatch(/\.settings-page\s+\.settings-card\s*\{[^}]*background:\s*transparent/);
+
+		const browserNavRowRule = rule(".browser-settings-nav-row");
+		expect(browserNavRowRule.width).toBe("100%");
+		expect(browserNavRowRule.margin).toBe("0px");
+
+		const memoryManageRowRule = rule(".memory-manage-row");
+		expect(memoryManageRowRule.width).toBe("100%");
+		expect(memoryManageRowRule.margin).toBe("0px");
 	});
 });

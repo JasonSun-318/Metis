@@ -53,6 +53,15 @@ function settings(): ModelSettingsView {
 					},
 				],
 			},
+			{
+				provider: "anthropic",
+				name: "Anthropic",
+				builtin: true,
+				api: null,
+				baseUrl: null,
+				auth: { configured: false },
+				models: [],
+			},
 			...Array.from({ length: 18 }, (_, index) => unconfiguredProvider(index)),
 		],
 	};
@@ -98,61 +107,58 @@ afterEach(async () => {
 });
 
 describe("model settings catalog regions", () => {
-	it("lists the default and approval cards before the bounded provider section", async () => {
+	it("lists the default and specialized cards before the configured provider section", async () => {
 		const { container } = await mount();
 		const html = container.innerHTML;
 		expect(html.indexOf("New task defaults")).toBeLessThan(html.indexOf("Approval model"));
-		expect(html.indexOf("Approval model")).toBeLessThan(html.indexOf("<h3>Providers</h3>"));
+		expect(html.indexOf("Approval model")).toBeLessThan(html.indexOf(">Providers</h3>"));
 		expect(container.querySelector(".model-provider-list-region .model-provider-card")?.textContent).toContain(
 			"OpenAI",
 		);
 		expect(container.querySelector(".model-provider-list-region")?.textContent).not.toContain("Provider 00");
 	});
 
-	it("searches only the configured list while keeping Add provider visible", async () => {
+	it("searches configured providers by provider or model name while keeping Add provider visible", async () => {
 		const { container } = await mount();
 		const search = container.querySelector<HTMLInputElement>('.model-provider-toolbar input[type="search"]')!;
 		expect(button(container, "Add provider")).toBeTruthy();
 		await act(async () => setInput(search, "no match"));
 		expect(container.querySelectorAll(".model-provider-list-region .model-provider-card")).toHaveLength(0);
 		expect(container.textContent).toContain("No providers match your search.");
-		await act(async () => setInput(search, "openai"));
+		await act(async () => setInput(search, "gpt-5"));
 		expect(container.querySelectorAll(".model-provider-list-region .model-provider-card")).toHaveLength(1);
 		expect(button(container, "Add provider")).toBeTruthy();
 	});
 
-	it("paginates and searches the full provider catalog in a dialog", async () => {
+	it("drills into an inline non-paginated provider catalog with popular grouping and custom entry", async () => {
 		const { container } = await mount();
 		const trigger = button(container, "Add provider");
 		trigger.focus();
 		await act(async () => trigger.click());
 
-		const dialog = container.querySelector<HTMLDialogElement>(".model-provider-catalog-dialog")!;
-		expect(dialog.hasAttribute("open")).toBe(true);
-		expect(dialog.querySelectorAll(".model-provider-card")).toHaveLength(8);
-		expect(dialog.textContent).toContain("Page 1 of 3");
-		expect(button(dialog, "Previous page").disabled).toBe(true);
+		const catalog = container.querySelector<HTMLElement>('[data-model-view="catalog"]')!;
+		expect(catalog).not.toBeNull();
+		expect(container.querySelector("dialog[open]")).toBeNull();
+		// Shows Popular + All providers without pagination
+		expect(catalog.querySelector('[data-section-id="catalog-popular"]')?.textContent).toContain("Anthropic");
+		expect(catalog.querySelectorAll(".model-provider-card")).toHaveLength(19);
+		expect(button(catalog, "Add custom provider")).toBeTruthy();
 
-		await act(async () => button(dialog, "Next page").click());
-		expect(dialog.querySelectorAll(".model-provider-card")).toHaveLength(8);
-		expect(dialog.textContent).toContain("Page 2 of 3");
-		expect(dialog.querySelector(".model-provider-card")?.textContent).toContain("Provider 08");
-
-		const search = dialog.querySelector<HTMLInputElement>('input[type="search"]')!;
+		const search = catalog.querySelector<HTMLInputElement>('input[type="search"]')!;
+		expect(document.activeElement).toBe(search);
 		await act(async () => setInput(search, "Provider 17"));
-		expect(dialog.querySelectorAll(".model-provider-card")).toHaveLength(1);
-		expect(dialog.textContent).toContain("Provider 17");
-		expect(dialog.textContent).toContain("Page 1 of 1");
+		expect(catalog.querySelectorAll(".model-provider-card")).toHaveLength(1);
+		expect(catalog.textContent).toContain("Provider 17");
 
 		await act(async () => setInput(search, "no match"));
-		expect(dialog.querySelectorAll(".model-provider-card")).toHaveLength(0);
-		expect(dialog.textContent).toContain("No providers match your search.");
-		expect(button(dialog, "Add custom provider")).toBeTruthy();
+		expect(catalog.querySelectorAll(".model-provider-card")).toHaveLength(0);
+		expect(catalog.textContent).toContain("No providers match your search.");
+		expect(button(catalog, "Add custom provider")).toBeTruthy();
 
 		await act(async () =>
 			document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })),
 		);
-		expect(container.querySelector(".model-provider-catalog-dialog")).toBeNull();
-		expect(document.activeElement).toBe(trigger);
+		expect(container.querySelector('[data-model-view="overview"]')).not.toBeNull();
+		expect(document.activeElement).toBe(button(container, "Add provider"));
 	});
 });

@@ -1,16 +1,20 @@
 import { useTranslation } from "react-i18next";
 
 export function ModelSettingsCard({
+	ariaHasPopup,
 	ariaLabel,
 	className = "model-provider-card",
+	dataProviderCard,
 	description,
 	disabled,
 	onClick,
 	status,
 	title,
 }: {
+	readonly ariaHasPopup?: "dialog";
 	readonly ariaLabel?: string;
 	readonly className?: string;
+	readonly dataProviderCard?: string;
 	readonly description: string;
 	readonly disabled?: boolean;
 	readonly onClick: () => void;
@@ -21,9 +25,10 @@ export function ModelSettingsCard({
 	const stateClass = status === "unconfigured" ? "" : status;
 	return (
 		<button
+			aria-haspopup={ariaHasPopup}
 			aria-label={ariaLabel}
-			aria-haspopup="dialog"
 			className={`model-settings-card ${className}`}
+			data-provider-card={dataProviderCard}
 			disabled={disabled}
 			onClick={onClick}
 			type="button"

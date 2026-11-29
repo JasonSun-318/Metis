@@ -1,4 +1,5 @@
-.sandbox-environment-card { display: grid; gap: var(--space-12); padding: var(--space-16); }
+.settings-page .sandbox-environment-card,
+.sandbox-environment-card { display: grid; gap: var(--space-12); border: 1px solid var(--border-weak); border-radius: var(--radius-card); background: var(--surface-02); padding: 14px 16px; }
 .sandbox-environment-header { display: flex; align-items: center; gap: var(--space-12); }
 .sandbox-environment-heading { display: flex; flex: 1; align-items: center; gap: 9px; min-width: 0; }
 .sandbox-environment-heading svg { flex: none; color: var(--text-14); }

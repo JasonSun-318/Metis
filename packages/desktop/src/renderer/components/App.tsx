@@ -2276,7 +2276,6 @@ export function App({ api, store, startupWarnings }: AppProps) {
 									onToolsSidebarOpenChange={setToolsSidebar}
 									onToolsSidebarWidthChange={updateToolsSidebarWidth}
 									visible={
-										!settingsOpen &&
 										destination === "tasks" &&
 										(space === "bot" ||
 											newTaskOpen ||

@@ -46,7 +46,8 @@ it("loads every page and changes the selected conversation without changing anot
 		await act(async () => root.render(<MemorySessionSettings api={api} serverReady currentSessionId="one" />));
 		expect(container.querySelector("dialog")).toBeNull();
 		await act(async () => container.querySelector<HTMLButtonElement>(".memory-manage-row")!.click());
-		expect(container.querySelector("dialog[open]")).not.toBeNull();
+		expect(container.querySelector('[data-memory-view="sessions"]')).not.toBeNull();
+		expect(container.querySelector("dialog")).toBeNull();
 		expect(api.listSessions).toHaveBeenLastCalledWith({ includeArchived: true, limit: 200, afterSessionId: "one" });
 		const rows = container.querySelectorAll(".memory-session-row");
 		expect(rows).toHaveLength(2);

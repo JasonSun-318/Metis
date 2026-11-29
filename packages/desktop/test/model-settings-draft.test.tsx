@@ -68,6 +68,20 @@ async function fill(root: ParentNode, label: string, value: string) {
 		input.dispatchEvent(new Event("input", { bubbles: true }));
 	});
 }
+async function quickAddModel(root: ParentNode, modelId: string) {
+	const input = root.querySelector<HTMLInputElement>('input[aria-label="Quick add model ID"]')!;
+	await act(async () => {
+		Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, modelId);
+		input.dispatchEvent(new Event("input", { bubbles: true }));
+	});
+	await act(async () => {
+		input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+	});
+}
+async function openNewCustom(root: ParentNode) {
+	await click(root, "Add provider");
+	await click(root, "Add custom provider");
+}
 async function pressEscape() {
 	await act(async () =>
 		document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })),
@@ -78,6 +92,7 @@ async function mount(fullSettings = false, view = settings()) {
 		platform: "darwin",
 		getModelSettings: vi.fn().mockResolvedValue(view),
 		getProfile: vi.fn().mockResolvedValue(null),
+		getWebSearchSettings: vi.fn().mockResolvedValue({ enabled: false, provider: "brave", authConfigured: false }),
 		updateModelSettings: vi.fn().mockResolvedValue(view),
 		testModelConnection: vi.fn(),
 		discoverModels: vi.fn(),
@@ -135,64 +150,53 @@ describe("model editor unsaved changes", () => {
 		await pressEscape();
 		expect(onClose).toHaveBeenCalledOnce();
 	});
-	it("focuses the first field and returns to the model editor trigger", async () => {
-		const { container } = await mount();
-		const trigger = button(container, "Add custom provider");
+
+	it("focuses Provider name when opening a new custom provider and returns to overview on Escape", async () => {
+		const { container, onClose } = await mount(true);
+		const trigger = button(container, "Add provider");
 		trigger.focus();
-		await click(container, "Add custom provider");
+		await openNewCustom(container);
+		expect(container.querySelector('[data-model-view="custom"]')).not.toBeNull();
 		expect(document.activeElement).toBe(field(container, "Provider name"));
-		const save = button(container, "Save provider");
-		save.focus();
-		await act(async () =>
-			save.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })),
-		);
-		expect(document.activeElement).toBe(button(container, "Close provider settings"));
+		// Escape navigates back to overview without closing SettingsDialog
 		await pressEscape();
-		expect(document.activeElement).toBe(trigger);
+		expect(container.querySelector('[data-model-view="overview"]')).not.toBeNull();
+		expect(onClose).not.toHaveBeenCalled();
+		expect(document.activeElement).toBe(button(container, "Add provider"));
 	});
-	it("clears built-in credential dirty state after a successful save", async () => {
+
+	it("clears built-in credential dirty state after a successful save and supports reveal toggle", async () => {
 		const { container, onDirtyChange } = await mount();
 		await act(async () => container.querySelector<HTMLButtonElement>(".model-provider-card")!.click());
+		const input = field(container, "API key");
+		expect(input.type).toBe("password");
+		await click(container, "Show API key");
+		expect(input.type).toBe("text");
+		await click(container, "Hide API key");
+		expect(input.type).toBe("password");
+
 		await fill(container, "API key", "fake-test-key");
+		expect(onDirtyChange).toHaveBeenLastCalledWith(true);
 		await click(container, "Save API key");
 		expect(field(container, "API key").value).toBe("");
 		expect(onDirtyChange).toHaveBeenLastCalledWith(false);
 		await pressEscape();
-		expect(container.querySelector(".model-provider-dialog")).toBeNull();
+		expect(container.querySelector('[data-model-view="overview"]')).not.toBeNull();
 		expect(container.querySelector(".settings-unsaved-dialog")).toBeNull();
 	});
 
-	it("clears saved default selections without a false discard prompt", async () => {
-		const { container, api, view, onDirtyChange } = await mount();
-		await act(async () => container.querySelector<HTMLButtonElement>(".model-provider-card")!.click());
-		await click(container, "New task defaults");
-		await click(container, "Default reasoning");
-		await act(async () => {
-			Array.from(container.querySelectorAll<HTMLElement>('[role="option"]'))
-				.find((option) => option.textContent === "Low")!
-				.click();
-		});
-		expect(onDirtyChange).toHaveBeenLastCalledWith(true);
-		api.updateModelSettings.mockResolvedValue({ ...view, defaultThinkingSelection: "low" });
-		await click(container, "Set as default for new tasks");
-		expect(onDirtyChange).toHaveBeenLastCalledWith(false);
-		await pressEscape();
-		expect(container.querySelector(".model-provider-dialog")).toBeNull();
-		expect(container.querySelector(".settings-unsaved-dialog")).toBeNull();
-	});
-
-	it("closes an untouched new provider without a discard prompt", async () => {
+	it("closes an untouched new custom provider without a discard prompt", async () => {
 		const { container, onDirtyChange } = await mount();
-		await click(container, "Add custom provider");
+		await openNewCustom(container);
 		await pressEscape();
-		expect(container.querySelector(".model-custom-provider-dialog")).toBeNull();
+		expect(container.querySelector('[data-model-view="overview"]')).not.toBeNull();
 		expect(container.querySelector(".settings-unsaved-dialog")).toBeNull();
 		expect(onDirtyChange).toHaveBeenLastCalledWith(false);
 	});
 
 	it("keeps an edited draft on Escape, supports continuing, and discards only explicitly", async () => {
 		const { container, api, onDirtyChange } = await mount();
-		await click(container, "Add custom provider");
+		await openNewCustom(container);
 		await fill(container, "Provider name", "My unchanged work");
 		await fill(container, "Base URL", "https://example.test/v1");
 		expect(onDirtyChange).toHaveBeenLastCalledWith(true);
@@ -201,29 +205,12 @@ describe("model editor unsaved changes", () => {
 		await click(container, "Keep editing");
 		expect(field(container, "Provider name").value).toBe("My unchanged work");
 		expect(field(container, "Base URL").value).toBe("https://example.test/v1");
-		await click(container, "Close provider settings");
+		await click(container, "Back to models");
 		await click(container, "Discard changes");
-		expect(container.querySelector(".model-custom-provider-dialog")).toBeNull();
+		expect(container.querySelector('[data-model-view="overview"]')).not.toBeNull();
 		expect(api.updateModelSettings).not.toHaveBeenCalled();
-		await click(container, "Add custom provider");
+		await openNewCustom(container);
 		expect(field(container, "Provider name").value).toBe("");
-	});
-
-	it("protects backdrop and native cancel exits, and cancelling the prompt keeps the editor", async () => {
-		const { container } = await mount();
-		await click(container, "Add custom provider");
-		await fill(container, "Provider name", "Backdrop draft");
-		await act(async () => container.querySelector<HTMLDialogElement>(".model-custom-provider-dialog")!.click());
-		const prompt = container.querySelector<HTMLDialogElement>(".settings-unsaved-dialog")!;
-		await act(async () => prompt.dispatchEvent(new Event("cancel", { cancelable: true })));
-		expect(field(container, "Provider name").value).toBe("Backdrop draft");
-		expect(container.querySelector(".settings-unsaved-dialog")).toBeNull();
-		await act(async () =>
-			container
-				.querySelector(".model-custom-provider-dialog")!
-				.dispatchEvent(new Event("cancel", { cancelable: true })),
-		);
-		expect(container.querySelector(".settings-unsaved-dialog")).not.toBeNull();
 	});
 
 	it("protects built-in credentials until the draft is explicitly discarded", async () => {
@@ -235,30 +222,26 @@ describe("model editor unsaved changes", () => {
 		expect(field(container, "API key").value).toBe("fake-test-key");
 		await pressEscape();
 		await click(container, "Discard changes");
-		expect(container.querySelector(".model-provider-dialog")).toBeNull();
+		expect(container.querySelector('[data-model-view="overview"]')).not.toBeNull();
 		expect(container.querySelector(".settings-unsaved-dialog")).toBeNull();
 	});
 
 	it("retains all input on save failure and continues to protect the draft", async () => {
 		const { container, api } = await mount();
 		api.updateModelSettings.mockRejectedValue(new Error("offline"));
-		await click(container, "Add custom provider");
+		await openNewCustom(container);
 		await fill(container, "Provider name", "Failed save");
 		await fill(container, "Base URL", "https://example.test/v1");
 		await fill(container, "API key", "fake-test-key");
-		await fill(container, "Model ID", "model-1");
+		await quickAddModel(container, "model-1");
 		await click(container, "Save provider");
 		expect(container.textContent).toContain("offline");
 		await pressEscape();
 		await click(container, "Keep editing");
-		for (const [label, value] of [
-			["Provider name", "Failed save"],
-			["Base URL", "https://example.test/v1"],
-			["API key", "fake-test-key"],
-			["Model ID", "model-1"],
-		]) {
-			expect(field(container, label!).value).toBe(value);
-		}
+		expect(field(container, "Provider name").value).toBe("Failed save");
+		expect(field(container, "Base URL").value).toBe("https://example.test/v1");
+		expect(field(container, "API key").value).toBe("fake-test-key");
+		expect(container.querySelector('[data-model-id="model-1"]')).not.toBeNull();
 	});
 
 	it("blocks closing while a save is pending and resets dirty state after success", async () => {
@@ -270,15 +253,15 @@ describe("model editor unsaved changes", () => {
 					finish = resolve;
 				}),
 		);
-		await click(container, "Add custom provider");
+		await openNewCustom(container);
 		await fill(container, "Provider name", "Pending save");
 		await fill(container, "Base URL", "https://example.test/v1");
 		await fill(container, "API key", "fake-test-key");
-		await fill(container, "Model ID", "model-1");
+		await quickAddModel(container, "model-1");
 		await click(container, "Save provider");
 		await pressEscape();
-		await click(container, "Close provider settings");
-		expect(container.querySelector(".model-custom-provider-dialog")).not.toBeNull();
+		await click(container, "Back to models");
+		expect(container.querySelector('[data-model-view="custom"]')).not.toBeNull();
 		expect(container.querySelector(".settings-unsaved-dialog")).toBeNull();
 		await act(async () =>
 			finish({
@@ -310,30 +293,16 @@ describe("model editor unsaved changes", () => {
 				],
 			}),
 		);
-		expect(container.querySelector(".model-custom-provider-dialog")).not.toBeNull();
+		expect(container.querySelector('[data-model-view="custom"]')).not.toBeNull();
 		expect(onDirtyChange).toHaveBeenLastCalledWith(false);
 		await pressEscape();
 		expect(container.querySelector(".settings-unsaved-dialog")).toBeNull();
-		expect(container.querySelector(".model-custom-provider-dialog")).toBeNull();
+		expect(container.querySelector('[data-model-view="overview"]')).not.toBeNull();
 	});
 
-	it("does not replace a dirty provider when another provider is selected", async () => {
-		const { container } = await mount();
-		await click(container, "Add custom provider");
-		await fill(container, "Provider name", "Before switch");
-		await act(async () => container.querySelector<HTMLButtonElement>(".model-provider-card")!.click());
-		expect(field(container, "Provider name").value).toBe("Before switch");
-		await click(container, "Keep editing");
-		expect(field(container, "Provider name").value).toBe("Before switch");
-		await act(async () => container.querySelector<HTMLButtonElement>(".model-provider-card")!.click());
-		await click(container, "Discard changes");
-		expect(container.querySelector(".model-custom-provider-dialog")).toBeNull();
-		expect(container.querySelector(".model-provider-dialog")?.textContent).toContain("OpenAI");
-	});
-
-	it.each(["General", "Back to app"])("reports dirty edits to settings navigation: %s", async (destination) => {
+	it.each(["General", "Close settings"])("reports dirty edits to settings navigation: %s", async (destination) => {
 		const { container, onClose } = await mount(true);
-		await click(container, "Add custom provider");
+		await openNewCustom(container);
 		await fill(container, "Provider name", "Navigation draft");
 		await click(container, destination);
 		expect(container.querySelector(".settings-unsaved-dialog")).not.toBeNull();
@@ -367,33 +336,43 @@ describe("model editor unsaved changes", () => {
 	});
 });
 
-describe("provider configuration panels", () => {
-	it("keeps drafts while switching panels and supports arrow-key tabs", async () => {
+describe("provider configuration views", () => {
+	it("supports single-page quick-add, single-level expansion, and one-click reasoning presets", async () => {
 		const { container } = await mount();
-		await click(container, "Add custom provider");
+		await openNewCustom(container);
 		await fill(container, "Provider name", "Draft provider");
-		await click(container, "Models");
-		expect(container.querySelector('[role="tabpanel"]:not([hidden])')?.id).toContain("models-panel");
-		await fill(container, "Model ID", "draft-model");
-		const modelTab = container.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')!;
-		await act(async () =>
-			modelTab.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })),
-		);
-		expect(document.activeElement?.textContent).toBe("New task defaults");
-		await click(container, "Connection");
-		expect(field(container, "Provider name").value).toBe("Draft provider");
-		await click(container, "Models");
-		expect(field(container, "Model ID").value).toBe("draft-model");
-		await click(container, "Add model");
-		expect(container.querySelectorAll(".model-custom-model-row[open]")).toHaveLength(1);
+		await quickAddModel(container, "deepseek-chat");
+		await quickAddModel(container, "deepseek-reasoner");
 		expect(container.querySelectorAll(".model-custom-model-row")).toHaveLength(2);
+		// Duplicate quick-add focuses/expands existing model instead of duplicating
+		await quickAddModel(container, "deepseek-reasoner");
+		expect(container.querySelectorAll(".model-custom-model-row")).toHaveLength(2);
+		expect(container.querySelectorAll('.model-custom-model-row[data-expanded="true"]')).toHaveLength(1);
+		// Single-level expansion exposes context window & reasoning directly without nested details
+		expect(container.querySelector(".model-custom-model-detail details")).toBeNull();
+		expect(field(container, "Context window").value).toBe("128000");
+
+		// One-click reasoning preset populates low / medium / high
+		await act(async () =>
+			container.querySelector<HTMLInputElement>('input[aria-label="Enable reasoning levels"]')!.click(),
+		);
+		await click(container, "Standard (low / medium / high)");
+		expect(container.querySelectorAll(".model-reasoning-row")).toHaveLength(3);
+		expect(container.querySelector<HTMLInputElement>('input[aria-label="API value 1"]')!.value).toBe("low");
+		expect(container.querySelector<HTMLInputElement>('input[aria-label="API value 2"]')!.value).toBe("medium");
+		expect(container.querySelector<HTMLInputElement>('input[aria-label="API value 3"]')!.value).toBe("high");
 	});
-	it("opens the default chooser directly from the default model card", async () => {
+
+	it("exposes inline default model and reasoning selectors directly in the default model card", async () => {
 		const { container } = await mount();
-		await click(container, "Change default model");
-		expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("New task defaults");
-		expect(document.activeElement?.getAttribute("aria-label")).toBe("Default model");
+		expect(
+			container.querySelector('.model-default-summary button[aria-label="New task default model"]'),
+		).not.toBeNull();
+		expect(
+			container.querySelector('.model-default-summary button[aria-label="New task default reasoning"]'),
+		).not.toBeNull();
 	});
+
 	it.each([true, false])("shows connection test results in a dismissible floating notice: %s", async (ok) => {
 		const { container, api } = await mount();
 		api.testModelConnection.mockResolvedValue({
